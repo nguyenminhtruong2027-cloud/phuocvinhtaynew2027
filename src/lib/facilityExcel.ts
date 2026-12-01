@@ -513,7 +513,7 @@ function parseSheetToDraftRows(
 
     if (room_type === 'functional') {
       so_bo_giuong = rawBunk ?? 0;
-      giuong = 0;
+      giuong = rawCap !== null ? rawCap : (rawBunk !== null ? rawBunk * BUNK_CAPACITY_MULTIPLIER : 0);
     } else if (hasLegacyOnly) {
       const v = rawLegacyBed ?? 0;
       giuong = v;
@@ -624,8 +624,8 @@ export function finalizeParsedFacilityRows(
     let giuong = draft.giuong;
 
     if (draft.room_type === 'functional') {
-      giuong = 0;
       so_bo_giuong = Math.max(0, Math.floor(Number(draft.so_bo_giuong) || 0));
+      giuong = Math.max(0, Math.floor(Number(draft.giuong) || 0));
     } else if (draft.legacyBedValue !== null) {
       if (legacyMode === 'bunk_sets') {
         so_bo_giuong = draft.legacyBedValue;

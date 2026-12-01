@@ -1368,16 +1368,7 @@ export default function FacilitiesClient() {
   const handleEditRoomTypeChange = (nextType: 'accommodation' | 'functional') => {
     setEditingRow(r => {
       if (!r) return r;
-      if (nextType === 'functional') {
-        return { ...r, room_type: nextType, so_bo_giuong: 0, giuong: 0 };
-      }
-      const nextBunks = r.so_bo_giuong || 10;
-      return {
-        ...r,
-        room_type: nextType,
-        so_bo_giuong: nextBunks,
-        giuong: editAutoLinkCap ? nextBunks * 2 : (r.giuong || nextBunks * 2),
-      };
+      return { ...r, room_type: nextType };
     });
   };
 
