@@ -10,6 +10,7 @@ import {
   Box,
   Building2,
   Camera,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -30,6 +31,7 @@ import {
   Minimize2,
   Moon,
   Orbit,
+  Pencil,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -39,6 +41,7 @@ import {
   SlidersHorizontal,
   Sun,
   Tag,
+  Trash2,
   Unlock,
   User,
   Users,
@@ -80,7 +83,18 @@ import {
   getRoomGenderInfo,
   loadSavedRoomGenderMap,
   normalizeGender,
+  saveRoomGenderMap,
+  syncRoomGenderToSupabase,
 } from '@/lib/roomGender';
+import {
+  fetchKtx3DCustomLabels,
+  loadLocalCustomLabels,
+  makeBuildingLabelKey,
+  makeRoomLabelKey,
+  sanitizeCustomLabel,
+  saveKtx3DCustomLabels,
+  type Ktx3DCustomLabels,
+} from '@/lib/ktx3dLabels';
 import {
   deduplicateBedRows,
   normalizeBedLabel,
@@ -97,6 +111,7 @@ import RoomEquipmentEditorPanel, {
   type FacilityEquipmentPatch,
 } from './RoomEquipmentEditorPanel';
 import RoomQuickInspectorCard from './RoomQuickInspectorCard';
+import Ktx3DLabelManagerPanel from './Ktx3DLabelManagerPanel';
 import { getContractorColorSpec, getRoomUnitMatchCount } from '../scene/campusBuilder';
 import {
   composeExecutive3DSnapshot,
@@ -211,6 +226,14 @@ export default function Ktx3DTestClient() {
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [capacities, setCapacities] = useState<RoomCapacityMap>({});
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>({});
+  const [customLabels, setCustomLabels] = useState<Ktx3DCustomLabels>({ buildings: {}, rooms: {} });
+  const [labelSaving, setLabelSaving] = useState(false);
+  const [labelManagerOpen, setLabelManagerOpen] = useState(false);
+  const [roomLabelPanelOpen, setRoomLabelPanelOpen] = useState(false);
+  const [roomLabelDraft, setRoomLabelDraft] = useState('');
+  const [roomRowLabelDraft, setRoomRowLabelDraft] = useState('');
+  const [buildingRenameOpen, setBuildingRenameOpen] = useState(false);
+  const [buildingRenameDraft, setBuildingRenameDraft] = useState('');
   const [blueprintConfig, setBlueprintConfig] = useState<CampusBlueprintConfig>(
     CAMPUS_BLUEPRINT_CONFIG
   );
@@ -406,6 +429,10 @@ export default function Ktx3DTestClient() {
         if (searchOpen) {
           setSearchOpen(false);
           setSearchQuery('');
+        } else if (labelManagerOpen) {
+          setLabelManagerOpen(false);
+        } else if (roomLabelPanelOpen) {
+          setRoomLabelPanelOpen(false);
         } else if (blueprintEditorOpen) {
           setBlueprintEditorOpen(false);
         } else if (campusEquipmentRoomKey) {
@@ -437,6 +464,8 @@ export default function Ktx3DTestClient() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     searchOpen,
+    labelManagerOpen,
+    roomLabelPanelOpen,
     blueprintEditorOpen,
     campusEquipmentRoomKey,
     residentsPanelOpen,
@@ -448,17 +477,20 @@ export default function Ktx3DTestClient() {
     viewLevel,
   ]);
 
-  // Load real facilities, room gender labels & saved 3D blueprint config
+  // Load real facilities, room gender labels, custom 3D labels & saved 3D blueprint config
   useEffect(() => {
     let active = true;
     const savedGender = loadSavedRoomGenderMap();
+    const savedLabels = loadLocalCustomLabels();
     setRoomGenderMap(savedGender);
+    setCustomLabels(savedLabels);
 
     Promise.all([
       fetchFacilitiesList(false).catch(() => [] as FacilityItem[]),
       fetchRoomLabelsAuthoritative().catch(() => ({ data: savedGender, ok: false })),
       fetchCampusBlueprintConfig().catch(() => CAMPUS_BLUEPRINT_CONFIG),
-    ]).then(([facs, genderRes, bpCfg]) => {
+      fetchKtx3DCustomLabels().catch(() => savedLabels),
+    ]).then(([facs, genderRes, bpCfg, remoteLabels]) => {
       if (!active) return;
       setFacilities(facs);
       setCapacities(buildRoomCapacityMapFromFacilities(facs));
@@ -466,6 +498,7 @@ export default function Ktx3DTestClient() {
         setRoomGenderMap(genderRes.data);
       }
       setBlueprintConfig(bpCfg);
+      setCustomLabels(remoteLabels);
       setMetaLoading(false);
     });
 
@@ -545,9 +578,10 @@ export default function Ktx3DTestClient() {
     setRefreshing(true);
     try {
       roomBedsCacheRef.current.clear();
-      const [facs, genderRes] = await Promise.all([
+      const [facs, genderRes, remoteLabels] = await Promise.all([
         fetchFacilitiesList(true).catch(() => null),
         fetchRoomLabelsAuthoritative().catch(() => ({ data: roomGenderMap, ok: false })),
+        fetchKtx3DCustomLabels().catch(() => null),
       ]);
       if (facs) {
         setFacilities(facs);
@@ -555,6 +589,9 @@ export default function Ktx3DTestClient() {
       }
       if (genderRes.ok) {
         setRoomGenderMap(genderRes.data);
+      }
+      if (remoteLabels) {
+        setCustomLabels(remoteLabels);
       }
       void refreshWorkers();
       setRefreshSeq(prev => prev + 1);
@@ -750,6 +787,21 @@ export default function Ktx3DTestClient() {
           const combinedIssueText = [ghiChu.trim(), ticketSummary].filter(Boolean).join(' · ');
           const hasFacilityIssue = hasFacilityIssueNote(ghiChu) || openRoomTickets.length > 0;
 
+          const sortedRoomUnits = Object.entries(unitCounts)
+            .sort((a, b) => b[1] - a[1] || naturalSortCompare(a[0], b[0]))
+            .map(([u]) => u);
+          const unitNames =
+            sortedRoomUnits.length > 0
+              ? sortedRoomUnits
+              : Array.from(combinedCounts.entries())
+                  .sort((a, b) => b[1] - a[1] || naturalSortCompare(a[0], b[0]))
+                  .map(([u]) => u);
+
+          const customName =
+            customLabels.rooms[makeRoomLabelKey(ktx, day, roomNorm)] ||
+            customLabels.rooms[key] ||
+            undefined;
+
           const roomNode: CampusRoomNode = {
             key,
             ktx,
@@ -769,6 +821,8 @@ export default function Ktx3DTestClient() {
             workers: rWorkers,
             dominantUnit,
             dominantContractor,
+            unitNames,
+            customName,
             platoonCounts,
             unitCounts,
             unregisteredTamTruCount,
@@ -802,10 +856,37 @@ export default function Ktx3DTestClient() {
           r => r.isVisible && (r.maintenanceBedCount > 0 || r.hasFacilityIssue)
         ).length;
 
+        const bldUnitCounts = new Map<string, number>();
+        activeAccRooms.forEach(r => {
+          const entries = Object.entries(r.unitCounts || {});
+          if (entries.length > 0) {
+            entries.forEach(([u, cnt]) => {
+              const clean = u.trim();
+              if (clean) bldUnitCounts.set(clean, (bldUnitCounts.get(clean) || 0) + cnt);
+            });
+          } else if (r.dominantUnit) {
+            bldUnitCounts.set(
+              r.dominantUnit,
+              (bldUnitCounts.get(r.dominantUnit) || 0) + Math.max(1, r.occupied)
+            );
+          }
+        });
+        const bldUnitNames = Array.from(bldUnitCounts.entries())
+          .sort((a, b) => b[1] - a[1] || naturalSortCompare(a[0], b[0]))
+          .map(([u]) => u);
+        const bldUnitSummary =
+          bldUnitNames.length > 0
+            ? `ĐV: ${bldUnitNames.slice(0, 3).join(', ')}${bldUnitNames.length > 3 ? ` +${bldUnitNames.length - 3}` : ''}`
+            : '';
+        const bldKey = makeBuildingLabelKey(ktx, day);
+
         return {
-          key: `${ktx}||${day}`,
+          key: bldKey,
           ktx,
           day,
+          customName: customLabels.buildings[bldKey] || undefined,
+          unitNames: bldUnitNames,
+          unitSummary: bldUnitSummary,
           rooms,
           functionalAreas: bldFuncs,
           totalCapacity: activeAccRooms.reduce((s, r) => s + r.capacity, 0),
@@ -860,7 +941,7 @@ export default function Ktx3DTestClient() {
       roomByKeyMap: byKey,
       xrayOptions: { platoons: platoonOptions, units: unitOptions },
     };
-  }, [facilities, workers, capacities, roomGenderMap, maintenanceBedsByRoom, activeTicketsByRoom, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]);
+  }, [facilities, workers, capacities, roomGenderMap, customLabels, maintenanceBedsByRoom, activeTicketsByRoom, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]);
 
   const visibleKtxNodes = useMemo(() => {
     if (selectedKtxFilter === 'all') return allKtxNodes;
@@ -1209,6 +1290,8 @@ export default function Ktx3DTestClient() {
     setEquipmentPanelOpen(false);
     setEquipmentEditDefault(false);
     setBlueprintEditorOpen(false);
+    setLabelManagerOpen(false);
+    setRoomLabelPanelOpen(false);
     setEditModeUnlocked(false);
     setHoverInfo(null);
     setViewLevel('room');
@@ -1961,6 +2044,151 @@ export default function Ktx3DTestClient() {
     }
   }, [activeRoom, selectedBed, editModeUnlocked, addLog, actorLabel, refreshWorkers]);
 
+  const handleSaveRoomCustomName = useCallback(
+    async (room: CampusRoomNode, rawName: string) => {
+      if (!room.hasWriteAccess) {
+        toast.error('Bạn không có quyền đặt tên cho phòng thuộc dãy này');
+        return;
+      }
+      const clean = sanitizeCustomLabel(rawName);
+      const rKey = makeRoomLabelKey(room.ktx, room.day, room.roomNorm);
+      const nextRooms = { ...customLabels.rooms };
+      if (clean) nextRooms[rKey] = clean;
+      else delete nextRooms[rKey];
+
+      const nextPayload: Ktx3DCustomLabels = {
+        buildings: { ...customLabels.buildings },
+        rooms: nextRooms,
+      };
+      setLabelSaving(true);
+      setCustomLabels(nextPayload);
+      try {
+        const res = await saveKtx3DCustomLabels(nextPayload);
+        setCustomLabels(res.data);
+        try {
+          addLog(
+            actorLabel,
+            'FACILITY_UPDATE',
+            clean
+              ? `[3D] Đặt tên phòng ${room.ktx} · ${room.day} · ${room.roomLabel} thành "${clean}"`
+              : `[3D] Xóa tên tùy chỉnh phòng ${room.ktx} · ${room.day} · ${room.roomLabel}`
+          );
+        } catch {}
+        toast.success(
+          clean
+            ? `Đã lưu tên "${clean}" cho ${room.day} · ${room.roomLabel}`
+            : `Đã xóa tên tùy chỉnh của ${room.day} · ${room.roomLabel}`
+        );
+      } finally {
+        setLabelSaving(false);
+      }
+    },
+    [customLabels, addLog, actorLabel]
+  );
+
+  const handleSaveBuildingCustomName = useCallback(
+    async (ktx: string, day: string, rawName: string) => {
+      const allowed = isAdmin || (isTechnician ? canAccessMaintenanceBlock(day, ktx) : canWriteBlock(day, ktx));
+      if (!allowed) {
+        toast.error(`Bạn không có quyền đặt tên cho ${ktx} · ${day}`);
+        return;
+      }
+      const clean = sanitizeCustomLabel(rawName);
+      const bKey = makeBuildingLabelKey(ktx, day);
+      const nextBuildings = { ...customLabels.buildings };
+      if (clean) nextBuildings[bKey] = clean;
+      else delete nextBuildings[bKey];
+
+      const nextPayload: Ktx3DCustomLabels = {
+        buildings: nextBuildings,
+        rooms: { ...customLabels.rooms },
+      };
+      setLabelSaving(true);
+      setCustomLabels(nextPayload);
+      try {
+        const res = await saveKtx3DCustomLabels(nextPayload);
+        setCustomLabels(res.data);
+        try {
+          addLog(
+            actorLabel,
+            'FACILITY_UPDATE',
+            clean
+              ? `[3D] Đặt tên cả dãy ${ktx} · ${day} thành "${clean}"`
+              : `[3D] Xóa tên tùy chỉnh của ${ktx} · ${day}`
+          );
+        } catch {}
+        toast.success(
+          clean
+            ? `Đã lưu tên "${clean}" lên mái ${day}`
+            : `Đã xóa tên tùy chỉnh của ${day}`
+        );
+      } finally {
+        setLabelSaving(false);
+      }
+    },
+    [customLabels, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock, addLog, actorLabel]
+  );
+
+  const handleQuickChangeRoomGender = useCallback(
+    async (room: CampusRoomNode, nextGender: 'male' | 'female' | 'auto') => {
+      if (!room.hasWriteAccess) {
+        toast.error('Bạn không có quyền đổi phân loại Nam/Nữ của phòng này');
+        return;
+      }
+      setRoomStatusBusy(true);
+      try {
+        const rawKey = `${room.ktx}||${room.day}||${room.roomRaw}`;
+        const normKey = `${room.ktx}||${room.day}||${room.roomNorm}`;
+        const nextMap = { ...roomGenderMap };
+        if (nextGender === 'auto') {
+          delete nextMap[rawKey];
+          delete nextMap[normKey];
+        } else {
+          nextMap[rawKey] = nextGender;
+          nextMap[normKey] = nextGender;
+        }
+        setRoomGenderMap(nextMap);
+        saveRoomGenderMap(nextMap);
+        await syncRoomGenderToSupabase(room.ktx, room.day, room.roomRaw, nextGender);
+        const gLabel =
+          nextGender === 'female' ? 'Phòng Nữ' : nextGender === 'male' ? 'Phòng Nam' : 'Tự động';
+        try {
+          addLog(
+            actorLabel,
+            'FACILITY_UPDATE',
+            `[3D] Đổi phân loại ${room.ktx} · ${room.day} · ${room.roomLabel} sang ${gLabel}`
+          );
+        } catch {}
+        toast.success(`Đã cập nhật ${room.day} · ${room.roomLabel} thành ${gLabel}`);
+      } catch {
+        toast.error('Không thể cập nhật phân loại phòng lúc này');
+      } finally {
+        setRoomStatusBusy(false);
+      }
+    },
+    [roomGenderMap, addLog, actorLabel]
+  );
+
+  useEffect(() => {
+    setBuildingRenameOpen(false);
+    setBuildingRenameDraft(focusedBuilding?.customName || '');
+  }, [focusedBuilding?.key, focusedBuilding?.customName]);
+
+  useEffect(() => {
+    setRoomLabelPanelOpen(false);
+    setRoomLabelDraft(activeRoom?.customName || '');
+    setRoomRowLabelDraft(
+      activeRoom
+        ? customLabels.buildings[makeBuildingLabelKey(activeRoom.ktx, activeRoom.day)] || ''
+        : ''
+    );
+  }, [activeRoom?.key, activeRoom?.customName, activeRoom?.ktx, activeRoom?.day, customLabels.buildings]);
+
+  const canRenameAnyVisibleBuilding = useMemo(
+    () => isAdmin || visibleCampusBuildings.some(b => b.hasWriteAccess),
+    [isAdmin, visibleCampusBuildings]
+  );
+
   const contractorLegend = useMemo(() => {
     const counts = new Map<string, number>();
     visibleRoomsFlat.forEach(r => {
@@ -2037,9 +2265,10 @@ export default function Ktx3DTestClient() {
       ];
     } else {
       legendItems = [
-        { label: 'Còn chỗ', color: '#10b981' },
-        { label: 'Đầy 100%', color: '#f59e0b' },
-        { label: 'Quá tải', color: '#ef4444' },
+        { label: 'Phòng Nam', color: '#3b82f6' },
+        { label: 'Phòng Nữ', color: '#ec4899' },
+        { label: 'Hỗn hợp', color: '#f59e0b' },
+        { label: 'Quá tải', color: '#f43f5e' },
         { label: 'Trống', color: '#64748b' },
       ];
     }
@@ -2506,8 +2735,8 @@ export default function Ktx3DTestClient() {
       )}
 
       {/* ── Top Bar Overlay (Top-Left Breadcrumb + Operational Controls + Popovers) ── */}
-      <div className="pointer-events-none fixed lg:absolute top-3.5 left-3.5 right-3.5 z-20 flex items-start justify-between gap-3">
-        <div className="pointer-events-auto flex flex-col gap-2 max-w-[min(94vw,760px)]">
+      <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex items-start justify-between gap-3">
+        <div className="pointer-events-auto flex flex-col gap-2 max-w-[min(94vw,820px)]">
           {/* Primary Header Strip */}
           <div className={`flex flex-wrap items-center gap-2 rounded-2xl border px-3 py-2 ${hudCard}`}>
             {viewLevel === 'room' ? (
@@ -2534,6 +2763,18 @@ export default function Ktx3DTestClient() {
                       ? `${activeRoom.ktx} · ${activeRoom.day} · ${activeRoom.roomLabel}`
                       : 'Chi Tiết Phòng 3D'}
                 </h1>
+
+                {viewLevel === 'room' && activeRoom?.customName && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-400 truncate max-w-[160px]">
+                    {activeRoom.customName}
+                  </span>
+                )}
+
+                {viewLevel === 'room' && activeRoom && activeRoom.unitNames.length > 0 && (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-semibold text-sky-400 truncate max-w-[180px]">
+                    ĐV: {activeRoom.unitNames.join(', ')}
+                  </span>
+                )}
 
                 {viewLevel === 'room' && activeRoom?.hasWriteAccess ? (
                   <button
@@ -2656,12 +2897,35 @@ export default function Ktx3DTestClient() {
                 <span className="hidden sm:inline">Tìm nhanh</span>
               </button>
 
+              {viewLevel === 'campus' && canRenameAnyVisibleBuilding && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLabelManagerOpen(prev => !prev);
+                    setSearchOpen(false);
+                    setBlueprintEditorOpen(false);
+                  }}
+                  title="Đặt tên cho từng phòng hoặc cả dãy, và chỉnh màu Phòng Nam / Phòng Nữ"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    labelManagerOpen
+                      ? 'bg-amber-600 border-amber-500 text-white'
+                      : isLight
+                        ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
+                  }`}
+                >
+                  <Pencil size={13} />
+                  <span>Đặt tên</span>
+                </button>
+              )}
+
               {viewLevel === 'campus' && isAdmin && (
                 <button
                   type="button"
                   onClick={() => {
                     setBlueprintEditorOpen(prev => !prev);
                     setSearchOpen(false);
+                    setLabelManagerOpen(false);
                   }}
                   title="Chỉnh vị trí dãy nhà & công trình phụ theo bản vẽ (Quản trị)"
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${
@@ -2675,11 +2939,35 @@ export default function Ktx3DTestClient() {
 
               {viewLevel === 'room' && (
                 <>
+                  {activeRoom?.hasWriteAccess && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomLabelPanelOpen(prev => !prev);
+                        setResidentsPanelOpen(false);
+                        setEquipmentPanelOpen(false);
+                        setSearchOpen(false);
+                      }}
+                      title="Đặt tên phòng, tên dãy và phân loại màu Phòng Nam / Phòng Nữ"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                        roomLabelPanelOpen
+                          ? 'bg-amber-600 border-amber-500 text-white'
+                          : isLight
+                            ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                            : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
+                      }`}
+                    >
+                      <Pencil size={13} />
+                      <span>Đặt tên</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
                       setResidentsPanelOpen(prev => !prev);
                       setEquipmentPanelOpen(false);
+                      setRoomLabelPanelOpen(false);
                       setSearchOpen(false);
                     }}
                     title="Xem danh sách giường & cư dân trong phòng"
@@ -2698,6 +2986,7 @@ export default function Ktx3DTestClient() {
                     onClick={() => {
                       setEquipmentPanelOpen(prev => !prev);
                       setResidentsPanelOpen(false);
+                      setRoomLabelPanelOpen(false);
                       setSearchOpen(false);
                     }}
                     title="Xem danh sách thiết bị cơ sở vật chất của phòng"
@@ -2789,6 +3078,183 @@ export default function Ktx3DTestClient() {
               </button>
             </div>
           </div>
+
+          {/* ── Top-Bar Custom Naming & Male/Female Manager Panel (Campus View) ── */}
+          {viewLevel === 'campus' && labelManagerOpen && canRenameAnyVisibleBuilding && (
+            <Ktx3DLabelManagerPanel
+              buildings={visibleCampusBuildings}
+              initialBuildingKey={focusedBuildingKey}
+              roomGenderMap={roomGenderMap}
+              isLight={isLight}
+              hudCard={hudCard}
+              hudMuted={hudMuted}
+              hudSubtleBtn={hudSubtleBtn}
+              labelSaving={labelSaving}
+              roomStatusBusy={roomStatusBusy}
+              onSaveBuildingName={handleSaveBuildingCustomName}
+              onSaveRoomName={handleSaveRoomCustomName}
+              onChangeRoomGender={handleQuickChangeRoomGender}
+              onFocusBuilding={bld => handleFocusBuilding(bld)}
+              onClose={() => setLabelManagerOpen(false)}
+            />
+          )}
+
+          {/* ── Top-Bar Inline Naming & Male/Female Panel (Room Interior View) ── */}
+          {viewLevel === 'room' && roomLabelPanelOpen && activeRoom && activeRoom.hasWriteAccess && (
+            <div className={`rounded-2xl border p-3 text-xs space-y-2.5 max-w-xl shadow-xl ${hudCard}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-amber-500 inline-flex items-center gap-1.5">
+                  <Pencil size={13} />
+                  <span>
+                    Đặt tên &amp; Màu phòng · {activeRoom.day} {activeRoom.roomLabel}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRoomLabelPanelOpen(false)}
+                  className={`p-1 rounded-lg ${hudMuted} hover:text-blue-500 cursor-pointer`}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              {/* Male/Female toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={`font-semibold ${hudMuted}`}>Phân loại màu phòng 3D:</span>
+                <div className="inline-flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'male', label: '♂ Phòng Nam', cls: 'bg-blue-600 border-blue-500 text-white' },
+                      { id: 'female', label: '♀ Phòng Nữ', cls: 'bg-pink-600 border-pink-500 text-white' },
+                      { id: 'auto', label: 'Tự động', cls: 'bg-slate-600 border-slate-500 text-white' },
+                    ] as const
+                  ).map(opt => {
+                    const currentG =
+                      roomGenderMap[`${activeRoom.ktx}||${activeRoom.day}||${activeRoom.roomRaw}`] ||
+                      roomGenderMap[`${activeRoom.ktx}||${activeRoom.day}||${activeRoom.roomNorm}`] ||
+                      'auto';
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={roomStatusBusy}
+                        onClick={() => void handleQuickChangeRoomGender(activeRoom, opt.id)}
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                          currentG === opt.id ? opt.cls : hudSubtleBtn
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Rename Room */}
+              <div className="flex items-center gap-1.5">
+                <span className={`text-[11px] font-semibold w-20 shrink-0 ${hudMuted}`}>
+                  Tên {activeRoom.roomLabel}:
+                </span>
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={roomLabelDraft}
+                  onChange={e => setRoomLabelDraft(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveRoomCustomName(activeRoom, roomLabelDraft);
+                    }
+                  }}
+                  placeholder="VD: Đội Cốp pha A, Tổ Cơ điện..."
+                  className={`flex-1 min-w-0 rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-blue-500 ${
+                    isLight
+                      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
+                      : 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-400'
+                  }`}
+                />
+                <button
+                  type="button"
+                  disabled={labelSaving}
+                  onClick={() => void handleSaveRoomCustomName(activeRoom, roomLabelDraft)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Check size={12} />
+                  <span>Lưu</span>
+                </button>
+                {activeRoom.customName && (
+                  <button
+                    type="button"
+                    disabled={labelSaving}
+                    onClick={() => {
+                      setRoomLabelDraft('');
+                      void handleSaveRoomCustomName(activeRoom, '');
+                    }}
+                    className={`p-1.5 rounded-lg border text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0 ${hudSubtleBtn}`}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+
+              {/* Rename Entire Row */}
+              <div className="flex items-center gap-1.5">
+                <span className={`text-[11px] font-semibold w-20 shrink-0 ${hudMuted}`}>
+                  Cả {activeRoom.day}:
+                </span>
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={roomRowLabelDraft}
+                  onChange={e => setRoomRowLabelDraft(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveBuildingCustomName(
+                        activeRoom.ktx,
+                        activeRoom.day,
+                        roomRowLabelDraft
+                      );
+                    }
+                  }}
+                  placeholder="VD: Nhà thầu Vincons, Khu Công nhân Nữ..."
+                  className={`flex-1 min-w-0 rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-amber-500 ${
+                    isLight
+                      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
+                      : 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-400'
+                  }`}
+                />
+                <button
+                  type="button"
+                  disabled={labelSaving}
+                  onClick={() =>
+                    void handleSaveBuildingCustomName(
+                      activeRoom.ktx,
+                      activeRoom.day,
+                      roomRowLabelDraft
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Check size={12} />
+                  <span>Lưu</span>
+                </button>
+                {customLabels.buildings[makeBuildingLabelKey(activeRoom.ktx, activeRoom.day)] && (
+                  <button
+                    type="button"
+                    disabled={labelSaving}
+                    onClick={() => {
+                      setRoomRowLabelDraft('');
+                      void handleSaveBuildingCustomName(activeRoom.ktx, activeRoom.day, '');
+                    }}
+                    className={`p-1.5 rounded-lg border text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0 ${hudSubtleBtn}`}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* ── Compact Operational Alert Bar (Campus view only, when anomalies exist) ── */}
           {viewLevel === 'campus' &&
@@ -3084,10 +3550,18 @@ export default function Ktx3DTestClient() {
             </div>
           )}
 
-          {/* ── Focused Room Quick Inspector with Visual Bunk-Bed Map & Quick Ticket Creator ── */}
+          {/* ── Focused Room Quick Inspector with Visual Bunk-Bed Map, Custom Naming & Quick Ticket Creator ── */}
           {viewLevel === 'campus' && focusedRoom && (
             <RoomQuickInspectorCard
               room={focusedRoom}
+              buildingCustomName={
+                customLabels.buildings[makeBuildingLabelKey(focusedRoom.ktx, focusedRoom.day)] || ''
+              }
+              buildingUnitSummary={
+                visibleCampusBuildings.find(
+                  b => b.key === makeBuildingLabelKey(focusedRoom.ktx, focusedRoom.day)
+                )?.unitSummary || ''
+              }
               roomTickets={
                 activeTicketsByRoom[
                   `${normalizeKtxCompact(focusedRoom.ktx)}||${normalizeDayKey(focusedRoom.day)}||${normalizeRoomLabel(focusedRoom.roomRaw)}`
@@ -3098,9 +3572,15 @@ export default function Ktx3DTestClient() {
               hudMuted={hudMuted}
               hudSubtleBtn={hudSubtleBtn}
               roomStatusBusy={roomStatusBusy}
+              labelSaving={labelSaving}
               equipmentOpen={campusEquipmentRoomKey === focusedRoom.key}
               reporterName={currentUser?.name || currentUser?.email || 'Quản lý 3D'}
               canCreateTicket={Boolean(currentUser)}
+              roomGenderOverride={
+                roomGenderMap[`${focusedRoom.ktx}||${focusedRoom.day}||${focusedRoom.roomRaw}`] ||
+                roomGenderMap[`${focusedRoom.ktx}||${focusedRoom.day}||${focusedRoom.roomNorm}`] ||
+                'auto'
+              }
               onClose={() => setFocusedRoomKey(null)}
               onEnterRoom={handleEnterRoom}
               onEnterRoomAtBed={(r, bedNumber) => {
@@ -3115,6 +3595,9 @@ export default function Ktx3DTestClient() {
               }}
               onToggleVisibility={handleToggleRoomVisibilityIn3D}
               onToggleRoomType={handleToggleRoomTypeIn3D}
+              onSaveRoomCustomName={handleSaveRoomCustomName}
+              onSaveBuildingCustomName={handleSaveBuildingCustomName}
+              onChangeRoomGender={handleQuickChangeRoomGender}
               onTicketCreated={created => {
                 const key = `${normalizeKtxCompact(created.ktx)}||${normalizeDayKey(created.day)}||${normalizeRoomLabel(created.phong_so)}`;
                 setActiveTicketsByRoom(prev => ({
@@ -3144,72 +3627,165 @@ export default function Ktx3DTestClient() {
             />
           )}
 
-          {/* ── Focused Row (Dãy) Quick Inspection & Isolation Bar ── */}
+          {/* ── Focused Row (Dãy) Quick Inspection, Custom Naming & Isolation Bar ── */}
           {viewLevel === 'campus' && focusedBuilding && !focusedRoom && (
-            <div className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-xs ${hudCard}`}>
-              <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                <Layers size={14} className="text-blue-500 shrink-0" />
-                <span className="font-bold truncate">
-                  {focusedBuilding.ktx} · {focusedBuilding.day}
-                </span>
-                <span className={`font-tabular text-[11px] ${hudMuted}`}>
-                  {focusedBuilding.rooms.filter(r => r.roomType === 'accommodation' && r.isVisible).length} phòng ở
-                  {focusedBuilding.rooms.filter(r => r.roomType === 'functional' && r.isVisible).length > 0
-                    ? ` · ${focusedBuilding.rooms.filter(r => r.roomType === 'functional' && r.isVisible).length} CN`
-                    : ''}
-                  {' · '}
-                  <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
-                    {focusedBuilding.totalOccupied}/{focusedBuilding.totalCapacity}
-                  </strong>{' '}
-                  chỗ
-                  {focusedBuilding.maintenanceIssueRoomsCount > 0
-                    ? ` · ${focusedBuilding.maintenanceIssueRoomsCount}P sự cố`
-                    : ''}
-                </span>
-              </div>
+            <div className={`flex flex-col gap-2 rounded-xl border px-3 py-2 text-xs ${hudCard}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <Layers size={14} className="text-blue-500 shrink-0" />
+                  <span className="font-bold truncate">
+                    {focusedBuilding.ktx} · {focusedBuilding.day}
+                  </span>
+                  {focusedBuilding.customName && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-400">
+                      {focusedBuilding.customName}
+                    </span>
+                  )}
+                  {focusedBuilding.unitSummary && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-semibold text-sky-400">
+                      {focusedBuilding.unitSummary}
+                    </span>
+                  )}
+                  <span className={`font-tabular text-[11px] ${hudMuted}`}>
+                    {focusedBuilding.rooms.filter(r => r.roomType === 'accommodation' && r.isVisible).length} phòng ở
+                    {focusedBuilding.rooms.filter(r => r.roomType === 'functional' && r.isVisible).length > 0
+                      ? ` · ${focusedBuilding.rooms.filter(r => r.roomType === 'functional' && r.isVisible).length} CN`
+                      : ''}
+                    {' · '}
+                    <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
+                      {focusedBuilding.totalOccupied}/{focusedBuilding.totalCapacity}
+                    </strong>{' '}
+                    chỗ
+                    {focusedBuilding.maintenanceIssueRoomsCount > 0
+                      ? ` · ${focusedBuilding.maintenanceIssueRoomsCount}P sự cố`
+                      : ''}
+                  </span>
+                </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {visibleCampusBuildings.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {focusedBuilding.hasWriteAccess && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBuildingRenameDraft(focusedBuilding.customName || '');
+                        setBuildingRenameOpen(v => !v);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition-colors cursor-pointer ${
+                        buildingRenameOpen
+                          ? 'bg-amber-600 border-amber-500 text-white'
+                          : hudSubtleBtn
+                      }`}
+                    >
+                      <Pencil size={12} className={buildingRenameOpen ? '' : 'text-amber-500'} />
+                      <span>Đặt tên dãy</span>
+                    </button>
+                  )}
+
+                  {visibleCampusBuildings.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleIsolateBuilding(focusedBuilding)}
+                      title={
+                        isFocusedBuildingIsolated
+                          ? 'Hiện lại tất cả các dãy nhà khác'
+                          : 'Ẩn tạm tất cả các dãy khác để chỉ quan sát riêng dãy này'
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
+                        isFocusedBuildingIsolated
+                          ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
+                          : 'bg-blue-600 hover:bg-blue-500 border-blue-500 text-white'
+                      }`}
+                    >
+                      {isFocusedBuildingIsolated ? <Eye size={12} /> : <EyeOff size={12} />}
+                      <span>{isFocusedBuildingIsolated ? 'Hiện tất cả dãy' : 'Chỉ hiện dãy này'}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => handleIsolateBuilding(focusedBuilding)}
-                    title={
-                      isFocusedBuildingIsolated
-                        ? 'Hiện lại tất cả các dãy nhà khác'
-                        : 'Ẩn tạm tất cả các dãy khác để chỉ quan sát riêng dãy này'
-                    }
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
-                      isFocusedBuildingIsolated
-                        ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
-                        : 'bg-blue-600 hover:bg-blue-500 border-blue-500 text-white'
+                    onClick={() => setHideRoofs(prev => !prev)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold transition-colors ${
+                      hideRoofs ? 'bg-blue-600 border-blue-500 text-white' : hudSubtleBtn
                     }`}
                   >
-                    {isFocusedBuildingIsolated ? <Eye size={12} /> : <EyeOff size={12} />}
-                    <span>{isFocusedBuildingIsolated ? 'Hiện tất cả dãy' : 'Chỉ hiện dãy này'}</span>
+                    <EyeOff size={12} />
+                    <span>{hideRoofs ? 'Hiện mái' : 'Ẩn mái'}</span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={() => setHideRoofs(prev => !prev)}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold transition-colors ${
-                    hideRoofs ? 'bg-blue-600 border-blue-500 text-white' : hudSubtleBtn
-                  }`}
-                >
-                  <EyeOff size={12} />
-                  <span>{hideRoofs ? 'Hiện mái' : 'Ẩn mái'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleClearBuildingFocus}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold transition-colors ${hudSubtleBtn}`}
-                  title="Bỏ chọn dãy và quay lại toàn cảnh KTX (Phím Esc)"
-                >
-                  <X size={12} />
-                  <span>Toàn khu</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleClearBuildingFocus}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold transition-colors ${hudSubtleBtn}`}
+                    title="Bỏ chọn dãy và quay lại toàn cảnh KTX (Phím Esc)"
+                  >
+                    <X size={12} />
+                    <span>Toàn khu</span>
+                  </button>
+                </div>
               </div>
+
+              {buildingRenameOpen && focusedBuilding.hasWriteAccess && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-500/20">
+                  <span className={`text-[11px] font-semibold ${hudMuted}`}>
+                    Tên hiển thị trên mái {focusedBuilding.day}:
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={48}
+                    value={buildingRenameDraft}
+                    onChange={e => setBuildingRenameDraft(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveBuildingCustomName(
+                          focusedBuilding.ktx,
+                          focusedBuilding.day,
+                          buildingRenameDraft
+                        ).then(() => setBuildingRenameOpen(false));
+                      }
+                    }}
+                    placeholder="VD: Nhà thầu Vincons, Khu Công nhân Nữ..."
+                    className={`flex-1 min-w-[200px] rounded-lg border px-2.5 py-1 text-xs focus:outline-none focus:border-amber-500 ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
+                        : 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-400'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    disabled={labelSaving}
+                    onClick={() =>
+                      void handleSaveBuildingCustomName(
+                        focusedBuilding.ktx,
+                        focusedBuilding.day,
+                        buildingRenameDraft
+                      ).then(() => setBuildingRenameOpen(false))
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Check size={12} />
+                    <span>Lưu tên dãy</span>
+                  </button>
+                  {focusedBuilding.customName && (
+                    <button
+                      type="button"
+                      disabled={labelSaving}
+                      onClick={() => {
+                        setBuildingRenameDraft('');
+                        void handleSaveBuildingCustomName(
+                          focusedBuilding.ktx,
+                          focusedBuilding.day,
+                          ''
+                        ).then(() => setBuildingRenameOpen(false));
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-rose-400 hover:bg-rose-500/15 font-semibold cursor-pointer ${hudSubtleBtn}`}
+                    >
+                      <Trash2 size={12} />
+                      <span>Xóa</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -3556,6 +4132,12 @@ export default function Ktx3DTestClient() {
                 )}
               </div>
 
+              {hoverInfo.room.customName && (
+                <p className="text-[11px] font-bold text-amber-400">
+                  Tên phòng: {hoverInfo.room.customName}
+                </p>
+              )}
+
               {!hoverInfo.room.isVisible ? (
                 <>
                   <p className={`text-[11px] ${hudMuted}`}>
@@ -3583,14 +4165,30 @@ export default function Ktx3DTestClient() {
               ) : (
                 <>
                   <p className={`text-[11px] ${hudMuted}`}>
-                    {hoverInfo.room.genderInfo.label}
-                    {hoverInfo.room.dominantUnit ? ` · ${hoverInfo.room.dominantUnit}` : ''}
+                    <span
+                      className={
+                        hoverInfo.room.genderInfo.gender === 'female'
+                          ? 'text-pink-400 font-semibold'
+                          : hoverInfo.room.genderInfo.gender === 'male'
+                            ? 'text-blue-400 font-semibold'
+                            : hoverInfo.room.genderInfo.gender === 'mixed'
+                              ? 'text-amber-400 font-semibold'
+                              : ''
+                      }
+                    >
+                      {hoverInfo.room.genderInfo.label}
+                    </span>
                     {hoverInfo.room.vacant > 0
                       ? ` · Còn ${hoverInfo.room.vacant} chỗ`
                       : hoverInfo.room.overflow > 0
                         ? ` · Quá tải +${hoverInfo.room.overflow}`
                         : ' · Đầy 100%'}
                   </p>
+                  {hoverInfo.room.unitNames.length > 0 && (
+                    <p className="text-[11px] font-semibold text-sky-400">
+                      Đơn vị: {hoverInfo.room.unitNames.join(', ')}
+                    </p>
+                  )}
                   {colorMode === 'tam_tru' && hoverInfo.room.occupied > 0 && (
                     <p
                       className={`text-[11px] font-semibold font-tabular ${
@@ -3638,6 +4236,16 @@ export default function Ktx3DTestClient() {
                   {hoverInfo.building.totalOccupied}/{hoverInfo.building.totalCapacity}
                 </span>
               </div>
+              {hoverInfo.building.customName && (
+                <p className="text-[11px] font-bold text-amber-400">
+                  Tên dãy: {hoverInfo.building.customName}
+                </p>
+              )}
+              {hoverInfo.building.unitNames.length > 0 && (
+                <p className="text-[11px] font-semibold text-sky-400">
+                  Đơn vị: {hoverInfo.building.unitNames.join(', ')}
+                </p>
+              )}
               <p className={`text-[11px] font-tabular ${hudMuted}`}>
                 {hoverInfo.building.rooms.length} phòng · Trống{' '}
                 {Math.max(0, hoverInfo.building.totalCapacity - hoverInfo.building.totalOccupied)} chỗ
@@ -3649,7 +4257,7 @@ export default function Ktx3DTestClient() {
                   : ''}
               </p>
               <p className="text-[10px] text-blue-500 font-semibold">
-                Bấm để căn khung camera vào dãy nhà này →
+                Bấm để căn khung camera &amp; đặt tên dãy nhà này →
               </p>
             </div>
           )}
@@ -4220,12 +4828,16 @@ export default function Ktx3DTestClient() {
                     ) : (
                       <>
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
-                          Còn chỗ
+                          <span className="w-2.5 h-2.5 rounded-sm bg-blue-500" />
+                          Phòng Nam
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-pink-500" />
+                          Phòng Nữ
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
-                          Đầy 100%
+                          Hỗn hợp / Đầy
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />

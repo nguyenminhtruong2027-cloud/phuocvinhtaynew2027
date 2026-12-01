@@ -5,14 +5,18 @@ import {
   AlertTriangle,
   BedDouble,
   Building2,
+  Check,
   CheckCircle2,
   Clock,
   Eye,
   EyeOff,
   Loader2,
   MapPin,
+  Pencil,
   PlusCircle,
   Send,
+  Tag,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -48,50 +52,73 @@ interface MiniBedSlot {
 
 interface RoomQuickInspectorCardProps {
   room: CampusRoomNode;
+  buildingCustomName?: string;
+  buildingUnitSummary?: string;
   roomTickets: MaintenanceTicket[];
   isLight: boolean;
   hudCard: string;
   hudMuted: string;
   hudSubtleBtn: string;
   roomStatusBusy: boolean;
+  labelSaving?: boolean;
   equipmentOpen: boolean;
   reporterName: string;
   canCreateTicket: boolean;
+  roomGenderOverride: 'male' | 'female' | 'auto';
   onClose: () => void;
   onEnterRoom: (room: CampusRoomNode) => void;
   onEnterRoomAtBed: (room: CampusRoomNode, bedNumber: number) => void;
   onToggleEquipment: () => void;
   onToggleVisibility: (room: CampusRoomNode) => void;
   onToggleRoomType: (room: CampusRoomNode) => void;
+  onSaveRoomCustomName: (room: CampusRoomNode, name: string) => Promise<void> | void;
+  onSaveBuildingCustomName: (ktx: string, day: string, name: string) => Promise<void> | void;
+  onChangeRoomGender: (room: CampusRoomNode, gender: 'male' | 'female' | 'auto') => Promise<void> | void;
   onTicketCreated: (ticket: MaintenanceTicket) => void;
 }
 
 export default function RoomQuickInspectorCard({
   room,
+  buildingCustomName = '',
+  buildingUnitSummary = '',
   roomTickets,
   isLight,
   hudCard,
   hudMuted,
   hudSubtleBtn,
   roomStatusBusy,
+  labelSaving = false,
   equipmentOpen,
   reporterName,
   canCreateTicket,
+  roomGenderOverride,
   onClose,
   onEnterRoom,
   onEnterRoomAtBed,
   onToggleEquipment,
   onToggleVisibility,
   onToggleRoomType,
+  onSaveRoomCustomName,
+  onSaveBuildingCustomName,
+  onChangeRoomGender,
   onTicketCreated,
 }: RoomQuickInspectorCardProps) {
   const [beds, setBeds] = useState<MiniBedSlot[]>([]);
   const [bedsLoading, setBedsLoading] = useState(false);
   const [showTicketForm, setShowTicketForm] = useState(false);
+  const [showRenameForm, setShowRenameForm] = useState(false);
+  const [roomNameDraft, setRoomNameDraft] = useState(room.customName || '');
+  const [buildingNameDraft, setBuildingNameDraft] = useState(buildingCustomName || '');
   const [ticketCategory, setTicketCategory] = useState<TicketCategory>('electric');
   const [ticketPriority, setTicketPriority] = useState<TicketPriority>('normal');
   const [ticketDesc, setTicketDesc] = useState('');
   const [submittingTicket, setSubmittingTicket] = useState(false);
+
+  useEffect(() => {
+    setRoomNameDraft(room.customName || '');
+    setBuildingNameDraft(buildingCustomName || '');
+    setShowRenameForm(false);
+  }, [room.key, room.customName, buildingCustomName]);
 
   // Load mini bunk-bed layout whenever focused room changes
   useEffect(() => {
@@ -237,7 +264,7 @@ export default function RoomQuickInspectorCard({
     <div className={`flex flex-col gap-2.5 rounded-xl border px-3.5 py-3 text-xs max-w-xl ${hudCard}`}>
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
           <MapPin
             size={14}
             className={
@@ -245,23 +272,50 @@ export default function RoomQuickInspectorCard({
                 ? 'text-slate-400 shrink-0'
                 : room.roomType === 'functional'
                   ? 'text-violet-400 shrink-0'
-                  : 'text-sky-500 shrink-0'
+                  : room.genderInfo.gender === 'female'
+                    ? 'text-pink-500 shrink-0'
+                    : room.genderInfo.gender === 'male'
+                      ? 'text-blue-500 shrink-0'
+                      : 'text-sky-500 shrink-0'
             }
           />
           <span className="font-bold truncate">
             {room.ktx} · {room.day} · {room.roomLabel}
           </span>
+          {room.customName && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-400 truncate max-w-[180px]">
+              {room.customName}
+            </span>
+          )}
           {room.roomType === 'functional' ? (
             <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-[10px] font-bold text-violet-400">
               Phòng chức năng
             </span>
           ) : (
-            <span className={`font-tabular shrink-0 ${hudMuted}`}>
-              {room.occupied}/{room.capacity} chỗ
-              {room.dominantContractor || room.dominantUnit
-                ? ` · ${room.dominantContractor || room.dominantUnit}`
-                : ''}
-            </span>
+            <>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${
+                  room.genderInfo.gender === 'female'
+                    ? 'bg-pink-500/20 border-pink-500/40 text-pink-400'
+                    : room.genderInfo.gender === 'male'
+                      ? 'bg-blue-500/20 border-blue-500/40 text-blue-400'
+                      : room.genderInfo.gender === 'mixed'
+                        ? 'bg-amber-500/20 border-amber-500/40 text-amber-400'
+                        : 'bg-slate-500/20 border-slate-500/40 text-slate-400'
+                }`}
+              >
+                {room.genderInfo.gender === 'female'
+                  ? '♀ Phòng Nữ'
+                  : room.genderInfo.gender === 'male'
+                    ? '♂ Phòng Nam'
+                    : room.genderInfo.gender === 'mixed'
+                      ? '⚡ Hỗn hợp'
+                      : 'Trống'}
+              </span>
+              <span className={`font-tabular shrink-0 ${hudMuted}`}>
+                {room.occupied}/{room.capacity} chỗ
+              </span>
+            </>
           )}
           {!room.isVisible && (
             <span className="px-1.5 py-0.5 rounded bg-slate-500/20 border border-slate-500/40 text-[10px] font-bold text-slate-400">
@@ -278,6 +332,170 @@ export default function RoomQuickInspectorCard({
           <X size={13} />
         </button>
       </div>
+
+      {/* Units & Row Name Info Line */}
+      {(room.unitNames.length > 0 || buildingCustomName || buildingUnitSummary) && (
+        <div className={`text-[11px] flex flex-wrap items-center gap-1.5 ${hudMuted}`}>
+          {room.unitNames.length > 0 && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-400 font-semibold">
+              <Tag size={10} />
+              <span>Đơn vị: {room.unitNames.join(', ')}</span>
+            </span>
+          )}
+          {buildingCustomName && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-400 font-semibold">
+              <span>{room.day}: {buildingCustomName}</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Quick Male / Female Room Designation Toggle */}
+      {room.hasWriteAccess && room.roomType === 'accommodation' && room.isVisible && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className={`font-semibold ${hudMuted}`}>Phân loại màu phòng:</span>
+          <div className="inline-flex items-center gap-1">
+            {(
+              [
+                { id: 'male', label: '♂ Phòng Nam', activeCls: 'bg-blue-600 border-blue-500 text-white' },
+                { id: 'female', label: '♀ Phòng Nữ', activeCls: 'bg-pink-600 border-pink-500 text-white' },
+                { id: 'auto', label: 'Tự động', activeCls: 'bg-slate-600 border-slate-500 text-white' },
+              ] as const
+            ).map(opt => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={roomStatusBusy}
+                onClick={() => onChangeRoomGender(room, opt.id)}
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                  roomGenderOverride === opt.id ? opt.activeCls : hudSubtleBtn
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Inline Custom Rename Form for Room & Entire Row */}
+      {showRenameForm && room.hasWriteAccess && (
+        <div
+          className={`rounded-lg border p-2.5 space-y-2 ${
+            isLight ? 'bg-sky-50/70 border-sky-300' : 'bg-slate-900/95 border-sky-500/40'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-sky-500 inline-flex items-center gap-1">
+              <Pencil size={11} />
+              <span>Đặt tên hiển thị trên sơ đồ 3D</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowRenameForm(false)}
+              className={`p-0.5 rounded ${hudMuted}`}
+            >
+              <X size={12} />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <span className={`text-[10px] font-semibold w-16 shrink-0 ${hudMuted}`}>
+                Tên {room.roomLabel}:
+              </span>
+              <input
+                type="text"
+                maxLength={48}
+                value={roomNameDraft}
+                onChange={e => setRoomNameDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void onSaveRoomCustomName(room, roomNameDraft);
+                  }
+                }}
+                placeholder="VD: Tổ Cốp pha A, Đội Cơ điện..."
+                className={`flex-1 min-w-0 rounded-md border px-2 py-1 text-[11px] focus:outline-none focus:border-sky-500 ${
+                  isLight
+                    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
+                    : 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-400'
+                }`}
+              />
+              <button
+                type="button"
+                disabled={labelSaving}
+                onClick={() => void onSaveRoomCustomName(room, roomNameDraft)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <Check size={11} />
+                <span>Lưu</span>
+              </button>
+              {room.customName && (
+                <button
+                  type="button"
+                  disabled={labelSaving}
+                  onClick={() => {
+                    setRoomNameDraft('');
+                    void onSaveRoomCustomName(room, '');
+                  }}
+                  title="Xóa tên tùy chỉnh phòng"
+                  className={`p-1 rounded-md border text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0 ${hudSubtleBtn}`}
+                >
+                  <Trash2 size={11} />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className={`text-[10px] font-semibold w-16 shrink-0 ${hudMuted}`}>
+                Cả {room.day}:
+              </span>
+              <input
+                type="text"
+                maxLength={48}
+                value={buildingNameDraft}
+                onChange={e => setBuildingNameDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void onSaveBuildingCustomName(room.ktx, room.day, buildingNameDraft);
+                  }
+                }}
+                placeholder="VD: Nhà thầu Vincons, Khu Công nhân Nữ..."
+                className={`flex-1 min-w-0 rounded-md border px-2 py-1 text-[11px] focus:outline-none focus:border-sky-500 ${
+                  isLight
+                    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
+                    : 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-400'
+                }`}
+              />
+              <button
+                type="button"
+                disabled={labelSaving}
+                onClick={() => void onSaveBuildingCustomName(room.ktx, room.day, buildingNameDraft)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <Check size={11} />
+                <span>Lưu</span>
+              </button>
+              {buildingCustomName && (
+                <button
+                  type="button"
+                  disabled={labelSaving}
+                  onClick={() => {
+                    setBuildingNameDraft('');
+                    void onSaveBuildingCustomName(room.ktx, room.day, '');
+                  }}
+                  title="Xóa tên tùy chỉnh dãy"
+                  className={`p-1 rounded-md border text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0 ${hudSubtleBtn}`}
+                >
+                  <Trash2 size={11} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Equipment & Notes Line */}
       {(room.ghiChu || room.facility) && (
@@ -534,6 +752,21 @@ export default function RoomQuickInspectorCard({
             className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors cursor-pointer"
           >
             Vào phòng 3D →
+          </button>
+        )}
+
+        {room.hasWriteAccess && (
+          <button
+            type="button"
+            onClick={() => setShowRenameForm(v => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition-colors cursor-pointer ${
+              showRenameForm
+                ? 'bg-sky-600 border-sky-500 text-white'
+                : hudSubtleBtn
+            }`}
+          >
+            <Pencil size={12} className={showRenameForm ? '' : 'text-sky-500'} />
+            <span>Đặt tên</span>
           </button>
         )}
 

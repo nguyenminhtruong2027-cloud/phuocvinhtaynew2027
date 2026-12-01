@@ -27,6 +27,7 @@ import {
   createRoofInfoBoardTexture,
 } from './materials';
 import {
+  formatRoomPlaqueSpec,
   resolveRoomColor,
   type BuildingVisualHandle,
   type CampusBuildResult,
@@ -1197,6 +1198,11 @@ export function buildVinconsCampusScene(
     const roofMain = new THREE.Mesh(roofGeo, dormRoofMat);
     roofMain.castShadow = castShadows;
     roofMain.receiveShadow = true;
+    const roofPrimaryBld = southBld || northBld;
+    if (roofPrimaryBld) {
+      roofMain.userData = { type: 'building', buildingKey: roofPrimaryBld.key };
+      buildingHitTargets.push(roofMain);
+    }
     bldRoofGroup.add(roofMain);
 
     // Metallic ridge cap flashing along full peak
@@ -1219,7 +1225,7 @@ export function buildVinconsCampusScene(
     // Shared room geometries sized cleanly for this single-story block
     const roomBodyGeo = new THREE.BoxGeometry(roomW, ROOM_H, wingRoomD);
     const stripGeo = new THREE.BoxGeometry(roomW - 0.12, 0.12, 0.14);
-    const roomPlaqueGeo = new THREE.PlaneGeometry(Math.min(1.52, roomW * 0.74), 0.58);
+    const roomPlaqueGeo = new THREE.PlaneGeometry(Math.min(1.66, roomW * 0.82), 0.72);
 
     const southRoomZ = isDoubleSided ? spineWallT / 2 + wingRoomD / 2 : -wingCorridorD / 2;
     const northRoomZ = -(spineWallT / 2 + wingRoomD / 2);
@@ -1295,36 +1301,22 @@ export function buildVinconsCampusScene(
 
       const hasIssue =
         !isHiddenRoom && (room.maintenanceBedCount > 0 || room.hasFacilityIssue);
-      const shortNote = room.ghiChu ? room.ghiChu.slice(0, 12) : '';
-      const ratioText = isHiddenRoom
-        ? 'Đang ẩn'
-        : isFuncRoom
-          ? shortNote || 'Chức năng'
-          : `${room.occupied}/${room.capacity}`;
-      const plaqueBorder = isHiddenRoom
-        ? '#64748b'
-        : hasIssue
-          ? '#f97316'
-          : isFuncRoom
-            ? '#a78bfa'
-            : room.overflow > 0
-              ? '#f43f5e'
-              : room.vacant > 0
-                ? '#10b981'
-                : '#f59e0b';
-      const plaqueBg = isHiddenRoom ? '#1e293b' : isFuncRoom ? '#1e1038' : '#0b1220';
-      const pKey = `${room.roomLabel}|${ratioText}|${plaqueBorder}|${plaqueBg}`;
+      const pSpec = formatRoomPlaqueSpec(room);
+      const pKey = `${pSpec.title}|${pSpec.subtext}|${pSpec.subtextColor}|${pSpec.tertiaryText}|${pSpec.tertiaryColor}|${pSpec.border}|${pSpec.bg}`;
       let pMat = roomPlaqueMatCache.get(pKey);
       if (!pMat) {
         const tex = createPlaqueTexture(
-          room.roomLabel,
+          pSpec.title,
           {
-            subtext: ratioText,
-            bg: plaqueBg,
-            border: plaqueBorder,
-            width: 192,
-            height: 88,
-            fontSize: 30,
+            subtext: pSpec.subtext,
+            subtextColor: pSpec.subtextColor,
+            tertiaryText: pSpec.tertiaryText || undefined,
+            tertiaryColor: pSpec.tertiaryColor,
+            bg: pSpec.bg,
+            border: pSpec.border,
+            width: 240,
+            height: pSpec.tertiaryText ? 120 : 96,
+            fontSize: 32,
             maxAnisotropy,
           },
           plaqueTexCache
@@ -1339,7 +1331,7 @@ export function buildVinconsCampusScene(
         roomPlaqueMatCache.set(pKey, pMat);
       }
       const rPlaque = new THREE.Mesh(roomPlaqueGeo, pMat);
-      rPlaque.position.set(rx, FLOOR_SLAB_H + ROOM_H + 0.06, rz + dir * (wingRoomD / 2 + 0.34));
+      rPlaque.position.set(rx, FLOOR_SLAB_H + ROOM_H + 0.1, rz + dir * (wingRoomD / 2 + 0.34));
       if (facing === 'south') {
         rPlaque.rotation.x = -0.55;
       } else {
@@ -1467,6 +1459,29 @@ export function buildVinconsCampusScene(
     });
 
     const primaryBld = southBld || northBld;
+    const combinedCustomName =
+      activeBlds.map(b => (b.customName || '').trim()).filter(Boolean).join(' / ') || '';
+    const unitTotals = new Map<string, number>();
+    activeBlds.forEach(b => {
+      b.rooms.forEach(r => {
+        if (!r.isVisible || r.roomType !== 'accommodation') return;
+        Object.entries(r.unitCounts || {}).forEach(([u, cnt]) => {
+          const clean = u.trim();
+          if (clean) unitTotals.set(clean, (unitTotals.get(clean) || 0) + cnt);
+        });
+        if (Object.keys(r.unitCounts || {}).length === 0 && r.dominantUnit) {
+          unitTotals.set(r.dominantUnit, (unitTotals.get(r.dominantUnit) || 0) + Math.max(1, r.occupied));
+        }
+      });
+    });
+    const sortedRowUnits = Array.from(unitTotals.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'vi'))
+      .map(([u]) => u);
+    const combinedUnitSummary =
+      sortedRowUnits.length > 0
+        ? `ĐV: ${sortedRowUnits.slice(0, 3).join(', ')}${sortedRowUnits.length > 3 ? ` +${sortedRowUnits.length - 3}` : ''}`
+        : primaryBld?.unitSummary || '';
+
     const legendTag = slot.slotIndex === 0 ? '(1)(2)' : '(1)';
     const signTitle = primaryBld
       ? northBld
@@ -1485,21 +1500,31 @@ export function buildVinconsCampusScene(
         ? 'Khu Nam (1) & Nữ (2) · 15 phòng'
         : 'Nhà ở công nhân (1) · 15 phòng';
 
+    const gableThird = combinedCustomName || combinedUnitSummary;
     const bldSignTex = createPlaqueTexture(
       signTitle,
       {
         subtext: signSub,
+        tertiaryText: gableThird || undefined,
+        tertiaryColor: combinedCustomName ? '#fde047' : '#7dd3fc',
         bg: '#0f172a',
-        border: slot.slotIndex === 0 ? '#f43f5e' : '#10b981',
-        width: 320,
-        height: 104,
-        fontSize: 30,
+        border:
+          femaleWorkers > 0 && maleWorkers === 0
+            ? '#ec4899'
+            : maleWorkers > 0 && femaleWorkers === 0
+              ? '#3b82f6'
+              : slot.slotIndex === 0
+                ? '#f43f5e'
+                : '#10b981',
+        width: 340,
+        height: gableThird ? 124 : 104,
+        fontSize: 28,
         maxAnisotropy,
       },
       plaqueTexCache
     );
     const bldSignMat = new THREE.MeshStandardMaterial({ map: bldSignTex, roughness: 0.35, metalness: 0.1 });
-    const bldSignGeo = new THREE.PlaneGeometry(3.2, 1.04);
+    const bldSignGeo = new THREE.PlaneGeometry(3.4, gableThird ? 1.2 : 1.04);
     const gableOffset = bldW / 2 + 0.24;
 
     const signW = new THREE.Mesh(bldSignGeo, bldSignMat);
@@ -1542,11 +1567,15 @@ export function buildVinconsCampusScene(
         ? '#f43f5e'
         : capSum > 0 && occSum >= capSum
           ? '#f59e0b'
-          : occSum > 0
-            ? '#10b981'
-            : slot.slotIndex === 0
-              ? '#ec4899'
-              : '#38bdf8';
+          : femaleWorkers > 0 && maleWorkers === 0
+            ? '#ec4899'
+            : maleWorkers > 0 && femaleWorkers === 0
+              ? '#3b82f6'
+              : occSum > 0
+                ? '#10b981'
+                : slot.slotIndex === 0
+                  ? '#ec4899'
+                  : '#38bdf8';
 
     const roofHalfZ = roofSpanZ / 2;
     const roofPitch = Math.atan2(roofRidgeRise, roofHalfZ);
@@ -1572,6 +1601,8 @@ export function buildVinconsCampusScene(
         {
           title: roofTitle,
           subtitle: genderSummary,
+          customName: combinedCustomName || undefined,
+          unitSummary: combinedUnitSummary || undefined,
           occupied: occSum,
           capacity: capSum,
           vacant: vacSum,

@@ -92,6 +92,8 @@ export interface CampusRoomNode {
   workers: Worker[];
   dominantUnit: string;
   dominantContractor?: string;
+  unitNames: string[];
+  customName?: string;
   platoonCounts: Record<string, number>;
   unitCounts: Record<string, number>;
   unregisteredTamTruCount: number;
@@ -109,6 +111,9 @@ export interface CampusBuildingNode {
   key: string; // `${ktx}||${day}`
   ktx: string;
   day: string;
+  customName?: string;
+  unitNames: string[];
+  unitSummary: string;
   rooms: CampusRoomNode[];
   functionalAreas: FunctionalAreaNode[];
   totalCapacity: number;

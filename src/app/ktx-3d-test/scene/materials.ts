@@ -142,6 +142,9 @@ export interface PlaqueOptions {
   border?: string;
   fg?: string;
   subtext?: string;
+  subtextColor?: string;
+  tertiaryText?: string;
+  tertiaryColor?: string;
   width?: number;
   height?: number;
   fontSize?: number;
@@ -159,10 +162,13 @@ export function createPlaqueTexture(
   const border = options.border ?? '#38bdf8';
   const fg = options.fg ?? '#f8fafc';
   const subtext = options.subtext ?? '';
+  const subtextColor = options.subtextColor ?? '#94a3b8';
+  const tertiaryText = options.tertiaryText ?? '';
+  const tertiaryColor = options.tertiaryColor ?? '#38bdf8';
   const fontSize = options.fontSize ?? (subtext ? 34 : 42);
 
   if (dedupeCache) {
-    const cacheKey = `${text}|${subtext}|${bg}|${border}|${fg}|${width}x${height}|${fontSize}`;
+    const cacheKey = `${text}|${subtext}|${subtextColor}|${tertiaryText}|${tertiaryColor}|${bg}|${border}|${fg}|${width}x${height}|${fontSize}`;
     const existing = dedupeCache.get(cacheKey);
     if (existing) return existing;
 
@@ -171,6 +177,9 @@ export function createPlaqueTexture(
       border,
       fg,
       subtext,
+      subtextColor,
+      tertiaryText,
+      tertiaryColor,
       width,
       height,
       fontSize,
@@ -185,6 +194,9 @@ export function createPlaqueTexture(
     border,
     fg,
     subtext,
+    subtextColor,
+    tertiaryText,
+    tertiaryColor,
     width,
     height,
     fontSize,
@@ -200,6 +212,7 @@ function renderPlaqueCanvas(
   canvas.width = opts.width;
   canvas.height = opts.height;
   const ctx = canvas.getContext('2d')!;
+  const fontStack = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
   ctx.fillStyle = opts.bg;
   ctx.fillRect(0, 0, opts.width, opts.height);
@@ -208,17 +221,35 @@ function renderPlaqueCanvas(
   ctx.lineWidth = 6;
   ctx.strokeRect(4, 4, opts.width - 8, opts.height - 8);
 
-  ctx.fillStyle = opts.fg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  ctx.font = `700 ${opts.fontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillText(text, opts.width / 2, opts.subtext ? opts.height * 0.39 : opts.height / 2, opts.width - 24);
+  const hasSub = Boolean(opts.subtext);
+  const hasThird = Boolean(opts.tertiaryText);
 
-  if (opts.subtext) {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = `600 ${Math.round(opts.fontSize * 0.54)}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillText(opts.subtext, opts.width / 2, opts.height * 0.74, opts.width - 24);
+  if (hasSub && hasThird) {
+    // 3-line balanced layout: Room/Row title + occupancy/gender + unit/custom name
+    ctx.fillStyle = opts.fg;
+    ctx.font = `800 ${Math.round(opts.fontSize * 0.94)}px ${fontStack}`;
+    ctx.fillText(text, opts.width / 2, opts.height * 0.25, opts.width - 22);
+
+    ctx.fillStyle = opts.subtextColor;
+    ctx.font = `700 ${Math.round(opts.fontSize * 0.56)}px ${fontStack}`;
+    ctx.fillText(opts.subtext, opts.width / 2, opts.height * 0.54, opts.width - 22);
+
+    ctx.fillStyle = opts.tertiaryColor;
+    ctx.font = `700 ${Math.round(opts.fontSize * 0.54)}px ${fontStack}`;
+    ctx.fillText(opts.tertiaryText, opts.width / 2, opts.height * 0.81, opts.width - 22);
+  } else {
+    ctx.fillStyle = opts.fg;
+    ctx.font = `700 ${opts.fontSize}px ${fontStack}`;
+    ctx.fillText(text, opts.width / 2, hasSub ? opts.height * 0.39 : opts.height / 2, opts.width - 24);
+
+    if (hasSub) {
+      ctx.fillStyle = opts.subtextColor;
+      ctx.font = `600 ${Math.round(opts.fontSize * 0.54)}px ${fontStack}`;
+      ctx.fillText(opts.subtext, opts.width / 2, opts.height * 0.74, opts.width - 24);
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -516,6 +547,8 @@ export interface RoofInfoBoardSpec {
   unregisteredTamTru: number;
   directionHint: string; // e.g. "◀ P.15  ···  P.1 ▶"
   accentHex: string;
+  customName?: string;
+  unitSummary?: string;
   isPlaceholder?: boolean;
   theme?: SceneTheme;
 }
@@ -544,14 +577,14 @@ function drawRoundedRectPath(
 
 /**
  * High-DPI (2048×240, 8.53:1) Architectural Rooftop Telemetry Board for Dormitory Rows.
- * Renders crisp live occupancy, capacity progress bar, room breakdown, alerts, and room compass.
+ * Renders crisp live occupancy, capacity progress bar, unit/custom labels, room breakdown, alerts, and room compass.
  */
 export function createRoofInfoBoardTexture(
   spec: RoofInfoBoardSpec,
   maxAnisotropy: number,
   dedupeCache?: Map<string, THREE.CanvasTexture>
 ): THREE.CanvasTexture {
-  const cacheKey = `roof-board|${spec.title}|${spec.subtitle}|${spec.occupied}/${spec.capacity}|v${spec.vacant}|o${spec.overflow}|r${spec.activeRooms}|f${spec.functionalRooms}|h${spec.hiddenRooms}|m${spec.maintenanceRooms}|t${spec.unregisteredTamTru}|${spec.directionHint}|${spec.accentHex}|${spec.isPlaceholder ? 1 : 0}|${spec.theme ?? 'dark'}`;
+  const cacheKey = `roof-board|${spec.title}|${spec.subtitle}|c:${spec.customName || ''}|u:${spec.unitSummary || ''}|${spec.occupied}/${spec.capacity}|v${spec.vacant}|o${spec.overflow}|r${spec.activeRooms}|f${spec.functionalRooms}|h${spec.hiddenRooms}|m${spec.maintenanceRooms}|t${spec.unregisteredTamTru}|${spec.directionHint}|${spec.accentHex}|${spec.isPlaceholder ? 1 : 0}|${spec.theme ?? 'dark'}`;
   if (dedupeCache) {
     const existing = dedupeCache.get(cacheKey);
     if (existing) return existing;
@@ -622,16 +655,45 @@ export function createRoofInfoBoardTexture(
     ctx.stroke();
   };
 
-  // ── ZONE 1: Building Title & Classification (x: 52 → 500) ──
+  // ── ZONE 1: Building Title, Custom Name / Units & Classification (x: 52 → 500) ──
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = `800 84px ${fontStack}`;
-  ctx.fillText(spec.title, 54, 96, 440);
+  const cleanCustomName = (spec.customName || '').trim();
+  const cleanUnitSummary = (spec.unitSummary || '').trim();
 
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = `600 31px ${fontStack}`;
-  ctx.fillText(spec.subtitle, 56, 178, 440);
+  if (cleanCustomName) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `800 68px ${fontStack}`;
+    ctx.fillText(spec.title, 54, 68, 442);
+
+    ctx.fillStyle = '#fde047';
+    ctx.font = `800 38px ${fontStack}`;
+    ctx.fillText(cleanCustomName, 54, 134, 442);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = `600 26px ${fontStack}`;
+    ctx.fillText(spec.subtitle, 56, 192, 440);
+  } else if (cleanUnitSummary) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `800 72px ${fontStack}`;
+    ctx.fillText(spec.title, 54, 70, 442);
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = `700 34px ${fontStack}`;
+    ctx.fillText(cleanUnitSummary, 54, 138, 442);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = `600 26px ${fontStack}`;
+    ctx.fillText(spec.subtitle, 56, 192, 440);
+  } else {
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `800 84px ${fontStack}`;
+    ctx.fillText(spec.title, 54, 96, 440);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = `600 31px ${fontStack}`;
+    ctx.fillText(spec.subtitle, 56, 178, 440);
+  }
 
   drawDivider(520);
 
@@ -703,16 +765,16 @@ export function createRoofInfoBoardTexture(
 
   drawDivider(1210);
 
-  // ── ZONE 3: Rooms & Operational Status Chips (x: 1244 → 1705) ──
+  // ── ZONE 3: Rooms, Active Units & Operational Status Chips (x: 1244 → 1705) ──
   ctx.textAlign = 'left';
   ctx.fillStyle = '#f1f5f9';
-  ctx.font = `700 44px ${fontStack}`;
+  ctx.font = `700 42px ${fontStack}`;
   const roomSummary = spec.isPlaceholder
     ? '15 phòng ở'
     : `${spec.activeRooms} phòng ở${spec.functionalRooms > 0 ? ` · ${spec.functionalRooms} CN` : ''}`;
-  ctx.fillText(roomSummary, 1244, 86, 455);
+  ctx.fillText(roomSummary, 1244, 78, 455);
 
-  // Status chips row
+  // Status chips row (show unit summary in Zone 3 if customName took Zone 1!)
   const chips: { label: string; bg: string; fg: string; border: string }[] = [];
   if (spec.hiddenRooms > 0) {
     chips.push({
@@ -739,7 +801,12 @@ export function createRoofInfoBoardTexture(
     });
   }
 
-  if (chips.length === 0) {
+  if (cleanCustomName && cleanUnitSummary) {
+    // Keep active units visible in Zone 3 even when a custom row name is displayed in Zone 1
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = `700 32px ${fontStack}`;
+    ctx.fillText(cleanUnitSummary, 1244, 152, 455);
+  } else if (chips.length === 0) {
     ctx.fillStyle = spec.occupied > 0 ? '#6ee7b7' : '#7dd3fc';
     ctx.font = `600 30px ${fontStack}`;
     ctx.fillText(

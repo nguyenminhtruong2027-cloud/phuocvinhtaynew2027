@@ -262,27 +262,142 @@ export function resolveRoomColor(
   if (mode === 'gender') {
     const g = room.genderInfo.gender;
     if (g === 'female') {
-      return { color: PALETTE.female, emissive: 0x9d174d, emissiveIntensity: 0.14, opacity: 1 };
+      return isEmpty
+        ? { color: 0xc05686, emissive: 0x831843, emissiveIntensity: 0.1, opacity: 0.86 }
+        : { color: PALETTE.female, emissive: 0x9d174d, emissiveIntensity: 0.18, opacity: 1 };
     }
     if (g === 'male') {
-      return { color: PALETTE.male, emissive: 0x1d4ed8, emissiveIntensity: 0.14, opacity: 1 };
+      return isEmpty
+        ? { color: 0x4f78b8, emissive: 0x1e3a8a, emissiveIntensity: 0.08, opacity: 0.86 }
+        : { color: PALETTE.male, emissive: 0x1d4ed8, emissiveIntensity: 0.16, opacity: 1 };
     }
     if (g === 'mixed') {
-      return { color: PALETTE.mixed, emissive: 0xb45309, emissiveIntensity: 0.16, opacity: 1 };
+      return { color: PALETTE.mixed, emissive: 0xb45309, emissiveIntensity: 0.18, opacity: 1 };
     }
     return { color: PALETTE.empty, emissive: 0x000000, emissiveIntensity: 0, opacity: 0.85 };
   }
 
+  // Default 'occupancy' mode: clearly distinguish Male (Blue) vs Female (Pink/Rose) vs Mixed (Amber) vs Overloaded (Crimson) vs Empty (Slate)
   if (isOverloaded) {
-    return { color: PALETTE.overloaded, emissive: 0xbe123c, emissiveIntensity: 0.3, opacity: 1 };
+    return { color: PALETTE.overloaded, emissive: 0xbe123c, emissiveIntensity: 0.34, opacity: 1 };
+  }
+  const g = room.genderInfo.gender;
+  if (g === 'mixed') {
+    return { color: PALETTE.mixed, emissive: 0xb45309, emissiveIntensity: 0.18, opacity: 1 };
+  }
+  if (g === 'female') {
+    if (isEmpty) {
+      return { color: 0xbe4b82, emissive: 0x831843, emissiveIntensity: 0.1, opacity: 0.84 };
+    }
+    return isFull
+      ? { color: 0xdb2777, emissive: 0x9d174d, emissiveIntensity: 0.26, opacity: 1 }
+      : { color: PALETTE.female, emissive: 0x9d174d, emissiveIntensity: 0.16, opacity: 1 };
+  }
+  if (g === 'male') {
+    if (isEmpty) {
+      return { color: 0x4b73b0, emissive: 0x1e3a8a, emissiveIntensity: 0.08, opacity: 0.84 };
+    }
+    return isFull
+      ? { color: 0x2563eb, emissive: 0x1d4ed8, emissiveIntensity: 0.24, opacity: 1 }
+      : { color: PALETTE.male, emissive: 0x1d4ed8, emissiveIntensity: 0.14, opacity: 1 };
   }
   if (isFull) {
-    return { color: PALETTE.full, emissive: 0xb45309, emissiveIntensity: 0.14, opacity: 1 };
+    return { color: PALETTE.full, emissive: 0xb45309, emissiveIntensity: 0.16, opacity: 1 };
   }
   if (isEmpty) {
     return { color: PALETTE.empty, emissive: 0x000000, emissiveIntensity: 0, opacity: 0.9 };
   }
   return { color: PALETTE.available, emissive: 0x047857, emissiveIntensity: 0.14, opacity: 1 };
+}
+
+export interface RoomPlaqueDisplaySpec {
+  title: string;
+  subtext: string;
+  subtextColor: string;
+  tertiaryText: string;
+  tertiaryColor: string;
+  border: string;
+  bg: string;
+}
+
+export function formatRoomPlaqueSpec(room: CampusRoomNode): RoomPlaqueDisplaySpec {
+  const isHiddenRoom = !room.isVisible;
+  const isFuncRoom = room.roomType === 'functional';
+  const hasIssue = !isHiddenRoom && (room.maintenanceBedCount > 0 || room.hasFacilityIssue);
+  const g = room.genderInfo.gender;
+  const genderSymbol =
+    isHiddenRoom || isFuncRoom
+      ? ''
+      : g === 'female'
+        ? ' ♀'
+        : g === 'male'
+          ? ' ♂'
+          : g === 'mixed'
+            ? ' ⚡'
+            : '';
+
+  const title = `${room.roomLabel}${genderSymbol}`;
+  const shortNote = room.ghiChu ? room.ghiChu.slice(0, 14) : '';
+  const subtext = isHiddenRoom
+    ? 'Đang ẩn'
+    : isFuncRoom
+      ? shortNote || 'Chức năng'
+      : `${room.occupied}/${room.capacity}`;
+
+  const subtextColor = isHiddenRoom
+    ? '#94a3b8'
+    : isFuncRoom
+      ? '#c4b5fd'
+      : room.overflow > 0
+        ? '#fda4af'
+        : g === 'female'
+          ? '#f9a8d4'
+          : g === 'male'
+            ? '#93c5fd'
+            : g === 'mixed'
+              ? '#fcd34d'
+              : '#cbd5e1';
+
+  const customLabel = (room.customName || '').trim();
+  const unitLabel =
+    room.unitNames && room.unitNames.length > 0
+      ? room.unitNames.slice(0, 2).join(', ')
+      : (room.dominantContractor || room.dominantUnit || '').trim();
+
+  const tertiaryText = isHiddenRoom
+    ? customLabel
+    : customLabel || unitLabel;
+  const tertiaryColor = customLabel ? '#fde047' : '#7dd3fc';
+
+  const border = isHiddenRoom
+    ? '#64748b'
+    : hasIssue
+      ? '#f97316'
+      : isFuncRoom
+        ? '#a78bfa'
+        : room.overflow > 0
+          ? '#f43f5e'
+          : g === 'female'
+            ? '#ec4899'
+            : g === 'male'
+              ? '#3b82f6'
+              : g === 'mixed'
+                ? '#f59e0b'
+                : room.vacant > 0
+                  ? '#10b981'
+                  : '#f59e0b';
+
+  const bg = isHiddenRoom
+    ? '#1e293b'
+    : isFuncRoom
+      ? '#1e1038'
+      : g === 'female'
+        ? '#2a0d22'
+        : g === 'male'
+          ? '#0b1933'
+          : '#0b1220';
+
+  return { title, subtext, subtextColor, tertiaryText, tertiaryColor, border, bg };
 }
 
 export function applyCampusColorMode(
@@ -332,9 +447,16 @@ export function applyCampusColorMode(
       handle.bodyMat.emissiveIntensity = spec.emissiveIntensity;
     }
 
-    handle.stripMat.color.setHex(isFocused || isHovered ? 0x7dd3fc : spec.color);
+    const isFullNormal =
+      mode === 'occupancy' &&
+      handle.room.isVisible &&
+      handle.room.roomType === 'accommodation' &&
+      handle.room.capacity > 0 &&
+      handle.room.occupied === handle.room.capacity;
+    const stripHex = isFocused || isHovered ? 0x7dd3fc : isFullNormal ? PALETTE.full : spec.color;
+    handle.stripMat.color.setHex(stripHex);
     handle.stripMat.emissive.setHex(
-      isFocused || isHovered ? 0x38bdf8 : isOtherBuildingDimmed ? 0x000000 : spec.color
+      isFocused || isHovered ? 0x38bdf8 : isOtherBuildingDimmed ? 0x000000 : stripHex
     );
     handle.stripMat.emissiveIntensity =
       isFocused || isHovered
@@ -343,9 +465,11 @@ export function applyCampusColorMode(
           ? 0.02
           : isFocusedBuilding
             ? 0.65
-            : effectiveOpacity < 0.5
-              ? 0.05
-              : 0.45;
+            : isFullNormal
+              ? 0.62
+              : effectiveOpacity < 0.5
+                ? 0.05
+                : 0.45;
 
     if (handle.issueBeacon && handle.issueBeaconMat) {
       const hasIssue =
@@ -882,6 +1006,8 @@ export function buildCampusScene(
         {
           title: building.day.toUpperCase(),
           subtitle: zl.node.ktx,
+          customName: building.customName,
+          unitSummary: building.unitSummary,
           occupied: building.totalOccupied,
           capacity: building.totalCapacity,
           vacant: bldVacantRoof,
@@ -924,15 +1050,18 @@ export function buildCampusScene(
 
       // Dual-end clickable building signboards (left AND right gable ends -> click to frame building!)
       const bldVacant = Math.max(0, building.totalCapacity - building.totalOccupied);
+      const bldGableThird = building.customName || building.unitSummary || '';
       const bldSignTex = createPlaqueTexture(
         building.day,
         {
           subtext: `${building.totalOccupied}/${building.totalCapacity} · Trống ${bldVacant}${floors > 1 ? ` · ${floors}T` : ''}`,
+          tertiaryText: bldGableThird || undefined,
+          tertiaryColor: building.customName ? '#fde047' : '#7dd3fc',
           bg: '#0f172a',
           border: '#10b981',
-          width: 300,
-          height: 104,
-          fontSize: 34,
+          width: 320,
+          height: bldGableThird ? 124 : 104,
+          fontSize: 32,
           maxAnisotropy,
         },
         plaqueTexCache
@@ -1025,37 +1154,24 @@ export function buildCampusScene(
         strip.position.set(rx, floorBaseY + ROOM_H - 0.16, roomZLocal + ROOM_D / 2 + 0.06);
         bldGroup.add(strip);
 
-        // Deduplicated 2-line room plaque: Room label + direct occupancy / functional / hidden status
+        // Deduplicated 2/3-line room plaque: Room + Gender + Occupancy + Custom Name / Unit Name
         const isHiddenRoom = !room.isVisible;
-        const isFuncRoom = room.roomType === 'functional';
-        const shortNote = room.ghiChu ? room.ghiChu.slice(0, 12) : '';
-        const ratioText = isHiddenRoom
-          ? 'Đang ẩn'
-          : isFuncRoom
-            ? shortNote || 'Chức năng'
-            : `${room.occupied}/${room.capacity}`;
-        const plaqueBorder = isHiddenRoom
-          ? '#64748b'
-          : isFuncRoom
-            ? '#a78bfa'
-            : room.overflow > 0
-              ? '#f43f5e'
-              : room.vacant > 0
-                ? '#10b981'
-                : '#f59e0b';
-        const plaqueBg = isHiddenRoom ? '#1e293b' : isFuncRoom ? '#1e1038' : '#0b1220';
-        const plaqueCacheKey = `${room.roomLabel}|${ratioText}|${plaqueBorder}|${plaqueBg}`;
+        const pSpec = formatRoomPlaqueSpec(room);
+        const plaqueCacheKey = `${pSpec.title}|${pSpec.subtext}|${pSpec.subtextColor}|${pSpec.tertiaryText}|${pSpec.tertiaryColor}|${pSpec.border}|${pSpec.bg}`;
         let plaqueMat = roomPlaqueMatCache.get(plaqueCacheKey);
         if (!plaqueMat) {
           const rPlaqueTex = createPlaqueTexture(
-            room.roomLabel,
+            pSpec.title,
             {
-              subtext: ratioText,
-              bg: plaqueBg,
-              border: plaqueBorder,
-              width: 192,
-              height: 88,
-              fontSize: 30,
+              subtext: pSpec.subtext,
+              subtextColor: pSpec.subtextColor,
+              tertiaryText: pSpec.tertiaryText || undefined,
+              tertiaryColor: pSpec.tertiaryColor,
+              bg: pSpec.bg,
+              border: pSpec.border,
+              width: 240,
+              height: pSpec.tertiaryText ? 120 : 96,
+              fontSize: 32,
               maxAnisotropy,
             },
             plaqueTexCache

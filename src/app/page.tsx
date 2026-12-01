@@ -38,6 +38,7 @@ import {
 } from '@/lib/roomGender';
 import { computeSystemMetrics, getActiveKtxList } from '@/lib/systemMetrics';
 import { useKtxStructure } from '@/lib/ktxStructure';
+import { matchesAssignedBlock } from '@/lib/blockScope';
 import { exportToExcel } from '@/lib/exportExcel';
 import { fetchWorkerFluctuationReport, getVNDateString } from '@/lib/workerFluctuation';
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
@@ -638,6 +639,28 @@ interface BlockAssignment {
   staffName: string;
 }
 
+function getAssignedStaffNamesForBlock(
+  assignments: BlockAssignment[] | null | undefined,
+  ktx: string,
+  building: string
+): string[] {
+  if (!assignments || assignments.length === 0) return [];
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const a of assignments) {
+    const name = (a?.staffName || '').trim();
+    if (!name || !a?.blockKey) continue;
+    if (matchesAssignedBlock([a.blockKey], building, ktx)) {
+      const key = name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        names.push(name);
+      }
+    }
+  }
+  return names;
+}
+
 function BlockTitle({
   ktx, building, assignments, buildingWorkerCount, totalCap, occupancyPct, barColor
 }: {
@@ -645,22 +668,37 @@ function BlockTitle({
   assignments: BlockAssignment[];
   buildingWorkerCount: number; totalCap: number; occupancyPct: number; barColor: string;
 }) {
-  const blockKey = `${ktx} - ${building}`;
-  const assigned = (assignments || []).find(a => a?.blockKey?.toLowerCase() === blockKey.toLowerCase());
-  const staffLabel = assigned ? `Phụ trách: ${assigned.staffName ?? ''}` : 'Chưa gán';
+  const assignedNames = getAssignedStaffNamesForBlock(assignments, ktx, building);
+  const hasAssigned = assignedNames.length > 0;
+  const staffLabel = hasAssigned ? `Phụ trách: ${assignedNames.join(', ')}` : 'Chưa gán';
 
   return (
     <div className="mb-2.5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-1.5 min-w-0">
-        <div className="flex items-baseline gap-2 min-w-0 flex-1">
-          <span className="text-sm font-bold text-tx shrink-0">{building}</span>
-          <span className={`text-[11px] font-medium flex items-center gap-1 min-w-0 truncate ${assigned ? 'text-lnk' : 'text-mu'}`} title={staffLabel}>
-            <GitBranch size={10} className="shrink-0" />
-            <span className="truncate">{staffLabel}</span>
-          </span>
-        </div>
-        <span className="text-xs text-mu font-tabular font-medium shrink-0 self-end sm:self-auto">
+      <div className="flex items-center justify-between gap-2 mb-0.5 min-w-0">
+        <span className="text-sm font-bold text-tx shrink-0">{building}</span>
+        <span className="text-xs text-mu font-tabular font-medium shrink-0">
           {buildingWorkerCount}/{totalCap} · {Math.round(occupancyPct * 100)}% đầy
+        </span>
+      </div>
+      <div
+        className={`flex items-start gap-1 text-[11px] font-medium leading-snug mb-1.5 min-w-0 ${hasAssigned ? 'text-lnk' : 'text-mu'}`}
+        title={staffLabel}
+      >
+        <GitBranch size={10} className="shrink-0 mt-[3px]" />
+        <span className="break-words">
+          {hasAssigned ? (
+            <>
+              <span className="text-mu font-normal">Phụ trách: </span>
+              {assignedNames.map((name, idx) => (
+                <React.Fragment key={`${name}-${idx}`}>
+                  {idx > 0 && <span className="text-mu"> · </span>}
+                  <span>{name}</span>
+                </React.Fragment>
+              ))}
+            </>
+          ) : (
+            'Chưa gán'
+          )}
         </span>
       </div>
       <div className="w-full h-1.5 sm:h-2 bg-bdr rounded-full overflow-hidden">
@@ -1001,8 +1039,8 @@ export default function OccupancyDashboardPage() {
     const buildingRows: ExecutiveReportBuildingRow[] = Array.from(dayMap.values())
       .sort((a, b) => naturalSortCompare(`${a.ktx} ${a.day}`, `${b.ktx} ${b.day}`))
       .map(d => {
-        const blockKey = `${d.ktx} - ${d.day}`.toLowerCase();
-        const staff = blockAssignments.find(a => a.blockKey.toLowerCase() === blockKey)?.staffName;
+        const staffNames = getAssignedStaffNamesForBlock(blockAssignments, d.ktx, d.day);
+        const staff = staffNames.length > 0 ? staffNames.join(', ') : undefined;
         return {
           day: selectedKTX === 'all' ? `${d.ktx} · ${d.day}` : d.day,
           rooms: d.roomSet.size,
@@ -1180,20 +1218,25 @@ export default function OccupancyDashboardPage() {
       const assignments: BlockAssignment[] = [];
       const listById = new Map<string, { id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff'; assignedBlocks?: string[] }>();
       rawProfiles.forEach((profile, idx) => {
+        const rawRole = String(profile?.role || '').toLowerCase();
+        if (rawRole === 'technician') return;
         const id = String(profile?.id || `sp-${idx}`);
         const blocks: string[] = Array.isArray(profile?.assigned_blocks) ? profile.assigned_blocks : [];
         const resolvedRole: 'super_admin' | 'admin' | 'staff' =
-          profile?.role === 'super_admin' ? 'super_admin' : profile?.role === 'admin' ? 'admin' : 'staff';
+          rawRole === 'super_admin' ? 'super_admin' : rawRole === 'admin' ? 'admin' : 'staff';
+        const displayName = String(
+          profile?.full_name || profile?.name || profile?.email?.split('@')[0] || `Chuyên viên ${idx + 1}`
+        ).trim();
         if (!listById.has(id) && resolvedRole === 'staff') {
           blocks.forEach(block => {
-            if (block && profile?.full_name) {
-              assignments.push({ blockKey: block, staffName: profile.full_name });
+            if (block && displayName) {
+              assignments.push({ blockKey: block, staffName: displayName });
             }
           });
         }
         listById.set(id, {
           id,
-          name: profile?.full_name || profile?.name || profile?.email?.split('@')[0] || `Chuyên viên ${idx + 1}`,
+          name: displayName,
           email: profile?.email,
           role: resolvedRole,
           assignedBlocks: blocks,
@@ -1206,8 +1249,12 @@ export default function OccupancyDashboardPage() {
 
     loadStaff();
     window.addEventListener('ktx_profiles_updated', loadStaff);
+    const unsubscribeProfiles = subscribeTableChanges('profiles', () => {
+      void loadStaff();
+    });
     return () => {
       window.removeEventListener('ktx_profiles_updated', loadStaff);
+      unsubscribeProfiles();
     };
   }, []);
 
@@ -1597,12 +1644,11 @@ export default function OccupancyDashboardPage() {
   }, [accommodationFacilities, selectedKTX]);
 
   const unassignedBuildingsCount = useMemo(() => {
-    const assignedSet = new Set(blockAssignments.map(a => a.blockKey.toLowerCase()));
     let unassigned = 0;
     for (const ktx of ktxListForGrid) {
       const bList = heatmapIndex.ktxBuildingsSortedMap.get(ktx) || [];
       for (const b of bList) {
-        if (!assignedSet.has(`${ktx} - ${b}`.toLowerCase())) unassigned++;
+        if (getAssignedStaffNamesForBlock(blockAssignments, ktx, b).length === 0) unassigned++;
       }
     }
     return unassigned;
@@ -1692,9 +1738,6 @@ export default function OccupancyDashboardPage() {
       return d !== null && d > 7;
     }).length;
 
-    const assignedMap = new Map<string, string>();
-    blockAssignments.forEach(a => assignedMap.set(a.blockKey.toLowerCase(), a.staffName));
-
     const buildingStats: DailyBriefingInput['buildingStats'] = [];
     for (const ktx of ktxListForGrid) {
       const bList = heatmapIndex.ktxBuildingsSortedMap.get(ktx) || [];
@@ -1710,13 +1753,14 @@ export default function OccupancyDashboardPage() {
           cap += getRoomCapacity(capacities, ktx, b, r) || DEFAULT_ROOM_CAPACITY;
           if (cnt === 0) empty++;
         }
+        const staffNames = getAssignedStaffNamesForBlock(blockAssignments, ktx, b);
         buildingStats.push({
           day: ktxListForGrid.length > 1 ? `${ktx} · ${b}` : b,
           workers: bWorkers.length,
           capacity: cap,
           rooms: rooms.length,
           emptyRooms: empty,
-          staffName: assignedMap.get(`${ktx} - ${b}`.toLowerCase()),
+          staffName: staffNames.length > 0 ? staffNames.join(', ') : undefined,
         });
       }
     }
