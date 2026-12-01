@@ -29,7 +29,6 @@ import { syncBedsForFacilityRoom } from '@/lib/bedSync';
 import {
   buildRoomKey,
   deriveBunkBedSets,
-  deriveCapacityFromBunks,
   fetchBunkOverridesMap,
   invalidateFacilitiesCache,
   isCustomCapacity,
@@ -660,7 +659,7 @@ function AddRoomModal({ activeKtx, ktxOptions, existingRows, onSave, onClose, sa
                 onClick={() => {
                   const next = !autoLinkCapacity;
                   setAutoLinkCapacity(next);
-                  if (next && form.room_type !== 'functional') {
+                  if (next) {
                     setForm(r => ({ ...r, giuong: (Number(r.so_bo_giuong) || 0) * 2 }));
                   }
                 }}
@@ -683,19 +682,17 @@ function AddRoomModal({ activeKtx, ktxOptions, existingRows, onSave, onClose, sa
                 <input
                   type="number"
                   min={0}
-                  disabled={form.room_type === 'functional'}
                   value={form.so_bo_giuong}
+                  onFocus={e => e.currentTarget.select()}
                   onChange={e => {
                     const bunks = Math.max(0, Math.floor(Number(e.target.value) || 0));
                     setForm(r => ({
                       ...r,
                       so_bo_giuong: bunks,
-                      ...(autoLinkCapacity && r.room_type !== 'functional'
-                        ? { giuong: bunks * 2 }
-                        : {}),
+                      ...(autoLinkCapacity ? { giuong: bunks * 2 } : {}),
                     }));
                   }}
-                  className="w-full px-2.5 py-1.5 text-sm font-bold border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center font-tabular disabled:opacity-50"
+                  className="w-full px-2.5 py-1.5 text-sm font-bold border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center font-tabular"
                 />
               </div>
               <div>
@@ -708,14 +705,14 @@ function AddRoomModal({ activeKtx, ktxOptions, existingRows, onSave, onClose, sa
                 <input
                   type="number"
                   min={0}
-                  disabled={form.room_type === 'functional'}
                   value={form.giuong}
+                  onFocus={e => e.currentTarget.select()}
                   onChange={e => {
                     const cap = Math.max(0, Math.floor(Number(e.target.value) || 0));
                     setAutoLinkCapacity(false);
                     setForm(r => ({ ...r, giuong: cap }));
                   }}
-                  className="w-full px-2.5 py-1.5 text-sm font-bold border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center font-tabular disabled:opacity-50"
+                  className="w-full px-2.5 py-1.5 text-sm font-bold border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center font-tabular"
                 />
               </div>
             </div>
@@ -1329,7 +1326,7 @@ export default function FacilitiesClient() {
     const bunks = Number(row.so_bo_giuong ?? deriveBunkBedSets(row.giuong, row.room_type)) || 0;
     const cap = Number(row.giuong) || 0;
     setEditingId(row.id);
-    setEditAutoLinkCap(row.room_type === 'functional' || cap === bunks * 2);
+    setEditAutoLinkCap(cap === bunks * 2);
     setEditingRow({
       id: row.id,
       so_bo_giuong: bunks,
@@ -1357,9 +1354,7 @@ export default function FacilitiesClient() {
         return {
           ...r,
           so_bo_giuong: val,
-          ...(editAutoLinkCap && r.room_type !== 'functional'
-            ? { giuong: deriveCapacityFromBunks(val, r.room_type) }
-            : {}),
+          ...(editAutoLinkCap ? { giuong: val * 2 } : {}),
         };
       });
     } else if (field === 'giuong') {
@@ -1434,9 +1429,6 @@ export default function FacilitiesClient() {
     try {
       const updatePayload: Record<string, any> = {};
       NUMERIC_FIELDS.forEach(f => { updatePayload[f as string] = Math.max(0, Math.floor(Number(editingRow[f]) || 0)); });
-      if (editingRow.room_type === 'functional') {
-        updatePayload['giuong'] = 0;
-      }
       updatePayload['ghi_chu'] = editingRow.ghi_chu;
       updatePayload['room_type'] = editingRow.room_type;
       updatePayload['is_visible'] = editingRow.is_visible;
@@ -2786,7 +2778,7 @@ export default function FacilitiesClient() {
                             onClick={() => {
                               const next = !editAutoLinkCap;
                               setEditAutoLinkCap(next);
-                              if (next && editingRow.room_type !== 'functional') {
+                              if (next) {
                                 setEditingRow(r => (r ? { ...r, giuong: r.so_bo_giuong * 2 } : r));
                               }
                             }}
@@ -2805,10 +2797,10 @@ export default function FacilitiesClient() {
                                 <input
                                   type="number"
                                   min={0}
-                                  disabled={(f === 'so_bo_giuong' || f === 'giuong') && editingRow.room_type === 'functional'}
                                   value={(editingRow as any)[f as string]}
+                                  onFocus={e => e.currentTarget.select()}
                                   onChange={e => handleEditNumericChange(f, Number(e.target.value))}
-                                  className="w-full px-2 py-1 text-xs border border-border rounded-lg bg-background text-foreground font-tabular disabled:opacity-50"
+                                  className="w-full px-2 py-1 text-xs border border-border rounded-lg bg-background text-foreground font-tabular"
                                 />
                               </label>
                             );
@@ -3059,12 +3051,12 @@ export default function FacilitiesClient() {
                                 <input
                                   type="number"
                                   min={0}
-                                  disabled={(f === 'so_bo_giuong' || f === 'giuong') && editingRow.room_type === 'functional'}
                                   value={(editingRow as any)[f as string]}
+                                  onFocus={e => e.currentTarget.select()}
                                   onChange={e => handleEditNumericChange(f, Number(e.target.value))}
-                                  className={`${inputClass} disabled:opacity-50`}
+                                  className={inputClass}
                                 />
-                                {f === 'giuong' && editingRow.room_type !== 'functional' && (
+                                {f === 'giuong' && (
                                   <button
                                     type="button"
                                     onClick={() => {

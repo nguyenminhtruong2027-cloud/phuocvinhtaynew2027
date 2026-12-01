@@ -122,7 +122,7 @@ export default function RoomEquipmentEditorPanel({
       setForm(prev => ({
         ...prev,
         so_bo_giuong: clamped,
-        ...(autoLinkCap && room.roomType !== 'functional' ? { giuong: clamped * 2 } : {}),
+        ...(autoLinkCap ? { giuong: clamped * 2 } : {}),
       }));
     } else if (key === 'giuong') {
       setAutoLinkCap(false);
@@ -210,7 +210,6 @@ export default function RoomEquipmentEditorPanel({
         <form onSubmit={handleSubmit} className="space-y-3 text-xs">
           <div className="grid grid-cols-3 gap-1.5 font-tabular">
             {EQUIPMENT_FIELDS.map(field => {
-              const disabled = field.key === 'giuong' && room.roomType === 'functional';
               return (
                 <div key={field.key} className={`rounded-xl border px-2 py-1.5 ${tileBg}`}>
                   <label
@@ -222,7 +221,7 @@ export default function RoomEquipmentEditorPanel({
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      disabled={disabled || saving || form[field.key] <= 0}
+                      disabled={saving || form[field.key] <= 0}
                       onClick={() => updateNum(field.key, form[field.key] - 1, field.max)}
                       className={`w-5 h-6 rounded border text-xs font-bold flex items-center justify-center disabled:opacity-40 ${hudSubtleBtn}`}
                       aria-label={`Giảm ${field.label}`}
@@ -234,14 +233,15 @@ export default function RoomEquipmentEditorPanel({
                       type="number"
                       min={0}
                       max={field.max}
-                      disabled={disabled || saving}
+                      disabled={saving}
                       value={form[field.key]}
+                      onFocus={e => e.currentTarget.select()}
                       onChange={e => updateNum(field.key, parseInt(e.target.value, 10) || 0, field.max)}
                       className={`w-full min-w-0 h-6 rounded border px-1 text-center text-xs font-bold focus:outline-none ${inputCls}`}
                     />
                     <button
                       type="button"
-                      disabled={disabled || saving || form[field.key] >= field.max}
+                      disabled={saving || form[field.key] >= field.max}
                       onClick={() => updateNum(field.key, form[field.key] + 1, field.max)}
                       className={`w-5 h-6 rounded border text-xs font-bold flex items-center justify-center disabled:opacity-40 ${hudSubtleBtn}`}
                       aria-label={`Tăng ${field.label}`}
