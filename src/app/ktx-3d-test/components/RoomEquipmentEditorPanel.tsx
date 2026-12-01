@@ -4,7 +4,10 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Edit3, Loader2, Save, Wrench, X } from 'lucide-react';
 import type { CampusRoomNode } from '../types';
 
+import { resolveFacilityBunkSets } from '@/lib/facilityCapacity';
+
 export interface FacilityEquipmentPatch {
+  so_bo_giuong: number;
   giuong: number;
   dieu_hoa: number;
   tu: number;
@@ -40,7 +43,8 @@ const EQUIPMENT_FIELDS: {
   label: string;
   max: number;
 }[] = [
-  { key: 'giuong', label: 'Giường', max: 40 },
+  { key: 'so_bo_giuong', label: 'Giường tầng (bộ)', max: 30 },
+  { key: 'giuong', label: 'Sức chứa (chỗ)', max: 60 },
   { key: 'dieu_hoa', label: 'Điều hòa', max: 10 },
   { key: 'quat', label: 'Quạt', max: 20 },
   { key: 'tu', label: 'Tủ cá nhân', max: 30 },
@@ -53,8 +57,15 @@ const EQUIPMENT_FIELDS: {
 
 function buildInitialForm(room: CampusRoomNode): FacilityEquipmentPatch {
   const f = room.facility;
+  const capacity = Number(f?.giuong ?? room.capacity ?? 0) || 0;
+  const bunks = resolveFacilityBunkSets({
+    giuong: capacity,
+    so_bo_giuong: f?.so_bo_giuong,
+    room_type: room.roomType,
+  });
   return {
-    giuong: Number(f?.giuong ?? room.capacity ?? 0) || 0,
+    so_bo_giuong: bunks,
+    giuong: capacity,
     dieu_hoa: Number(f?.dieu_hoa ?? 0) || 0,
     tu: Number(f?.tu ?? 0) || 0,
     quat: Number(f?.quat ?? 0) || 0,
@@ -78,9 +89,15 @@ export default function RoomEquipmentEditorPanel({
   const canEdit = Boolean(room.hasWriteAccess && room.facility?.id);
   const [editing, setEditing] = useState(defaultEditing && canEdit);
   const [form, setForm] = useState<FacilityEquipmentPatch>(() => buildInitialForm(room));
+  const [autoLinkCap, setAutoLinkCap] = useState(() => {
+    const init = buildInitialForm(room);
+    return init.giuong === init.so_bo_giuong * 2;
+  });
 
   useEffect(() => {
-    setForm(buildInitialForm(room));
+    const init = buildInitialForm(room);
+    setForm(init);
+    setAutoLinkCap(init.giuong === init.so_bo_giuong * 2);
     setEditing(defaultEditing && Boolean(room.hasWriteAccess && room.facility?.id));
   }, [room, defaultEditing]);
 
@@ -101,7 +118,18 @@ export default function RoomEquipmentEditorPanel({
 
   const updateNum = (key: keyof Omit<FacilityEquipmentPatch, 'ghi_chu'>, nextVal: number, max: number) => {
     const clamped = Math.max(0, Math.min(max, Math.floor(Number.isFinite(nextVal) ? nextVal : 0)));
-    setForm(prev => ({ ...prev, [key]: clamped }));
+    if (key === 'so_bo_giuong') {
+      setForm(prev => ({
+        ...prev,
+        so_bo_giuong: clamped,
+        ...(autoLinkCap && room.roomType !== 'functional' ? { giuong: clamped * 2 } : {}),
+      }));
+    } else if (key === 'giuong') {
+      setAutoLinkCap(false);
+      setForm(prev => ({ ...prev, giuong: clamped }));
+    } else {
+      setForm(prev => ({ ...prev, [key]: clamped }));
+    }
   };
 
   const appendIssueTemplate = (snippet: string) => {
@@ -292,9 +320,16 @@ export default function RoomEquipmentEditorPanel({
         </form>
       ) : (
         <div className="space-y-2.5 text-xs">
-          <div className="grid grid-cols-3 gap-1.5 font-tabular">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-tabular">
             {EQUIPMENT_FIELDS.map(field => {
-              const val = Number(room.facility?.[field.key]) || 0;
+              const val =
+                field.key === 'so_bo_giuong'
+                  ? resolveFacilityBunkSets({
+                      giuong: room.facility?.giuong ?? room.capacity,
+                      so_bo_giuong: room.facility?.so_bo_giuong,
+                      room_type: room.roomType,
+                    })
+                  : Number(room.facility?.[field.key]) || 0;
               return (
                 <div key={field.key} className={`rounded-xl border px-2 py-1.5 ${tileBg}`}>
                   <span className={`block text-[10px] ${hudMuted}`}>{field.label}</span>

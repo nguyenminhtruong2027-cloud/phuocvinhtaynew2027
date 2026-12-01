@@ -73,7 +73,9 @@ import {
   formatRoomDisplay,
   getRoomCapacity,
   invalidateFacilitiesCache,
+  isMissingBunkColumnError,
   normalizeRoomLabel,
+  saveBunkOverridesBatch,
   type FacilityItem,
   type RoomCapacityMap,
 } from '@/lib/facilityCapacity';
@@ -1328,21 +1330,44 @@ export default function Ktx3DTestClient() {
       try {
         const supabase = createClient();
         const prevBeds = Number(room.facility.giuong || 0);
-        const { error } = await supabase
+        const fullPayload = {
+          so_bo_giuong: patch.so_bo_giuong,
+          giuong: patch.giuong,
+          dieu_hoa: patch.dieu_hoa,
+          tu: patch.tu,
+          quat: patch.quat,
+          o_cam_dien: patch.o_cam_dien,
+          remote: patch.remote,
+          bong_tuyp: patch.bong_tuyp,
+          ban_an: patch.ban_an,
+          ghe_an: patch.ghe_an,
+          ghi_chu: patch.ghi_chu,
+        };
+        let { error } = await supabase
           .from('facilities')
-          .update({
-            giuong: patch.giuong,
-            dieu_hoa: patch.dieu_hoa,
-            tu: patch.tu,
-            quat: patch.quat,
-            o_cam_dien: patch.o_cam_dien,
-            remote: patch.remote,
-            bong_tuyp: patch.bong_tuyp,
-            ban_an: patch.ban_an,
-            ghe_an: patch.ghe_an,
-            ghi_chu: patch.ghi_chu,
-          })
+          .update(fullPayload)
           .eq('id', room.facility.id);
+
+        if (error && isMissingBunkColumnError(error)) {
+          const { so_bo_giuong: _omit, ...fallbackPayload } = fullPayload;
+          const retry = await supabase
+            .from('facilities')
+            .update(fallbackPayload)
+            .eq('id', room.facility.id);
+          error = retry.error;
+          if (!error) {
+            await saveBunkOverridesBatch([
+              {
+                ktx: room.ktx,
+                day: room.day,
+                phong_khu_vuc: room.facility.phong_khu_vuc || room.roomRaw,
+                so_bo_giuong: patch.so_bo_giuong,
+                giuong: patch.giuong,
+                room_type: room.roomType,
+              },
+            ]);
+          }
+        }
 
         if (error) {
           toast.error(`Không thể lưu cơ sở vật chất: ${error.message}`);
@@ -1360,7 +1385,7 @@ export default function Ktx3DTestClient() {
           addLog(
             actorLabel,
             'FACILITY_UPDATE',
-            `[3D] Cập nhật CSVC ${room.ktx} · ${room.day} · ${room.roomRaw}: ${patch.giuong}G, ${patch.dieu_hoa}ĐH, ${patch.quat}Q, ${patch.tu}Tủ${
+            `[3D] Cập nhật CSVC ${room.ktx} · ${room.day} · ${room.roomRaw}: ${patch.so_bo_giuong} bộ GT (${patch.giuong} chỗ), ${patch.dieu_hoa}ĐH, ${patch.quat}Q, ${patch.tu}Tủ${
               patch.ghi_chu ? ` · Ghi chú: ${patch.ghi_chu}` : ''
             }`
           );

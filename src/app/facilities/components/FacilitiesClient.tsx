@@ -7,16 +7,16 @@ import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { toast } from 'sonner';
 import {
-  Search, Edit2, Check, X, Plus, Loader2, BedDouble, Wind, Package, Fan,
+  Search, Edit2, Check, X, Plus, Loader2, BedDouble, Package, Fan,
   Zap, Tv, Lightbulb, UtensilsCrossed, ChevronDown, ChevronUp, Upload,
-  AlertCircle, CheckCircle2, Download, Trash2, Filter, Snowflake, AlertTriangle, CheckSquare, Square, Lock, Building2, Box, Eye, EyeOff, Layers,
+  AlertCircle, CheckCircle2, Download, Trash2, Filter, Snowflake, AlertTriangle, CheckSquare, Lock, Building2, Box, Eye, EyeOff, Layers,
+  Users, FileSpreadsheet, Link2, Unlink,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import Sync3DBlueprintModal from './Sync3DBlueprintModal';
 import BulkEquipmentModal, { EquipmentNumericField } from './BulkEquipmentModal';
 import * as XLSX from 'xlsx';
-import { exportToExcel } from '@/lib/exportExcel';
 import {
   useKtxStructure,
   invalidateKtxStructureCache,
@@ -26,13 +26,35 @@ import {
 import { compareKtxNames, naturalSortCompare } from '@/data/workers';
 import { getVNDateString } from '@/lib/vnDate';
 import { syncBedsForFacilityRoom } from '@/lib/bedSync';
-import { invalidateFacilitiesCache, normalizeRoomLabel } from '@/lib/facilityCapacity';
+import {
+  buildRoomKey,
+  deriveBunkBedSets,
+  deriveCapacityFromBunks,
+  fetchBunkOverridesMap,
+  invalidateFacilitiesCache,
+  isCustomCapacity,
+  isMissingBunkColumnError,
+  normalizeRoomLabel,
+  saveBunkOverridesBatch,
+} from '@/lib/facilityCapacity';
+import {
+  downloadFacilityTemplateExcel,
+  exportFacilitiesToExcel,
+  finalizeParsedFacilityRows,
+  parseFacilityWorkbook,
+  type FacilityExcelRecord,
+  type LegacyBedInterpretation,
+  type ParsedFacilityDraftRow,
+} from '@/lib/facilityExcel';
 
 interface FacilityRow {
   id: string;
   ktx: string;
   day: string;
   phong_khu_vuc: string;
+  /** Số bộ giường tầng vật lý (tài sản CSVC) */
+  so_bo_giuong: number;
+  /** Sức chứa thực tế (số chỗ nằm / số mã giường G1..GN) */
   giuong: number;
   dieu_hoa: number;
   tu: number;
@@ -49,6 +71,7 @@ interface FacilityRow {
 
 interface EditingRow {
   id: string;
+  so_bo_giuong: number;
   giuong: number;
   dieu_hoa: number;
   tu: number;
@@ -65,9 +88,11 @@ interface EditingRow {
 
 interface MetricCard {
   label: string;
-  key: keyof Pick<FacilityRow, 'giuong' | 'dieu_hoa' | 'tu' | 'quat' | 'o_cam_dien' | 'remote' | 'bong_tuyp' | 'ban_an' | 'ghe_an'>;
+  shortLabel?: string;
+  key: keyof Pick<FacilityRow, 'so_bo_giuong' | 'giuong' | 'dieu_hoa' | 'tu' | 'quat' | 'o_cam_dien' | 'remote' | 'bong_tuyp' | 'ban_an' | 'ghe_an'>;
   icon: React.ReactNode;
   color: string;
+  unit?: string;
 }
 
 interface ImportResult {
@@ -75,21 +100,45 @@ interface ImportResult {
   message: string;
   inserted: number;
   updated: number;
+  customCapacityCount?: number;
 }
 
 const METRIC_CARDS: MetricCard[] = [
-  { label: 'Giường', key: 'giuong', icon: <BedDouble size={18} />, color: 'text-lnk bg-bdg' },
+  { label: 'Giường tầng (bộ)', shortLabel: 'Giường tầng', key: 'so_bo_giuong', icon: <BedDouble size={18} />, color: 'text-lnk bg-bdg', unit: 'bộ' },
+  { label: 'Sức chứa (chỗ)', shortLabel: 'Sức chứa', key: 'giuong', icon: <Users size={18} />, color: 'text-ok bg-okbg', unit: 'chỗ' },
   { label: 'Điều hòa', key: 'dieu_hoa', icon: <Snowflake size={18} />, color: 'text-ok bg-okbg' },
   { label: 'Tủ', key: 'tu', icon: <Package size={18} />, color: 'text-wn tint-wn' },
   { label: 'Quạt', key: 'quat', icon: <Fan size={18} />, color: 'text-ok bg-okbg' },
-  { label: 'Ổ cắm điện', key: 'o_cam_dien', icon: <Zap size={18} />, color: 'text-wn tint-wn' },
+  { label: 'Ổ cắm điện', shortLabel: 'Ổ cắm', key: 'o_cam_dien', icon: <Zap size={18} />, color: 'text-wn tint-wn' },
   { label: 'Remote', key: 'remote', icon: <Tv size={18} />, color: 'text-lnk bg-bdg' },
   { label: 'Bóng tuýp', key: 'bong_tuyp', icon: <Lightbulb size={18} />, color: 'text-pri2 bg-bdg' },
   { label: 'Bàn ăn', key: 'ban_an', icon: <UtensilsCrossed size={18} />, color: 'text-ok bg-okbg' },
   { label: 'Ghế ăn', key: 'ghe_an', icon: <UtensilsCrossed size={18} />, color: 'text-mu bg-act' },
 ];
 
-const NUMERIC_FIELDS: (keyof EditingRow)[] = ['giuong', 'dieu_hoa', 'tu', 'quat', 'o_cam_dien', 'remote', 'bong_tuyp', 'ban_an', 'ghe_an'];
+const NUMERIC_FIELDS: (keyof EditingRow)[] = [
+  'so_bo_giuong',
+  'giuong',
+  'dieu_hoa',
+  'tu',
+  'quat',
+  'o_cam_dien',
+  'remote',
+  'bong_tuyp',
+  'ban_an',
+  'ghe_an',
+];
+
+const OTHER_EQUIPMENT_FIELDS: (keyof EditingRow)[] = [
+  'dieu_hoa',
+  'tu',
+  'quat',
+  'o_cam_dien',
+  'remote',
+  'bong_tuyp',
+  'ban_an',
+  'ghe_an',
+];
 
 const ISSUE_NOTE_REGEX = /hỏng|hư|sửa|bảo trì|lỗi|thay|kém|yếu|chập/i;
 
@@ -97,294 +146,121 @@ function hasFacilityIssue(note?: string | null): boolean {
   return Boolean(note && ISSUE_NOTE_REGEX.test(note));
 }
 
-// ─── Excel column header → DB field mapping ───────────────────────────────────
-function normalizeHeader(h: string): string {
-  return h.toString().trim().toLowerCase().replace(/\s+/g, ' ');
-}
+// ─── Legacy Single-Column "Giường" Excel Import Confirmation Modal ────────────
+function LegacyBedImportModal({
+  rowCount,
+  legacyRowCount,
+  sampleValues,
+  recommendedMode,
+  importing,
+  onConfirm,
+  onCancel,
+}: {
+  rowCount: number;
+  legacyRowCount: number;
+  sampleValues: number[];
+  recommendedMode: LegacyBedInterpretation;
+  importing: boolean;
+  onConfirm: (mode: LegacyBedInterpretation) => void;
+  onCancel: () => void;
+}) {
+  const [selectedMode, setSelectedMode] = useState<LegacyBedInterpretation>(recommendedMode);
+  const samplePreview = sampleValues.slice(0, 4);
 
-function stripDiacritics(s: string): string {
-  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
-}
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-lg p-5 sm:p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="w-11 h-11 rounded-xl tint-wn border border-wn/35 flex items-center justify-center text-wn shrink-0">
+            <AlertTriangle size={22} />
+          </div>
+          <div className="min-w-0">
+            <h3 className="font-bold text-foreground text-base">
+              Xác nhận ý nghĩa cột &quot;Giường&quot; (File mẫu cũ)
+            </h3>
+            <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+              Phát hiện <strong>{legacyRowCount}</strong> phòng ở (trên tổng {rowCount} dòng) chỉ có 1 cột chung <strong>&quot;Giường&quot;</strong> với các giá trị mẫu:{' '}
+              <strong className="text-foreground font-tabular">{samplePreview.join(', ')}</strong>. Hãy chọn đúng đơn vị để tránh nhân đôi hoặc giảm nửa sức chứa:
+            </p>
+          </div>
+        </div>
 
-function normalizeLoose(h: string): string {
-  return stripDiacritics(normalizeHeader(h));
-}
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setSelectedMode('capacity')}
+            className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+              selectedMode === 'capacity'
+                ? 'bg-bdg border-pri2 ring-1 ring-pri2/40'
+                : 'bg-background border-border hover:bg-muted/40'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-foreground">
+                A. Là Sức chứa / số chỗ nằm
+              </span>
+              {recommendedMode === 'capacity' && (
+                <span className="px-2 py-0.5 rounded-md bg-okbg text-ok text-[10px] font-bold">
+                  Khuyên dùng
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+              VD giá trị <strong>{samplePreview[0] ?? 20}</strong> sẽ lưu là{' '}
+              <strong className="text-foreground">{samplePreview[0] ?? 20} chỗ</strong> và tự tính{' '}
+              <strong className="text-foreground">{Math.ceil((samplePreview[0] ?? 20) / 2)} bộ giường tầng</strong>.
+            </p>
+          </button>
 
-type DbField = keyof Omit<FacilityRow, 'id'>;
+          <button
+            type="button"
+            onClick={() => setSelectedMode('bunk_sets')}
+            className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+              selectedMode === 'bunk_sets'
+                ? 'bg-bdg border-pri2 ring-1 ring-pri2/40'
+                : 'bg-background border-border hover:bg-muted/40'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-foreground">
+                B. Là Số bộ giường tầng (tự ×2 ra sức chứa)
+              </span>
+              {recommendedMode === 'bunk_sets' && (
+                <span className="px-2 py-0.5 rounded-md bg-okbg text-ok text-[10px] font-bold">
+                  Khuyên dùng
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+              VD giá trị <strong>{samplePreview[0] ?? 10}</strong> sẽ lưu là{' '}
+              <strong className="text-foreground">{samplePreview[0] ?? 10} bộ giường tầng</strong> và tự nhân 2 thành{' '}
+              <strong className="text-foreground">{(samplePreview[0] ?? 10) * 2} chỗ</strong>.
+            </p>
+          </button>
+        </div>
 
-const COLUMN_MAP_EXACT: Record<string, DbField> = {
-  // KTX
-  'ktx': 'ktx', 'ký túc xá': 'ktx', 'ky tuc xa': 'ktx', 'cơ sở': 'ktx', 'co so': 'ktx',
-  // Dãy
-  'dãy': 'day', 'day': 'day', 'dây': 'day', 'dãy/khu': 'day', 'day/khu': 'day', 'dãy nhà': 'day', 'day nha': 'day',
-  // Loại phòng (Phân loại chức năng / phòng ở) — MUST BE MAPPED BEFORE general 'phong'
-  'loại phòng': 'room_type', 'loai phong': 'room_type', 'loại': 'room_type', 'loai': 'room_type',
-  'phân loại': 'room_type', 'phan loai': 'room_type', 'phân loại phòng': 'room_type', 'phan loai phong': 'room_type',
-  'chức năng': 'room_type', 'chuc nang': 'room_type', 'room type': 'room_type', 'room_type': 'room_type',
-  // Hiển thị sơ đồ (Ẩn/Hiện trên map grid)
-  'hiển thị sơ đồ': 'is_visible', 'hien thi so do': 'is_visible', 'hiển thị': 'is_visible', 'hien thi': 'is_visible',
-  'hiển thị trên sơ đồ': 'is_visible', 'hien thi tren so do': 'is_visible', 'sơ đồ': 'is_visible', 'so do': 'is_visible',
-  'ẩn/hiện': 'is_visible', 'an/hien': 'is_visible', 'is_visible': 'is_visible', 'visible': 'is_visible',
-  // Phòng / Khu vực (Tên/Số phòng thực tế: Phòng 1, Phòng 2, Nhà ăn 1...)
-  'phòng/khu vực': 'phong_khu_vuc', 'phong/khu vuc': 'phong_khu_vuc',
-  'phòng': 'phong_khu_vuc', 'phong': 'phong_khu_vuc',
-  'phòng số': 'phong_khu_vuc', 'phong so': 'phong_khu_vuc',
-  'tên phòng': 'phong_khu_vuc', 'ten phong': 'phong_khu_vuc',
-  'số phòng': 'phong_khu_vuc', 'so phong': 'phong_khu_vuc',
-  'khu vực': 'phong_khu_vuc', 'khu vuc': 'phong_khu_vuc',
-  'phòng/khu': 'phong_khu_vuc', 'phong khu vuc': 'phong_khu_vuc',
-  // Thiết bị & CSVC
-  'giường': 'giuong', 'giuong': 'giuong', 'số giường': 'giuong', 'so giuong': 'giuong', 'sức chứa': 'giuong', 'suc chua': 'giuong',
-  'điều hòa': 'dieu_hoa', 'dieu hoa': 'dieu_hoa', 'điều hoà': 'dieu_hoa', 'ac': 'dieu_hoa',
-  'dieu hòa': 'dieu_hoa', 'điều hoa': 'dieu_hoa',
-  'tủ': 'tu', 'tu': 'tu', 'số tủ': 'tu',
-  'quạt': 'quat', 'quat': 'quat', 'số quạt': 'quat',
-  'ổ cắm': 'o_cam_dien', 'o cam': 'o_cam_dien', 'ổ cắm điện': 'o_cam_dien', 'o cam dien': 'o_cam_dien',
-  'ổ điện': 'o_cam_dien', 'o dien': 'o_cam_dien', 'ổ cắm dien': 'o_cam_dien',
-  'remote': 'remote', 'điều khiển': 'remote', 'dieu khien': 'remote', 'điều khiên': 'remote',
-  'bóng tuýp': 'bong_tuyp', 'bong tuyp': 'bong_tuyp', 'bóng đèn': 'bong_tuyp', 'bong den': 'bong_tuyp',
-  'tuýp': 'bong_tuyp', 'tuyp': 'bong_tuyp', 'bóng tuyp': 'bong_tuyp', 'bong tuýp': 'bong_tuyp',
-  'bàn ăn': 'ban_an', 'ban an': 'ban_an', 'bàn': 'ban_an',
-  'ghế ăn': 'ghe_an', 'ghe an': 'ghe_an', 'ghế': 'ghe_an',
-  'ghi chú': 'ghi_chu', 'ghi chu': 'ghi_chu', 'note': 'ghi_chu', 'notes': 'ghi_chu',
-};
-
-const COLUMN_MAP_LOOSE: Record<string, DbField> = {
-  'ktx': 'ktx', 'co so': 'ktx',
-  'day': 'day', 'day/khu': 'day', 'day nha': 'day',
-  'loai phong': 'room_type', 'phan loai': 'room_type', 'chuc nang': 'room_type',
-  'hien thi so do': 'is_visible', 'hien thi': 'is_visible', 'an/hien': 'is_visible', 'so do': 'is_visible',
-  'phong': 'phong_khu_vuc', 'phong/khu vuc': 'phong_khu_vuc', 'khu vuc': 'phong_khu_vuc',
-  'phong/khu': 'phong_khu_vuc', 'phong so': 'phong_khu_vuc', 'ten phong': 'phong_khu_vuc',
-  'giuong': 'giuong', 'so giuong': 'giuong', 'suc chua': 'giuong',
-  'dieu hoa': 'dieu_hoa', 'ac': 'dieu_hoa',
-  'tu': 'tu', 'so tu': 'tu',
-  'quat': 'quat', 'so quat': 'quat',
-  'o cam': 'o_cam_dien', 'o cam dien': 'o_cam_dien', 'o dien': 'o_cam_dien',
-  'remote': 'remote', 'dieu khien': 'remote',
-  'bong tuyp': 'bong_tuyp', 'bong den': 'bong_tuyp', 'tuyp': 'bong_tuyp',
-  'ban an': 'ban_an', 'ban': 'ban_an',
-  'ghe an': 'ghe_an', 'ghe': 'ghe_an',
-  'ghi chu': 'ghi_chu', 'note': 'ghi_chu', 'notes': 'ghi_chu',
-};
-
-function normalizeDayNha(raw: string): string {
-  if (!raw) return '';
-  const trimmed = raw.trim();
-  if (/^(?:dãy|day)\s+/i.test(trimmed)) return trimmed;
-  if (/^\d+$/.test(trimmed)) return `Dãy ${trimmed}`;
-  return trimmed;
-}
-
-function normalizeKtxName(raw: string): string {
-  if (!raw) return '';
-  const trimmed = raw.trim();
-  const match = trimmed.match(/^ktx\s*(\d+)$/i);
-  if (match) return `KTX ${match[1]}`;
-  if (/^\d+$/.test(trimmed)) return `KTX ${trimmed}`;
-  return trimmed;
-}
-
-function resolveColumnField(rawHeader: string): DbField | 'stt' | null {
-  const norm = normalizeHeader(rawHeader);
-  const loose = normalizeLoose(rawHeader);
-  if (norm === 'stt' || loose === 'stt') return 'stt';
-  if (COLUMN_MAP_EXACT[norm]) return COLUMN_MAP_EXACT[norm];
-  if (COLUMN_MAP_LOOSE[loose]) return COLUMN_MAP_LOOSE[loose];
-
-  // Specific compound checks BEFORE checking general substring 'phong':
-  if (loose.includes('loai phong') || loose.includes('phan loai') || loose.includes('chuc nang') || loose === 'loai') return 'room_type';
-  if (loose.includes('hien thi') || loose.includes('an/hien') || (loose.includes('so do') && !loose.includes('phong'))) return 'is_visible';
-  if (loose === 'ktx' || loose.includes('ky tuc xa') || loose.includes('co so')) return 'ktx';
-  if (loose.includes('day') || loose.includes('khu nha')) return 'day';
-  if (loose.includes('giuong') || loose.includes('suc chua')) return 'giuong';
-  if (loose.includes('dieu hoa') || loose.includes('dieu hòa')) return 'dieu_hoa';
-  if (loose.includes('o cam') || loose.includes('o dien')) return 'o_cam_dien';
-  if (loose.includes('bong tuyp') || loose.includes('bong den') || loose.includes('tuyp')) return 'bong_tuyp';
-  if (loose.includes('ban an') || loose.includes('ban')) return 'ban_an';
-  if (loose.includes('ghe an') || loose.includes('ghe')) return 'ghe_an';
-  if (loose.includes('remote') || loose.includes('dieu khien')) return 'remote';
-  if (loose.includes('quat')) return 'quat';
-  if (loose.includes('ghi chu') || loose.includes('note')) return 'ghi_chu';
-
-  // Room / khu vuc ONLY after checking room_type, is_visible, etc.:
-  if (loose.includes('phong') || loose.includes('khu vuc')) return 'phong_khu_vuc';
-  return null;
-}
-
-function resolveKtxFromSheetName(sheetName: string): string | null {
-  const loose = normalizeLoose(sheetName).replace(/\s+/g, '');
-  const match = loose.match(/ktx\s*(\d+)/);
-  if (match) return `KTX ${match[1]}`;
-  const numMatch = loose.match(/(\d+)/);
-  if (numMatch) return `KTX ${numMatch[1]}`;
-  return null;
-}
-
-function parseSheetToRows(sheet: XLSX.WorkSheet, ktxName: string): Omit<FacilityRow, 'id'>[] {
-  const jsonData: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-  if (!jsonData || jsonData.length < 2) return [];
-  const SEARCH_LIMIT = Math.min(10, jsonData.length);
-  let headerRowIdx = -1;
-  let headerMap: Record<number, DbField> = {};
-  let sttColIdx = -1;
-
-  for (let i = 0; i < SEARCH_LIMIT; i++) {
-    const row = jsonData[i];
-    const hasStt = row.some((cell: any) => normalizeHeader(String(cell ?? '')) === 'stt');
-    if (hasStt) { headerRowIdx = i; break; }
-  }
-
-  if (headerRowIdx === -1) {
-    let bestMatchCount = 0;
-    for (let i = 0; i < SEARCH_LIMIT; i++) {
-      const row = jsonData[i];
-      let matchCount = 0;
-      row.forEach((cell: any) => {
-        const field = resolveColumnField(String(cell ?? ''));
-        if (field && field !== 'stt') matchCount++;
-      });
-      if (matchCount > bestMatchCount) { bestMatchCount = matchCount; headerRowIdx = i; }
-    }
-    if (bestMatchCount < 2) headerRowIdx = Math.min(6, jsonData.length - 1);
-  }
-
-  const headerRow = jsonData[headerRowIdx] || [];
-  headerRow.forEach((cell: any, colIdx: number) => {
-    const field = resolveColumnField(String(cell ?? ''));
-    if (field === 'stt') {
-      sttColIdx = colIdx;
-    } else if (field) {
-      headerMap[colIdx] = field as DbField;
-    }
-  });
-
-  const dataStartIdx = headerRowIdx + 1;
-  const results: Omit<FacilityRow, 'id'>[] = [];
-
-  for (let i = dataStartIdx; i < jsonData.length; i++) {
-    const row = jsonData[i];
-    if (!row || row.every((c: any) => c === '' || c === null || c === undefined)) continue;
-    const record: Omit<FacilityRow, 'id'> = {
-      ktx: ktxName,
-      day: '',
-      phong_khu_vuc: '',
-      giuong: 0,
-      dieu_hoa: 0,
-      tu: 0,
-      quat: 0,
-      o_cam_dien: 0,
-      remote: 0,
-      bong_tuyp: 0,
-      ban_an: 0,
-      ghe_an: 0,
-      ghi_chu: '',
-      room_type: 'accommodation',
-      is_visible: true,
-    };
-    let hasExplicitRoomType = false;
-    let hasExplicitVisibility = false;
-
-    Object.entries(headerMap).forEach(([colIdxStr, field]) => {
-      const colIdx = Number(colIdxStr);
-      const cellVal = row[colIdx];
-      if (cellVal === undefined || cellVal === null) return;
-      const strVal = String(cellVal).trim();
-
-      if (field === 'ktx') {
-        if (strVal) record.ktx = normalizeKtxName(strVal);
-      } else if (field === 'day') {
-        if (strVal) record.day = normalizeDayNha(strVal);
-      } else if (field === 'phong_khu_vuc') {
-        if (strVal) record.phong_khu_vuc = strVal;
-      } else if (field === 'room_type') {
-        const lower = strVal.toLowerCase();
-        if (lower.includes('chức năng') || lower.includes('chuc nang') || lower.includes('functional') || lower.includes('bql') || lower.includes('kho') || lower.includes('y tế') || lower.includes('y te')) {
-          record.room_type = 'functional';
-          hasExplicitRoomType = true;
-        } else if (lower.includes('ở') || lower.includes('o') || lower.includes('accommodation') || lower.includes('công nhân') || lower.includes('cong nhan')) {
-          record.room_type = 'accommodation';
-          hasExplicitRoomType = true;
-        }
-      } else if (field === 'is_visible') {
-        const lower = strVal.toLowerCase();
-        if (lower === 'ẩn' || lower === 'an' || lower === 'hide' || lower === 'hidden' || lower === 'false' || lower === '0' || lower === 'không' || lower === 'khong') {
-          record.is_visible = false;
-          hasExplicitVisibility = true;
-        } else if (lower === 'hiện' || lower === 'hien' || lower === 'show' || lower === 'true' || lower === '1' || lower === 'có' || lower === 'co') {
-          record.is_visible = true;
-          hasExplicitVisibility = true;
-        }
-      } else if (field === 'ghi_chu') {
-        record.ghi_chu = strVal;
-      } else {
-        const num = Number(cellVal);
-        (record as any)[field] = isNaN(num) ? 0 : num;
-      }
-    });
-
-    // Safeguard: Check if phong_khu_vuc was mistakenly filled with "Phòng ở" or "Phòng chức năng"
-    const normPhong = normalizeLoose(record.phong_khu_vuc);
-    if (normPhong === 'phong o' || normPhong === 'phong chuc nang') {
-      const sttVal = sttColIdx >= 0 ? String(row[sttColIdx] ?? '').trim() : '';
-      if (sttVal && /^\d+$/.test(sttVal)) {
-        record.phong_khu_vuc = `Phòng ${sttVal}`;
-        if (!hasExplicitRoomType) {
-          record.room_type = normPhong === 'phong chuc nang' ? 'functional' : 'accommodation';
-        }
-      }
-    }
-
-    // Auto-detect functional rooms by name if not explicit (e.g. Nhà ăn, Y tế, BQL...)
-    const lowerName = stripDiacritics(record.phong_khu_vuc.toLowerCase());
-    if (
-      lowerName.includes('nha an') ||
-      lowerName.includes('y te') ||
-      lowerName.includes('kho') ||
-      lowerName.includes('bql') ||
-      lowerName.includes('bao ve') ||
-      lowerName.includes('hanh chinh') ||
-      lowerName.includes('chuc nang')
-    ) {
-      if (!hasExplicitRoomType) {
-        record.room_type = 'functional';
-      }
-      if (!hasExplicitVisibility) {
-        record.is_visible = false;
-      }
-    }
-
-    // Skip summary / total rows (e.g. "TỔNG CỘNG", "65 phòng", etc.)
-    const rawKtxLower = (record.ktx || '').toLowerCase();
-    const rawDayLower = (record.day || '').toLowerCase();
-    const rawPhongLower = (record.phong_khu_vuc || '').toLowerCase();
-    if (
-      rawKtxLower.includes('tổng') || rawKtxLower.includes('tong') ||
-      rawDayLower.includes('tổng') || rawDayLower.includes('tong') ||
-      rawPhongLower.includes('tổng cộng') || rawPhongLower.includes('tong cong') ||
-      /^\d+\s*phòng$/i.test(rawPhongLower.trim())
-    ) {
-      continue;
-    }
-
-    if (!record.day && !record.phong_khu_vuc) continue;
-    results.push(record);
-  }
-  return results;
-}
-
-function resolveSheets(workbook: XLSX.WorkBook): { sheetName: string; ktxName: string }[] {
-  const sheets = workbook.SheetNames;
-  if (sheets.length === 1) {
-    const ktx = resolveKtxFromSheetName(sheets[0]) ?? sheets[0];
-    return [{ sheetName: sheets[0], ktxName: ktx }];
-  }
-  const result: { sheetName: string; ktxName: string }[] = [];
-  for (const sheetName of sheets) {
-    const ktx = resolveKtxFromSheetName(sheetName) ?? sheetName;
-    if (ktx) result.push({ sheetName, ktxName: ktx });
-  }
-  return result;
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+          <button
+            type="button"
+            disabled={importing}
+            onClick={onCancel}
+            className="px-4 py-2 rounded-lg border border-border text-xs font-semibold text-muted-foreground hover:bg-muted cursor-pointer"
+          >
+            Hủy import
+          </button>
+          <button
+            type="button"
+            disabled={importing}
+            onClick={() => onConfirm(selectedMode)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            {importing ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+            <span>Xác nhận &amp; Nhập {rowCount} dòng</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 // ─── Blocked Delete Modal (Workers still present) ─────────────────────────────
@@ -586,10 +462,11 @@ function AddRoomModal({ activeKtx, ktxOptions, existingRows, onSave, onClose, sa
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const [form, setForm] = useState<Omit<FacilityRow, 'id'>>({
-    ktx: defaultKtx, day: '', phong_khu_vuc: '', giuong: 20, dieu_hoa: 2, tu: 4,
+    ktx: defaultKtx, day: '', phong_khu_vuc: '', so_bo_giuong: 10, giuong: 20, dieu_hoa: 2, tu: 4,
     quat: 4, o_cam_dien: 8, remote: 2, bong_tuyp: 4, ban_an: 1, ghe_an: 8, ghi_chu: '',
     room_type: 'accommodation', is_visible: true
   });
+  const [autoLinkCapacity, setAutoLinkCapacity] = useState(true);
 
   const customKtxInputRef = useRef<HTMLInputElement>(null);
   const dayInputRef = useRef<HTMLInputElement>(null);
@@ -749,24 +626,107 @@ function AddRoomModal({ activeKtx, ktxOptions, existingRows, onSave, onClose, sa
             <label className="text-xs text-muted-foreground mb-1 block">Loại phòng</label>
             <select
               value={form.room_type}
-              onChange={e => setForm(r => ({
-                ...r,
-                room_type: e.target.value as 'accommodation' | 'functional',
-                giuong: e.target.value === 'functional' ? 0 : (r.giuong || 20)
-              }))}
+              onChange={e => {
+                const nextType = e.target.value as 'accommodation' | 'functional';
+                setForm(r => {
+                  if (nextType === 'functional') {
+                    return { ...r, room_type: nextType, so_bo_giuong: 0, giuong: 0 };
+                  }
+                  const nextBunks = r.so_bo_giuong || 10;
+                  return {
+                    ...r,
+                    room_type: nextType,
+                    so_bo_giuong: nextBunks,
+                    giuong: autoLinkCapacity ? nextBunks * 2 : (r.giuong || nextBunks * 2),
+                  };
+                });
+              }}
               className="w-full px-2 py-1.5 text-sm border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary font-medium"
             >
-              <option value="accommodation">Phòng ở (Tính sức chứa & sơ đồ)</option>
+              <option value="accommodation">Phòng ở (Tính sức chứa &amp; sơ đồ)</option>
               <option value="functional">Phòng chức năng (BQL, Y tế, Kho...)</option>
             </select>
           </div>
 
-          {NUMERIC_FIELDS.map(f => (
+          {/* Highlighted Bunk Sets & Capacity Pair */}
+          <div className="col-span-2 sm:col-span-3 rounded-xl border border-bdr2 bg-bdg/30 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                <BedDouble size={14} className="text-lnk" />
+                <span>Quy mô Giường tầng &amp; Sức chứa (1 bộ giường tầng = 2 chỗ)</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoLinkCapacity;
+                  setAutoLinkCapacity(next);
+                  if (next && form.room_type !== 'functional') {
+                    setForm(r => ({ ...r, giuong: (Number(r.so_bo_giuong) || 0) * 2 }));
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  autoLinkCapacity
+                    ? 'bg-okbg text-ok border-ok/30'
+                    : 'tint-wn text-wn border-wn/30'
+                }`}
+                title="Bật để tự động tính Sức chứa = Giường tầng × 2; tắt để chỉnh tay sức chứa riêng"
+              >
+                {autoLinkCapacity ? <Link2 size={11} /> : <Unlink size={11} />}
+                <span>{autoLinkCapacity ? 'Tự nhân ×2' : 'Đang chỉnh tay'}</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block font-medium">
+                  Giường tầng (bộ)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={form.room_type === 'functional'}
+                  value={form.so_bo_giuong}
+                  onChange={e => {
+                    const bunks = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                    setForm(r => ({
+                      ...r,
+                      so_bo_giuong: bunks,
+                      ...(autoLinkCapacity && r.room_type !== 'functional'
+                        ? { giuong: bunks * 2 }
+                        : {}),
+                    }));
+                  }}
+                  className="w-full px-2.5 py-1.5 text-sm font-bold border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center font-tabular disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 flex items-center justify-between font-medium">
+                  <span>Sức chứa (chỗ)</span>
+                  {isCustomCapacity(form.so_bo_giuong, form.giuong, form.room_type) && (
+                    <span className="text-[10px] font-semibold text-wn">Khác ×2</span>
+                  )}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={form.room_type === 'functional'}
+                  value={form.giuong}
+                  onChange={e => {
+                    const cap = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                    setAutoLinkCapacity(false);
+                    setForm(r => ({ ...r, giuong: cap }));
+                  }}
+                  className="w-full px-2.5 py-1.5 text-sm font-bold border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center font-tabular disabled:opacity-50"
+                />
+              </div>
+            </div>
+          </div>
+
+          {OTHER_EQUIPMENT_FIELDS.map(f => (
             <div key={f as string}>
               <label className="text-xs text-muted-foreground mb-1 block">{METRIC_CARDS.find(m => m.key === f)?.label || f as string}</label>
               <input type="number" min={0} value={(form as any)[f as string]}
-                onChange={e => setForm(r => ({ ...r, [f as string]: Number(e.target.value) }))}
-                className="w-full px-2 py-1.5 text-sm border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center" />
+                onChange={e => setForm(r => ({ ...r, [f as string]: Math.max(0, Number(e.target.value) || 0) }))}
+                className="w-full px-2 py-1.5 text-sm border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center font-tabular" />
             </div>
           ))}
 
@@ -828,6 +788,7 @@ export default function FacilitiesClient() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingRow, setEditingRow] = useState<EditingRow | null>(null);
+  const [editAutoLinkCap, setEditAutoLinkCap] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -866,6 +827,12 @@ export default function FacilitiesClient() {
   // Import Excel & 3D Blueprint Sync modal state
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const [pendingLegacyImport, setPendingLegacyImport] = useState<{
+    draftRows: ParsedFacilityDraftRow[];
+    legacyRowCount: number;
+    sampleValues: number[];
+    recommendedMode: LegacyBedInterpretation;
+  } | null>(null);
   const [showSync3DModal, setShowSync3DModal] = useState(false);
   const [showBulkEquipmentModal, setShowBulkEquipmentModal] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -881,6 +848,7 @@ export default function FacilitiesClient() {
   const fetchFacilities = useCallback(async () => {
     setLoading(true);
     try {
+      const overridesPromise = fetchBunkOverridesMap();
       const PAGE_SIZE = 1000;
       const allData: any[] = [];
       let from = 0;
@@ -902,13 +870,24 @@ export default function FacilitiesClient() {
         from += PAGE_SIZE;
       }
 
+      const bunkOverrides = await overridesPromise;
       const byId = new Map<string, FacilityRow>();
       allData.forEach((r: any, idx: number) => {
         const id = String(r?.id ?? `fac-${idx}`);
+        const roomType = (r.room_type || 'accommodation') as 'accommodation' | 'functional';
+        const hasNativeBunks = r.so_bo_giuong !== undefined && r.so_bo_giuong !== null;
+        const roomKey = buildRoomKey(r?.ktx ?? '', r?.day ?? '', r?.phong_khu_vuc ?? '');
+        const resolvedBunks = hasNativeBunks
+          ? Math.max(0, Math.floor(Number(r.so_bo_giuong) || 0))
+          : bunkOverrides[roomKey] !== undefined
+            ? bunkOverrides[roomKey]
+            : deriveBunkBedSets(Number(r?.giuong ?? 0), roomType);
         byId.set(id, {
           ...r,
           id,
-          room_type: (r.room_type || 'accommodation') as 'accommodation' | 'functional',
+          so_bo_giuong: resolvedBunks,
+          giuong: Number(r?.giuong ?? 0) || 0,
+          room_type: roomType,
           is_visible: r.is_visible !== false,
         });
       });
@@ -1028,6 +1007,166 @@ export default function FacilitiesClient() {
     return acc;
   }, {} as Record<string, number>);
 
+  // ─── Execute Import (shared by direct new-format import & legacy modal confirm) ──
+  const executeFacilityImport = useCallback(
+    async (allParsedRows: FacilityExcelRecord[], customCapacityCount: number) => {
+      setImporting(true);
+      setImportResult(null);
+      try {
+        // Clean up any legacy corrupted rows where phong_khu_vuc was literally saved as 'Phòng ở' or 'Phòng chức năng'
+        await supabase
+          .from('facilities')
+          .delete()
+          .in('phong_khu_vuc', ['Phòng ở', 'Phòng chức năng']);
+
+        // Paginated read of existing facilities to support >1,000 rows safely
+        const existingData: any[] = [];
+        let exFrom = 0;
+        const EX_PAGE = 1000;
+        for (let p = 0; p < 30; p++) {
+          const { data: exChunk, error: fetchErr } = await supabase
+            .from('facilities')
+            .select('id, ktx, day, phong_khu_vuc')
+            .order('id', { ascending: true })
+            .range(exFrom, exFrom + EX_PAGE - 1);
+          if (fetchErr) throw new Error(fetchErr.message);
+          const list = exChunk || [];
+          existingData.push(...list);
+          if (list.length < EX_PAGE) break;
+          exFrom += EX_PAGE;
+        }
+
+        const existingMap = new Map<string, string>();
+        existingData.forEach((r: any) =>
+          existingMap.set(`${r.ktx}||${r.day}||${r.phong_khu_vuc}`, r.id)
+        );
+        const toInsert: FacilityExcelRecord[] = [];
+        const toUpdate: (FacilityExcelRecord & { id: string })[] = [];
+        allParsedRows.forEach(row => {
+          const key = `${row.ktx}||${row.day}||${row.phong_khu_vuc}`;
+          const existingId = existingMap.get(key);
+          if (existingId) toUpdate.push({ ...row, id: existingId });
+          else toInsert.push(row);
+        });
+
+        let insertedCount = 0;
+        let updatedCount = 0;
+        let usedBunkFallback = false;
+        const errors: string[] = [];
+
+        if (toInsert.length > 0) {
+          for (let i = 0; i < toInsert.length; i += 50) {
+            const batch = toInsert.slice(i, i + 50);
+            const payload = usedBunkFallback
+              ? batch.map(({ so_bo_giuong: _omit, ...rest }) => rest)
+              : batch;
+            let { error: insertErr } = await supabase.from('facilities').insert(payload);
+            if (insertErr && !usedBunkFallback && isMissingBunkColumnError(insertErr)) {
+              usedBunkFallback = true;
+              const stripped = batch.map(({ so_bo_giuong: _omit, ...rest }) => rest);
+              const retry = await supabase.from('facilities').insert(stripped);
+              insertErr = retry.error;
+            }
+            if (insertErr) errors.push(`Insert error: ${insertErr.message}`);
+            else insertedCount += batch.length;
+          }
+        }
+
+        if (toUpdate.length > 0) {
+          const UPDATE_CHUNK = 10;
+          for (let i = 0; i < toUpdate.length; i += UPDATE_CHUNK) {
+            const chunk = toUpdate.slice(i, i + UPDATE_CHUNK);
+            const results = await Promise.all(
+              chunk.map(async row => {
+                const { id, ...updateData } = row;
+                const payload = usedBunkFallback
+                  ? (() => {
+                      const { so_bo_giuong: _omit, ...rest } = updateData;
+                      return rest;
+                    })()
+                  : updateData;
+                let { error: updateErr } = await supabase
+                  .from('facilities')
+                  .update(payload)
+                  .eq('id', id);
+                if (updateErr && !usedBunkFallback && isMissingBunkColumnError(updateErr)) {
+                  usedBunkFallback = true;
+                  const { so_bo_giuong: _omit, ...rest } = updateData;
+                  const retry = await supabase.from('facilities').update(rest).eq('id', id);
+                  updateErr = retry.error;
+                }
+                return { row, updateErr };
+              })
+            );
+            for (const { row, updateErr } of results) {
+              if (updateErr) {
+                errors.push(`Update error (${row.day} - ${row.phong_khu_vuc}): ${updateErr.message}`);
+              } else {
+                updatedCount++;
+              }
+            }
+          }
+        }
+
+        const syncTargets = [...toInsert, ...toUpdate];
+        if (usedBunkFallback && syncTargets.length > 0) {
+          await saveBunkOverridesBatch(
+            syncTargets.map(r => ({
+              ktx: r.ktx,
+              day: r.day,
+              phong_khu_vuc: r.phong_khu_vuc,
+              so_bo_giuong: r.so_bo_giuong,
+              giuong: r.giuong,
+              room_type: r.room_type,
+            }))
+          );
+        }
+
+        // Synchronize beds for imported accommodation rooms in parallel chunks
+        for (let i = 0; i < syncTargets.length; i += 10) {
+          await Promise.all(syncTargets.slice(i, i + 10).map(r => syncBedsForFacilityRoom(supabase, r)));
+        }
+
+        if (errors.length > 0) {
+          setImportResult({
+            success: false,
+            message: `Có lỗi xảy ra: ${errors.slice(0, 2).join('; ')}`,
+            inserted: insertedCount,
+            updated: updatedCount,
+            customCapacityCount,
+          });
+        } else {
+          setImportResult({
+            success: true,
+            message: `Import thành công! Đã thêm ${insertedCount} dòng mới, cập nhật ${updatedCount} dòng.`,
+            inserted: insertedCount,
+            updated: updatedCount,
+            customCapacityCount,
+          });
+          toast.success(`Đã import ${insertedCount + updatedCount} dòng CSVC thành công`);
+        }
+
+        invalidateFacilitiesCache();
+        invalidateKtxStructureCache();
+        reloadKtxStructure(true);
+        await fetchFacilities();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ktx_facilities_updated'));
+        }
+      } catch (err: any) {
+        setImportResult({
+          success: false,
+          message: `Lỗi import dữ liệu: ${err.message}`,
+          inserted: 0,
+          updated: 0,
+        });
+      } finally {
+        setImporting(false);
+      }
+    },
+    [supabase, reloadKtxStructure, fetchFacilities]
+  );
+
   // ─── Import Excel ─────────────────────────────────────────────────────────
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1042,142 +1181,64 @@ export default function FacilitiesClient() {
     try {
       const arrayBuffer = await file.arrayBuffer();
       const workbook = XLSX.read(arrayBuffer, { type: 'array' });
-      const sheetMappings = resolveSheets(workbook);
-      let allParsedRows: Omit<FacilityRow, 'id'>[] = [];
-      for (const { sheetName, ktxName } of sheetMappings) {
-        const sheet = workbook.Sheets[sheetName];
-        const parsed = parseSheetToRows(sheet, ktxName);
-        allParsedRows = allParsedRows.concat(parsed);
-      }
-      if (allParsedRows.length === 0) {
-        setImportResult({ success: false, message: `Không tìm thấy dữ liệu hợp lệ trong file. Kiểm tra lại file Excel (sheet: ${workbook.SheetNames.join(', ')}).`, inserted: 0, updated: 0 });
+      const parsed = parseFacilityWorkbook(workbook, activeKtx || 'KTX Phước Vĩnh Tây');
+
+      if (parsed.draftRows.length === 0) {
+        setImportResult({
+          success: false,
+          message: `Không tìm thấy dữ liệu hợp lệ trong file. Kiểm tra lại file Excel (sheet: ${workbook.SheetNames.join(', ')}).`,
+          inserted: 0,
+          updated: 0,
+        });
         setImporting(false);
         return;
       }
-      // Clean up any legacy corrupted rows where phong_khu_vuc was literally saved as 'Phòng ở' or 'Phòng chức năng'
-      await supabase
-        .from('facilities')
-        .delete()
-        .in('phong_khu_vuc', ['Phòng ở', 'Phòng chức năng']);
 
-      // Paginated read of existing facilities to support >1,000 rows safely
-      const existingData: any[] = [];
-      let exFrom = 0;
-      const EX_PAGE = 1000;
-      for (let p = 0; p < 30; p++) {
-        const { data: exChunk, error: fetchErr } = await supabase
-          .from('facilities')
-          .select('id, ktx, day, phong_khu_vuc')
-          .order('id', { ascending: true })
-          .range(exFrom, exFrom + EX_PAGE - 1);
-        if (fetchErr) throw new Error(fetchErr.message);
-        const list = exChunk || [];
-        existingData.push(...list);
-        if (list.length < EX_PAGE) break;
-        exFrom += EX_PAGE;
+      if (parsed.needsLegacyBedConfirmation) {
+        setPendingLegacyImport({
+          draftRows: parsed.draftRows,
+          legacyRowCount: parsed.legacyRowCount,
+          sampleValues: parsed.sampleLegacyValues,
+          recommendedMode: parsed.recommendedLegacyMode,
+        });
+        setImporting(false);
+        return;
       }
 
-      const existingMap = new Map<string, string>();
-      existingData.forEach((r: any) => existingMap.set(`${r.ktx}||${r.day}||${r.phong_khu_vuc}`, r.id));
-      const toInsert: Omit<FacilityRow, 'id'>[] = [];
-      const toUpdate: (Omit<FacilityRow, 'id'> & { id: string })[] = [];
-      allParsedRows.forEach(row => {
-        const key = `${row.ktx}||${row.day}||${row.phong_khu_vuc}`;
-        const existingId = existingMap.get(key);
-        if (existingId) toUpdate.push({ ...row, id: existingId });
-        else toInsert.push(row);
-      });
-      let insertedCount = 0, updatedCount = 0;
-      const errors: string[] = [];
-      if (toInsert.length > 0) {
-        for (let i = 0; i < toInsert.length; i += 50) {
-          const batch = toInsert.slice(i, i + 50);
-          const { error: insertErr } = await supabase.from('facilities').insert(batch);
-          if (insertErr) errors.push(`Insert error: ${insertErr.message}`);
-          else insertedCount += batch.length;
-        }
-      }
-      if (toUpdate.length > 0) {
-        const UPDATE_CHUNK = 10;
-        for (let i = 0; i < toUpdate.length; i += UPDATE_CHUNK) {
-          const chunk = toUpdate.slice(i, i + UPDATE_CHUNK);
-          const results = await Promise.all(
-            chunk.map(async row => {
-              const { id, ...updateData } = row;
-              const { error: updateErr } = await supabase.from('facilities').update(updateData).eq('id', id);
-              return { row, updateErr };
-            })
-          );
-          for (const { row, updateErr } of results) {
-            if (updateErr) errors.push(`Update error (${row.day} - ${row.phong_khu_vuc}): ${updateErr.message}`);
-            else updatedCount++;
-          }
-        }
-      }
-
-      // Synchronize beds for imported accommodation rooms in parallel chunks
-      const syncTargets = [...toInsert, ...toUpdate];
-      for (let i = 0; i < syncTargets.length; i += 10) {
-        await Promise.all(syncTargets.slice(i, i + 10).map(r => syncBedsForFacilityRoom(supabase, r)));
-      }
-
-      if (errors.length > 0) {
-        setImportResult({ success: false, message: `Có lỗi xảy ra: ${errors.slice(0, 2).join('; ')}`, inserted: insertedCount, updated: updatedCount });
-      } else {
-        setImportResult({ success: true, message: `Import thành công! Đã thêm ${insertedCount} dòng mới, cập nhật ${updatedCount} dòng.`, inserted: insertedCount, updated: updatedCount });
-      }
-      invalidateKtxStructureCache();
-      reloadKtxStructure(true);
-      await fetchFacilities();
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('ktx_facilities_updated'));
-      }
+      const { records, customCapacityCount } = finalizeParsedFacilityRows(parsed.draftRows, 'capacity');
+      await executeFacilityImport(records, customCapacityCount);
     } catch (err: any) {
-      setImportResult({ success: false, message: `Lỗi đọc file: ${err.message}`, inserted: 0, updated: 0 });
-    } finally {
+      setImportResult({
+        success: false,
+        message: `Lỗi đọc file: ${err.message}`,
+        inserted: 0,
+        updated: 0,
+      });
       setImporting(false);
+    }
+  };
+
+  const handleConfirmLegacyImport = async (mode: LegacyBedInterpretation) => {
+    if (!pendingLegacyImport) return;
+    const { draftRows } = pendingLegacyImport;
+    setPendingLegacyImport(null);
+    const { records, customCapacityCount } = finalizeParsedFacilityRows(draftRows, mode);
+    await executeFacilityImport(records, customCapacityCount);
+  };
+
+  // ─── Download Standard Excel Template ─────────────────────────────────────
+  const handleDownloadTemplate = () => {
+    const ok = downloadFacilityTemplateExcel(activeKtx || 'KTX Phước Vĩnh Tây');
+    if (ok) {
+      toast.success('Đã tải file mẫu Excel chuẩn 17 cột (có sẵn công thức Giường tầng × 2)');
     }
   };
 
   // ─── Export Excel ─────────────────────────────────────────────────────────
   const handleExportExcel = () => {
-    const exportData = sortedRows.map(r => ({
-      'KTX': r.ktx,
-      'Dãy': r.day,
-      'Phòng/Khu vực': r.phong_khu_vuc,
-      'Loại phòng': r.room_type === 'functional' ? 'Phòng chức năng' : 'Phòng ở',
-      'Hiển thị sơ đồ': r.is_visible ? 'Hiện' : 'Ẩn',
-      'Giường': r.giuong,
-      'Điều hòa': r.dieu_hoa,
-      'Tủ': r.tu,
-      'Quạt': r.quat,
-      'Ổ cắm điện': r.o_cam_dien,
-      'Remote': r.remote,
-      'Bóng tuýp': r.bong_tuyp,
-      'Bàn ăn': r.ban_an,
-      'Ghế ăn': r.ghe_an,
-      'Ghi chú': r.ghi_chu || '',
-    }));
-    exportData.push({
-      'KTX': 'TỔNG CỘNG',
-      'Dãy': '',
-      'Phòng/Khu vực': `${filteredRows.length} phòng`,
-      'Loại phòng': '',
-      'Hiển thị sơ đồ': '',
-      'Giường': totals['giuong'] || 0,
-      'Điều hòa': totals['dieu_hoa'] || 0,
-      'Tủ': totals['tu'] || 0,
-      'Quạt': totals['quat'] || 0,
-      'Ổ cắm điện': totals['o_cam_dien'] || 0,
-      'Remote': totals['remote'] || 0,
-      'Bóng tuýp': totals['bong_tuyp'] || 0,
-      'Bàn ăn': totals['ban_an'] || 0,
-      'Ghế ăn': totals['ghe_an'] || 0,
-      'Ghi chú': '',
-    });
-    const filterLabel = activeKtx ? `_${activeKtx.replace(' ', '')}` : '';
+    const filterLabel = activeKtx ? `_${activeKtx.replace(/\s+/g, '')}` : '';
     const fileName = `CSVC_KTX_PhuocVinhTay${filterLabel}_${getVNDateString()}.xlsx`;
-    exportToExcel(exportData, fileName, 'Cơ sở vật chất');
+    exportFacilitiesToExcel(sortedRows, fileName, totals);
   };
 
   // ─── Add row ──────────────────────────────────────────────────────────────
@@ -1188,15 +1249,37 @@ export default function FacilitiesClient() {
     }
     setAddingRow(true);
     try {
-      const { data, error } = await supabase.from('facilities').insert(newRow).select().single();
+      let usedFallback = false;
+      let { data, error } = await supabase.from('facilities').insert(newRow).select().single();
+      if (error && isMissingBunkColumnError(error)) {
+        usedFallback = true;
+        const { so_bo_giuong: _omit, ...fallbackRow } = newRow;
+        const retry = await supabase.from('facilities').insert(fallbackRow).select().single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) {
         toast.error(`Lỗi thêm phòng: ${error.message}`);
         return false;
       }
       if (data) {
+        if (usedFallback) {
+          await saveBunkOverridesBatch([
+            {
+              ktx: newRow.ktx,
+              day: newRow.day,
+              phong_khu_vuc: newRow.phong_khu_vuc,
+              so_bo_giuong: newRow.so_bo_giuong,
+              giuong: newRow.giuong,
+              room_type: newRow.room_type,
+            },
+          ]);
+        }
         await syncBedsForFacilityRoom(supabase, data as FacilityRow);
         const insertedRow: FacilityRow = {
           ...(data as any),
+          so_bo_giuong: newRow.so_bo_giuong,
+          giuong: Number((data as any).giuong ?? newRow.giuong) || 0,
           room_type: ((data as any).room_type || 'accommodation') as 'accommodation' | 'functional',
           is_visible: (data as any).is_visible !== false,
         };
@@ -1212,13 +1295,14 @@ export default function FacilitiesClient() {
           setShowAddModal(false);
           setAddModalInitialKtx(null);
         }
+        invalidateFacilitiesCache();
         invalidateKtxStructureCache();
         reloadKtxStructure(true);
         try {
           addLog(
             currentUser?.email || 'system',
             'FACILITY_CREATE',
-            `Thêm phòng: ${insertedRow.ktx} · ${insertedRow.day} · ${insertedRow.phong_khu_vuc} (${insertedRow.giuong} giường, ${insertedRow.room_type === 'functional' ? 'Phòng chức năng' : 'Phòng ở'})`
+            `Thêm phòng: ${insertedRow.ktx} · ${insertedRow.day} · ${insertedRow.phong_khu_vuc} (${insertedRow.so_bo_giuong} bộ giường tầng / ${insertedRow.giuong} chỗ, ${insertedRow.room_type === 'functional' ? 'Phòng chức năng' : 'Phòng ở'})`
           );
         } catch {}
         toast.success(`Đã thêm ${insertedRow.phong_khu_vuc} (${insertedRow.ktx} - ${insertedRow.day})`);
@@ -1242,10 +1326,14 @@ export default function FacilitiesClient() {
       toast.error(`Bạn không có quyền chỉnh sửa phòng tại ${row.ktx} - ${row.day}.`);
       return;
     }
+    const bunks = Number(row.so_bo_giuong ?? deriveBunkBedSets(row.giuong, row.room_type)) || 0;
+    const cap = Number(row.giuong) || 0;
     setEditingId(row.id);
+    setEditAutoLinkCap(row.room_type === 'functional' || cap === bunks * 2);
     setEditingRow({
       id: row.id,
-      giuong: row.giuong,
+      so_bo_giuong: bunks,
+      giuong: cap,
       dieu_hoa: row.dieu_hoa,
       tu: row.tu,
       quat: row.quat,
@@ -1259,6 +1347,43 @@ export default function FacilitiesClient() {
       is_visible: row.is_visible !== false,
     });
     setSaveError(null);
+  };
+
+  const handleEditNumericChange = (field: keyof EditingRow, rawValue: number) => {
+    const val = Math.max(0, Math.floor(Number.isFinite(rawValue) ? rawValue : 0));
+    if (field === 'so_bo_giuong') {
+      setEditingRow(r => {
+        if (!r) return r;
+        return {
+          ...r,
+          so_bo_giuong: val,
+          ...(editAutoLinkCap && r.room_type !== 'functional'
+            ? { giuong: deriveCapacityFromBunks(val, r.room_type) }
+            : {}),
+        };
+      });
+    } else if (field === 'giuong') {
+      setEditAutoLinkCap(false);
+      setEditingRow(r => (r ? { ...r, giuong: val } : r));
+    } else {
+      setEditingRow(r => (r ? { ...r, [field]: val } : r));
+    }
+  };
+
+  const handleEditRoomTypeChange = (nextType: 'accommodation' | 'functional') => {
+    setEditingRow(r => {
+      if (!r) return r;
+      if (nextType === 'functional') {
+        return { ...r, room_type: nextType, so_bo_giuong: 0, giuong: 0 };
+      }
+      const nextBunks = r.so_bo_giuong || 10;
+      return {
+        ...r,
+        room_type: nextType,
+        so_bo_giuong: nextBunks,
+        giuong: editAutoLinkCap ? nextBunks * 2 : (r.giuong || nextBunks * 2),
+      };
+    });
   };
 
   const cancelEdit = () => { setEditingId(null); setEditingRow(null); setSaveError(null); };
@@ -1298,7 +1423,7 @@ export default function FacilitiesClient() {
       }
       const nextBeds = Number(editingRow.giuong) || 0;
       if (editingRow.room_type === 'accommodation' && nextBeds < occupantCount) {
-        const msg = `Số giường mới (${nextBeds}) nhỏ hơn số công nhân đang ở (${occupantCount} người). Hãy chuyển bớt người trước khi giảm sức chứa.`;
+        const msg = `Sức chứa mới (${nextBeds} chỗ) nhỏ hơn số công nhân đang ở (${occupantCount} người). Hãy chuyển bớt người trước khi giảm sức chứa.`;
         setSaveError(msg);
         toast.error(msg);
         return;
@@ -1308,14 +1433,37 @@ export default function FacilitiesClient() {
     setSaveError(null);
     try {
       const updatePayload: Record<string, any> = {};
-      NUMERIC_FIELDS.forEach(f => { updatePayload[f as string] = Number(editingRow[f]) || 0; });
+      NUMERIC_FIELDS.forEach(f => { updatePayload[f as string] = Math.max(0, Math.floor(Number(editingRow[f]) || 0)); });
+      if (editingRow.room_type === 'functional') {
+        updatePayload['giuong'] = 0;
+      }
       updatePayload['ghi_chu'] = editingRow.ghi_chu;
       updatePayload['room_type'] = editingRow.room_type;
       updatePayload['is_visible'] = editingRow.is_visible;
 
-      const { error } = await supabase.from('facilities').update(updatePayload).eq('id', editingRow.id);
+      let usedFallback = false;
+      let { error } = await supabase.from('facilities').update(updatePayload).eq('id', editingRow.id);
+      if (error && isMissingBunkColumnError(error)) {
+        usedFallback = true;
+        const { so_bo_giuong: _omit, ...fallbackPayload } = updatePayload;
+        const retry = await supabase.from('facilities').update(fallbackPayload).eq('id', editingRow.id);
+        error = retry.error;
+      }
+
       if (error) setSaveError(error.message);
       else {
+        if (usedFallback && targetRow) {
+          await saveBunkOverridesBatch([
+            {
+              ktx: targetRow.ktx,
+              day: targetRow.day,
+              phong_khu_vuc: targetRow.phong_khu_vuc,
+              so_bo_giuong: updatePayload['so_bo_giuong'],
+              giuong: updatePayload['giuong'],
+              room_type: editingRow.room_type,
+            },
+          ]);
+        }
         const updatedRow = targetRow ? ({ ...targetRow, ...updatePayload } as FacilityRow) : null;
         if (updatedRow) {
           await syncBedsForFacilityRoom(supabase, updatedRow);
@@ -1328,10 +1476,11 @@ export default function FacilitiesClient() {
           addLog(
             currentUser?.email || 'system',
             'FACILITY_UPDATE',
-            `Cập nhật CSVC phòng: ${roomLabel} (Giường: ${editingRow.giuong}, ${editingRow.room_type === 'functional' ? 'Phòng chức năng' : 'Phòng ở'}, ${editingRow.is_visible ? 'Hiện sơ đồ' : 'Ẩn sơ đồ'})`
+            `Cập nhật CSVC phòng: ${roomLabel} (${updatePayload['so_bo_giuong']} bộ giường tầng / ${updatePayload['giuong']} chỗ, ${editingRow.room_type === 'functional' ? 'Phòng chức năng' : 'Phòng ở'}, ${editingRow.is_visible ? 'Hiện sơ đồ' : 'Ẩn sơ đồ'})`
           );
         } catch {}
         toast.success('Đã cập nhật trang thiết bị và đồng bộ giường');
+        invalidateFacilitiesCache();
         invalidateKtxStructureCache();
         reloadKtxStructure(true);
         if (typeof window !== 'undefined') {
@@ -1744,13 +1893,44 @@ export default function FacilitiesClient() {
       try {
         const ids = targetRows.map(r => r.id);
         const BATCH = 50;
+        let usedFallback = false;
         for (let i = 0; i < ids.length; i += BATCH) {
           const chunk = ids.slice(i, i + BATCH);
-          const { error } = await supabase
+          const payload = usedFallback
+            ? (() => {
+                const { so_bo_giuong: _omit, ...rest } = patch;
+                return rest;
+              })()
+            : patch;
+          if (Object.keys(payload).length === 0) continue;
+          let { error } = await supabase
             .from('facilities')
-            .update(patch)
+            .update(payload)
             .in('id', chunk);
+          if (error && !usedFallback && isMissingBunkColumnError(error)) {
+            usedFallback = true;
+            const { so_bo_giuong: _omit, ...rest } = patch;
+            if (Object.keys(rest).length > 0) {
+              const retry = await supabase.from('facilities').update(rest).in('id', chunk);
+              error = retry.error;
+            } else {
+              error = null;
+            }
+          }
           if (error) throw error;
+        }
+
+        if (usedFallback && typeof patch.so_bo_giuong === 'number') {
+          await saveBunkOverridesBatch(
+            targetRows.map(room => ({
+              ktx: room.ktx,
+              day: room.day,
+              phong_khu_vuc: room.phong_khu_vuc,
+              so_bo_giuong: patch.so_bo_giuong!,
+              giuong: typeof patch.giuong === 'number' ? patch.giuong : room.giuong,
+              room_type: room.room_type,
+            }))
+          );
         }
 
         // If giuong capacity changed, sync beds table for updated rooms
@@ -1921,6 +2101,17 @@ export default function FacilitiesClient() {
   return (
     <div className="p-4 md:p-6 space-y-5">
       {/* Modals */}
+      {pendingLegacyImport && (
+        <LegacyBedImportModal
+          rowCount={pendingLegacyImport.draftRows.length}
+          legacyRowCount={pendingLegacyImport.legacyRowCount}
+          sampleValues={pendingLegacyImport.sampleValues}
+          recommendedMode={pendingLegacyImport.recommendedMode}
+          importing={importing}
+          onConfirm={handleConfirmLegacyImport}
+          onCancel={() => setPendingLegacyImport(null)}
+        />
+      )}
       {showAddModal && (
         <AddRoomModal
           activeKtx={addModalInitialKtx || activeKtx}
@@ -2078,9 +2269,20 @@ export default function FacilitiesClient() {
           )}
           {isAdmin && (
             <button
+              type="button"
+              onClick={handleDownloadTemplate}
+              title="Tải file Excel mẫu chuẩn 17 cột (Giường tầng × 2 tự tính Sức chứa + Sheet hướng dẫn)"
+              className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
+            >
+              <FileSpreadsheet size={15} className="text-ok" />
+              <span>Tải file mẫu</span>
+            </button>
+          )}
+          {isAdmin && (
+            <button
               onClick={() => fileInputRef.current?.click()}
               disabled={importing}
-              className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm"
+              className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
             >
               {importing ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} className="text-ok" />}
               {importing ? 'Đang import...' : 'Import Excel'}
@@ -2089,7 +2291,7 @@ export default function FacilitiesClient() {
           <button
             onClick={handleExportExcel}
             disabled={loading || sortedRows.length === 0}
-            className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm"
+            className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
           >
             <Download size={15} className="text-lnk" />
             Xuất Excel
@@ -2169,7 +2371,16 @@ export default function FacilitiesClient() {
           {importResult.success ? <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-ok" /> : <AlertCircle size={18} className="mt-0.5 shrink-0 text-dgr" />}
           <div className="flex-1">
             <p className="font-medium">{importResult.message}</p>
-            {importResult.success && <p className="text-xs mt-0.5 text-ok">Thêm mới: {importResult.inserted} dòng &nbsp;|&nbsp; Cập nhật: {importResult.updated} dòng</p>}
+            {importResult.success && (
+              <p className="text-xs mt-0.5 text-ok">
+                Thêm mới: {importResult.inserted} dòng &nbsp;|&nbsp; Cập nhật: {importResult.updated} dòng
+                {importResult.customCapacityCount && importResult.customCapacityCount > 0 ? (
+                  <span className="ml-2 font-semibold text-wn">
+                    · Lưu ý: có {importResult.customCapacityCount} phòng có sức chứa chỉnh tay khác mặc định ×2
+                  </span>
+                ) : null}
+              </p>
+            )}
           </div>
           <button onClick={() => setImportResult(null)} className="shrink-0 opacity-60 hover:opacity-100"><X size={16} /></button>
         </div>
@@ -2274,7 +2485,7 @@ export default function FacilitiesClient() {
 
       {/* Metrics — calculated from filtered rows */}
       {loading ? (
-        <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
           {METRIC_CARDS.map(m => (
             <div key={m.key} className="bg-card border border-border rounded-xl p-3 animate-pulse">
               <div className="h-4 bg-muted rounded w-3/4 mb-2" />
@@ -2283,12 +2494,15 @@ export default function FacilitiesClient() {
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
           {METRIC_CARDS.map(m => (
             <div key={m.key} className="bg-card border border-border rounded-xl p-3 flex flex-col gap-1.5">
               <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${m.color}`}>{m.icon}</div>
-              <p className="text-xs text-muted-foreground leading-tight">{m.label}</p>
-              <p className="text-lg font-bold text-foreground font-tabular">{(totals[m.key] || 0).toLocaleString()}</p>
+              <p className="text-[11px] text-muted-foreground leading-tight">{m.shortLabel || m.label}</p>
+              <p className="text-base sm:text-lg font-bold text-foreground font-tabular leading-none">
+                {(totals[m.key] || 0).toLocaleString()}
+                {m.unit && <span className="text-[11px] font-medium text-muted-foreground ml-1">{m.unit}</span>}
+              </p>
             </div>
           ))}
         </div>
@@ -2457,7 +2671,7 @@ export default function FacilitiesClient() {
                   <span>Chọn tất cả ({sortedRows.length})</span>
                 </label>
                 <span className="text-[11px] text-muted-foreground font-tabular">
-                  Giường: <strong className="text-foreground">{(totals.giuong || 0).toLocaleString()}</strong> · ĐH: <strong className="text-foreground">{(totals.dieu_hoa || 0).toLocaleString()}</strong>
+                  Giường tầng: <strong className="text-foreground">{(totals.so_bo_giuong || 0).toLocaleString()} bộ</strong> · Sức chứa: <strong className="text-ok">{(totals.giuong || 0).toLocaleString()} chỗ</strong>
                 </span>
               </div>
 
@@ -2465,8 +2679,10 @@ export default function FacilitiesClient() {
                 const isEditing = editingId === row.id;
                 const isSelected = selectedIds.has(row.id);
                 const isHiddenRow = row.is_visible === false;
+                const customCap = isCustomCapacity(row.so_bo_giuong, row.giuong, row.room_type);
                 const equipmentItems = [
-                  { label: 'Giường', val: row.giuong },
+                  { label: 'Giường tầng', val: row.so_bo_giuong, suffix: ' bộ' },
+                  { label: 'Sức chứa', val: row.giuong, suffix: ' chỗ', custom: customCap },
                   { label: 'Điều hòa', val: row.dieu_hoa },
                   { label: 'Tủ', val: row.tu },
                   { label: 'Quạt', val: row.quat },
@@ -2546,7 +2762,7 @@ export default function FacilitiesClient() {
                             <span>Loại phòng</span>
                             <select
                               value={editingRow.room_type}
-                              onChange={e => setEditingRow(r => r ? { ...r, room_type: e.target.value as any } : r)}
+                              onChange={e => handleEditRoomTypeChange(e.target.value as 'accommodation' | 'functional')}
                               className="w-full px-2 py-1.5 text-xs border border-border rounded-lg bg-background text-foreground"
                             >
                               <option value="accommodation">Phòng ở</option>
@@ -2563,7 +2779,24 @@ export default function FacilitiesClient() {
                             <span>Hiển thị trên Dashboard</span>
                           </label>
                         </div>
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="flex items-center justify-between text-[11px] px-2 py-1 rounded-lg bg-bdg/40 border border-bdr">
+                          <span className="text-muted-foreground">1 bộ giường tầng = 2 chỗ</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = !editAutoLinkCap;
+                              setEditAutoLinkCap(next);
+                              if (next && editingRow.room_type !== 'functional') {
+                                setEditingRow(r => (r ? { ...r, giuong: r.so_bo_giuong * 2 } : r));
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 font-semibold ${editAutoLinkCap ? 'text-ok' : 'text-wn'}`}
+                          >
+                            {editAutoLinkCap ? <Link2 size={11} /> : <Unlink size={11} />}
+                            <span>{editAutoLinkCap ? 'Tự nhân ×2' : 'Chỉnh tay'}</span>
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           {NUMERIC_FIELDS.map(f => {
                             const metric = METRIC_CARDS.find(m => m.key === f);
                             return (
@@ -2572,9 +2805,10 @@ export default function FacilitiesClient() {
                                 <input
                                   type="number"
                                   min={0}
+                                  disabled={(f === 'so_bo_giuong' || f === 'giuong') && editingRow.room_type === 'functional'}
                                   value={(editingRow as any)[f as string]}
-                                  onChange={e => setEditingRow(r => r ? { ...r, [f as string]: Number(e.target.value) } : r)}
-                                  className="w-full px-2 py-1 text-xs border border-border rounded-lg bg-background text-foreground font-tabular"
+                                  onChange={e => handleEditNumericChange(f, Number(e.target.value))}
+                                  className="w-full px-2 py-1 text-xs border border-border rounded-lg bg-background text-foreground font-tabular disabled:opacity-50"
                                 />
                               </label>
                             );
@@ -2609,18 +2843,24 @@ export default function FacilitiesClient() {
                     ) : (
                       <>
                         {/* Compact Equipment Strip */}
-                        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-[11px] font-tabular">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-tabular">
                           {equipmentItems.map(eq => (
                             <div
                               key={eq.label}
+                              title={eq.custom ? 'Sức chứa đang chỉnh tay khác chuẩn 1 bộ × 2 chỗ' : undefined}
                               className={`flex items-center justify-between px-2 py-1 rounded-lg border ${
-                                eq.val > 0
-                                  ? 'bg-act/60 border-bdr text-tx'
-                                  : 'bg-surf border-bdr/50 text-mu opacity-60'
+                                eq.custom
+                                  ? 'tint-wn border-wn/50 text-wn'
+                                  : eq.val > 0
+                                    ? 'bg-act/60 border-bdr text-tx'
+                                    : 'bg-surf border-bdr/50 text-mu opacity-60'
                               }`}
                             >
                               <span className="truncate">{eq.label}</span>
-                              <strong className="ml-1">{eq.val}</strong>
+                              <strong className="ml-1 shrink-0">
+                                {eq.val}
+                                {eq.suffix && <span className="font-normal opacity-80">{eq.suffix}</span>}
+                              </strong>
                             </div>
                           ))}
                         </div>
@@ -2682,7 +2922,7 @@ export default function FacilitiesClient() {
 
             {/* Desktop Table View (lg+) */}
             <div className="hidden lg:block overflow-x-auto scrollbar-thin">
-            <table className="w-full min-w-[1000px]">
+            <table className="w-full min-w-[1120px]">
               <thead className="bg-act border-b border-bdr2 sticky top-0 z-10">
                 <tr>
                   <th className="px-3 py-2.5 w-10 text-center">
@@ -2702,7 +2942,12 @@ export default function FacilitiesClient() {
                   <th className={thClass} onClick={() => handleSort('phong_khu_vuc')}>Phòng/Khu vực <SortIcon field="phong_khu_vuc" /></th>
                   <th className={thClass} onClick={() => handleSort('room_type')}>Loại phòng <SortIcon field="room_type" /></th>
                   <th className={thClass} onClick={() => handleSort('is_visible')}>Hiển thị <SortIcon field="is_visible" /></th>
-                  <th className={thClass} onClick={() => handleSort('giuong')}>Giường <SortIcon field="giuong" /></th>
+                  <th className={`${thClass} text-center`} onClick={() => handleSort('so_bo_giuong')} title="Số bộ giường tầng vật lý (1 bộ = 2 chỗ)">
+                    Giường tầng (bộ) <SortIcon field="so_bo_giuong" />
+                  </th>
+                  <th className={`${thClass} text-center`} onClick={() => handleSort('giuong')} title="Tổng sức chứa thực tế (chỗ nằm)">
+                    Sức chứa (chỗ) <SortIcon field="giuong" />
+                  </th>
                   <th className={thClass} onClick={() => handleSort('dieu_hoa')}>Điều hòa <SortIcon field="dieu_hoa" /></th>
                   <th className={thClass} onClick={() => handleSort('tu')}>Tủ <SortIcon field="tu" /></th>
                   <th className={thClass} onClick={() => handleSort('quat')}>Quạt <SortIcon field="quat" /></th>
@@ -2751,7 +2996,7 @@ export default function FacilitiesClient() {
                         {isEditing && editingRow ? (
                           <select
                             value={editingRow.room_type}
-                            onChange={e => setEditingRow(r => r ? { ...r, room_type: e.target.value as any } : r)}
+                            onChange={e => handleEditRoomTypeChange(e.target.value as 'accommodation' | 'functional')}
                             className="px-2 py-1 text-xs border border-border rounded bg-background text-foreground"
                           >
                             <option value="accommodation">Phòng ở</option>
@@ -2809,10 +3054,36 @@ export default function FacilitiesClient() {
                       {isEditing && editingRow ? (
                         <>
                           {NUMERIC_FIELDS.map(f => (
-                            <td key={f as string} className="px-2 py-1.5">
-                              <input type="number" min={0} value={(editingRow as any)[f as string]}
-                                onChange={e => setEditingRow(r => r ? { ...r, [f as string]: Number(e.target.value) } : r)}
-                                className={inputClass} />
+                            <td key={f as string} className="px-2 py-1.5 text-center">
+                              <div className="inline-flex flex-col items-center gap-0.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  disabled={(f === 'so_bo_giuong' || f === 'giuong') && editingRow.room_type === 'functional'}
+                                  value={(editingRow as any)[f as string]}
+                                  onChange={e => handleEditNumericChange(f, Number(e.target.value))}
+                                  className={`${inputClass} disabled:opacity-50`}
+                                />
+                                {f === 'giuong' && editingRow.room_type !== 'functional' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = !editAutoLinkCap;
+                                      setEditAutoLinkCap(next);
+                                      if (next) {
+                                        setEditingRow(r => (r ? { ...r, giuong: r.so_bo_giuong * 2 } : r));
+                                      }
+                                    }}
+                                    title={editAutoLinkCap ? 'Đang tự động = Bộ GT × 2 (bấm để chỉnh tay)' : 'Đang chỉnh tay (bấm để khóa lại ×2)'}
+                                    className={`inline-flex items-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                                      editAutoLinkCap ? 'text-ok' : 'text-wn'
+                                    }`}
+                                  >
+                                    {editAutoLinkCap ? <Link2 size={10} /> : <Unlink size={10} />}
+                                    <span>{editAutoLinkCap ? '×2' : 'tay'}</span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           ))}
                           <td className="px-2 py-1.5">
@@ -2834,7 +3105,22 @@ export default function FacilitiesClient() {
                         </>
                       ) : (
                         <>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.giuong}</td>
+                          <td className={`${tdClass} text-center font-tabular font-semibold text-lnk`}>
+                            {row.so_bo_giuong}
+                          </td>
+                          <td className={`${tdClass} text-center font-tabular`}>
+                            <div className="inline-flex flex-col items-center leading-tight">
+                              <span className="font-bold text-ok">{row.giuong}</span>
+                              {isCustomCapacity(row.so_bo_giuong, row.giuong, row.room_type) && (
+                                <span
+                                  className="text-[10px] font-semibold text-wn"
+                                  title={`Sức chứa đang chỉnh tay (${row.giuong} chỗ ≠ ${row.so_bo_giuong} bộ × 2)`}
+                                >
+                                  chỉnh tay
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className={`${tdClass} text-center font-tabular`}>{row.dieu_hoa}</td>
                           <td className={`${tdClass} text-center font-tabular`}>{row.tu}</td>
                           <td className={`${tdClass} text-center font-tabular`}>{row.quat}</td>
@@ -2908,8 +3194,8 @@ export default function FacilitiesClient() {
       </div>
 
       {/* Import Help */}
-      <div className="text-xs text-muted-foreground bg-muted/40 border border-border rounded-lg px-3 py-2">
-        <span className="font-medium">Hướng dẫn Import Excel:</span> Hỗ trợ file <code className="bg-muted px-1 rounded">.xlsx</code> có 1 hoặc nhiều sheet (ví dụ: KTX Phước Vĩnh Tây). Hàng tiêu đề tự động nhận dạng qua từ khóa <strong>STT</strong>. Các cột nhận dạng tự động: <em>Dãy, Phòng/Khu vực, Giường, Điều hòa, Tủ, Quạt, Ổ cắm điện, Remote, Bóng tuýp, Bàn ăn, Ghế ăn</em>.
+      <div className="text-xs text-muted-foreground bg-muted/40 border border-border rounded-lg px-3 py-2 leading-relaxed">
+        <span className="font-semibold text-foreground">Form mẫu chuẩn 17 cột (Nhập &amp; Xuất Excel):</span> Bấm <strong>Tải file mẫu</strong> để lấy file <code className="bg-muted px-1 rounded">.xlsx</code> cài sẵn công thức <strong>Sức chứa (chỗ) = Giường tầng (bộ) × 2</strong> cùng Sheet hướng dẫn. Hỗ trợ các cột: <em>STT, Khu KTX, Dãy, Phòng / Khu vực, Loại phòng, Hiển thị sơ đồ, Giường tầng (bộ), Sức chứa (chỗ), Điều hòa, Tủ, Quạt, Ổ cắm điện, Remote, Bóng tuýp, Bàn ăn, Ghế ăn, Ghi chú</em> (và tương thích ngược với file cũ chỉ có 1 cột &quot;Giường&quot; qua hộp thoại xác nhận).
       </div>
     </div>
   );

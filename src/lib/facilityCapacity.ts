@@ -81,11 +81,183 @@ export function buildRoomKey(ktx: string, day: string, phong: string): string {
   return `${(ktx || '').trim()}||${(day || '').trim()}||${normalizeRoomLabel(phong)}`;
 }
 
+export const BUNK_CAPACITY_MULTIPLIER = 2;
+
+export function deriveBunkBedSets(
+  capacity: number,
+  roomType?: 'accommodation' | 'functional'
+): number {
+  if (roomType === 'functional') return 0;
+  const clean = Math.max(0, Math.floor(Number(capacity) || 0));
+  return Math.ceil(clean / BUNK_CAPACITY_MULTIPLIER);
+}
+
+export function deriveCapacityFromBunks(
+  bunkSets: number,
+  roomType?: 'accommodation' | 'functional'
+): number {
+  if (roomType === 'functional') return 0;
+  const clean = Math.max(0, Math.floor(Number(bunkSets) || 0));
+  return clean * BUNK_CAPACITY_MULTIPLIER;
+}
+
+export function resolveFacilityBunkSets(row: {
+  giuong?: number | null;
+  so_bo_giuong?: number | null;
+  room_type?: 'accommodation' | 'functional';
+}): number {
+  if (row?.so_bo_giuong !== null && row?.so_bo_giuong !== undefined && row?.so_bo_giuong !== ('' as unknown as number)) {
+    const parsed = Number(row.so_bo_giuong);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return deriveBunkBedSets(Number(row?.giuong ?? 0), row?.room_type);
+}
+
+export function isCustomCapacity(
+  bunkSets: number,
+  capacity: number,
+  roomType?: 'accommodation' | 'functional'
+): boolean {
+  if (roomType === 'functional') return false;
+  const b = Math.max(0, Math.floor(Number(bunkSets) || 0));
+  const c = Math.max(0, Math.floor(Number(capacity) || 0));
+  return c !== b * BUNK_CAPACITY_MULTIPLIER;
+}
+
+export function isMissingBunkColumnError(error: unknown): boolean {
+  if (!error) return false;
+  const msg =
+    typeof error === 'string'
+      ? error
+      : typeof (error as { message?: unknown }).message === 'string'
+        ? String((error as { message: string }).message)
+        : '';
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('so_bo_giuong') &&
+    (lower.includes('column') || lower.includes('schema cache') || lower.includes('does not exist') || lower.includes('could not find'))
+  );
+}
+
+// ─── Fallback storage for `so_bo_giuong` overrides before SQL migration runs ──
+const BUNK_OVERRIDES_LOCAL_KEY = 'ktx_facility_bunk_sets_v1';
+const BUNK_OVERRIDES_SENTINEL = {
+  ktx: '__SYSTEM__',
+  day_nha: '__FACILITY_BUNKS__',
+  phong_so: 'bunk_sets_v1',
+};
+
+export type BunkOverridesMap = Record<string, number>;
+
+function sanitizeBunkOverridesMap(raw: unknown): BunkOverridesMap {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: BunkOverridesMap = {};
+  Object.entries(raw as Record<string, unknown>).forEach(([k, v]) => {
+    const cleanKey = k.trim();
+    const num = Number(v);
+    if (cleanKey && Number.isFinite(num) && num >= 0) {
+      out[cleanKey] = Math.floor(num);
+    }
+  });
+  return out;
+}
+
+export function loadLocalBunkOverrides(): BunkOverridesMap {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(BUNK_OVERRIDES_LOCAL_KEY);
+    if (!raw) return {};
+    return sanitizeBunkOverridesMap(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalBunkOverrides(map: BunkOverridesMap): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BUNK_OVERRIDES_LOCAL_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export async function fetchBunkOverridesMap(): Promise<BunkOverridesMap> {
+  const local = loadLocalBunkOverrides();
+  try {
+    const supabase = createClient();
+    const { data, error } = await supabase
+      .from('room_units')
+      .select('room_label')
+      .eq('ktx', BUNK_OVERRIDES_SENTINEL.ktx)
+      .eq('day_nha', BUNK_OVERRIDES_SENTINEL.day_nha)
+      .eq('phong_so', BUNK_OVERRIDES_SENTINEL.phong_so)
+      .maybeSingle();
+
+    if (!error && data && typeof data.room_label === 'string' && data.room_label.startsWith('{')) {
+      const parsed = sanitizeBunkOverridesMap(JSON.parse(data.room_label));
+      saveLocalBunkOverrides(parsed);
+      return parsed;
+    }
+  } catch {
+    // fallback to local
+  }
+  return local;
+}
+
+export async function saveBunkOverridesBatch(
+  entries: Array<{
+    ktx: string;
+    day: string;
+    phong_khu_vuc: string;
+    so_bo_giuong: number;
+    giuong: number;
+    room_type?: 'accommodation' | 'functional';
+  }>
+): Promise<void> {
+  if (!entries || entries.length === 0) return;
+  const current = await fetchBunkOverridesMap();
+  const next: BunkOverridesMap = { ...current };
+
+  for (const item of entries) {
+    const key = buildRoomKey(item.ktx, item.day, item.phong_khu_vuc);
+    if (!key) continue;
+    const expected = deriveBunkBedSets(item.giuong, item.room_type);
+    const cleanBunks = Math.max(0, Math.floor(Number(item.so_bo_giuong) || 0));
+    if (cleanBunks === expected) {
+      delete next[key];
+    } else {
+      next[key] = cleanBunks;
+    }
+  }
+
+  saveLocalBunkOverrides(next);
+  try {
+    const supabase = createClient();
+    await supabase.from('room_units').upsert(
+      {
+        ktx: BUNK_OVERRIDES_SENTINEL.ktx,
+        day_nha: BUNK_OVERRIDES_SENTINEL.day_nha,
+        phong_so: BUNK_OVERRIDES_SENTINEL.phong_so,
+        room_label: JSON.stringify(next),
+      },
+      { onConflict: 'ktx,day_nha,phong_so' }
+    );
+  } catch {
+    // non-blocking fallback
+  }
+}
+
 export interface FacilityItem {
   id?: string;
   ktx: string;
   day: string;
   phong_khu_vuc: string;
+  /** Số bộ giường tầng vật lý (tài sản CSVC). 1 bộ = 2 chỗ mặc định. */
+  so_bo_giuong?: number | null;
+  /** Sức chứa thực tế (số chỗ nằm / số giường đơn G1..GN). */
   giuong: number;
   dieu_hoa?: number;
   tu?: number;
@@ -152,6 +324,7 @@ export async function fetchFacilitiesList(forceRefresh = false): Promise<Facilit
     const PAGE_SIZE = 1000;
     const allRows: any[] = [];
     try {
+      const overridesPromise = fetchBunkOverridesMap();
       let from = 0;
       for (let page = 0; page < 30; page++) {
         const { data, error } = await supabase
@@ -172,13 +345,23 @@ export async function fetchFacilitiesList(forceRefresh = false): Promise<Facilit
         from += PAGE_SIZE;
       }
 
+      const bunkOverrides = await overridesPromise;
       const byId = new Map<string, FacilityItem>();
       allRows.forEach((row: any, idx: number) => {
         const id = String(row?.id ?? `fac-${idx}`);
+        const roomType = (row.room_type || 'accommodation') as 'accommodation' | 'functional';
+        const hasNativeBunks = row.so_bo_giuong !== undefined && row.so_bo_giuong !== null;
+        const roomKey = buildRoomKey(row?.ktx ?? '', row?.day ?? '', row?.phong_khu_vuc ?? '');
+        const resolvedBunks = hasNativeBunks
+          ? Math.max(0, Math.floor(Number(row.so_bo_giuong) || 0))
+          : bunkOverrides[roomKey] !== undefined
+            ? bunkOverrides[roomKey]
+            : deriveBunkBedSets(Number(row?.giuong ?? 0), roomType);
         byId.set(id, {
           ...row,
           id,
-          room_type: row.room_type || 'accommodation',
+          so_bo_giuong: resolvedBunks,
+          room_type: roomType,
           is_visible: row.is_visible !== false,
         });
       });

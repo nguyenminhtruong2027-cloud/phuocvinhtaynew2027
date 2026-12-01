@@ -14,7 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
-import { invalidateFacilitiesCache, normalizeRoomLabel } from '@/lib/facilityCapacity';
+import {
+  invalidateFacilitiesCache,
+  isMissingBunkColumnError,
+  normalizeRoomLabel,
+} from '@/lib/facilityCapacity';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { normalizeDayKey } from '@/lib/bedSync';
 import { toast } from 'sonner';
@@ -24,6 +28,7 @@ export interface ExistingFacilitySnapshot {
   ktx: string;
   day: string;
   phong_khu_vuc: string;
+  so_bo_giuong?: number | null;
   giuong: number;
   dieu_hoa: number;
   tu: number;
@@ -66,8 +71,10 @@ interface Sync3DBlueprintModalProps {
 const OFFICIAL_KTX_NAME = 'KTX Phước Vĩnh Tây';
 const OFFICIAL_DAY_COUNT = 6;
 const OFFICIAL_ROOMS_PER_DAY = 15;
+const OFFICIAL_BUNK_SETS_PER_ROOM = 10;
 const OFFICIAL_BEDS_PER_ROOM = 20;
 const OFFICIAL_TOTAL_ROOMS = OFFICIAL_DAY_COUNT * OFFICIAL_ROOMS_PER_DAY; // 90
+const OFFICIAL_TOTAL_BUNKS = OFFICIAL_TOTAL_ROOMS * OFFICIAL_BUNK_SETS_PER_ROOM; // 900
 const OFFICIAL_TOTAL_BEDS = OFFICIAL_TOTAL_ROOMS * OFFICIAL_BEDS_PER_ROOM; // 1,800
 
 const EQUIPMENT_FIELDS: Array<{ key: keyof EquipmentProfile; label: string }> = [
@@ -269,6 +276,7 @@ export default function Sync3DBlueprintModal({
             ktx: OFFICIAL_KTX_NAME,
             day: dayLabel,
             phong_khu_vuc: `Phòng ${p}`,
+            so_bo_giuong: OFFICIAL_BUNK_SETS_PER_ROOM,
             giuong: OFFICIAL_BEDS_PER_ROOM,
             dieu_hoa: eq.dieu_hoa,
             tu: eq.tu,
@@ -285,7 +293,12 @@ export default function Sync3DBlueprintModal({
         }
       }
 
-      const { error: insFacErr } = await supabase.from('facilities').insert(newFacilities);
+      let { error: insFacErr } = await supabase.from('facilities').insert(newFacilities);
+      if (insFacErr && isMissingBunkColumnError(insFacErr)) {
+        const stripped = newFacilities.map(({ so_bo_giuong: _omit, ...rest }) => rest);
+        const retry = await supabase.from('facilities').insert(stripped);
+        insFacErr = retry.error;
+      }
       if (insFacErr) {
         throw new Error(`Lỗi khởi tạo 90 phòng mới: ${insFacErr.message}`);
       }
@@ -429,15 +442,15 @@ export default function Sync3DBlueprintModal({
                 </div>
               </div>
               <div className="rounded-lg bg-surf border border-bdr p-2.5">
-                <div className="text-mu text-[11px]">Sức chứa mỗi phòng</div>
+                <div className="text-mu text-[11px]">Quy mô giường mỗi phòng</div>
                 <div className="font-extrabold text-ok mt-0.5 font-tabular">
-                  20 chỗ (10 giường tầng)
+                  {OFFICIAL_BUNK_SETS_PER_ROOM} bộ GT → {OFFICIAL_BEDS_PER_ROOM} chỗ
                 </div>
               </div>
               <div className="rounded-lg bg-surf border border-bdr p-2.5">
-                <div className="text-mu text-[11px]">Tổng sức chứa toàn KTX</div>
+                <div className="text-mu text-[11px]">Tổng toàn KTX</div>
                 <div className="font-extrabold text-pri mt-0.5 font-tabular">
-                  1.800 giường trống
+                  {OFFICIAL_TOTAL_BUNKS.toLocaleString('vi-VN')} bộ · {OFFICIAL_TOTAL_BEDS.toLocaleString('vi-VN')} chỗ
                 </div>
               </div>
             </div>

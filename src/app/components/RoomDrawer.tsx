@@ -464,6 +464,8 @@ export default function RoomDrawer({
             <div className="pt-1.5 border-t border-bdr/70 space-y-1.5">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-mu tabular-nums">
                 <span className="font-semibold text-tx">CSVC:</span>
+                <span>{roomFacility.so_bo_giuong ?? Math.ceil((roomFacility.giuong || 0) / 2)} bộ GT</span>
+                <span>·</span>
                 <span>{roomFacility.dieu_hoa} ĐH</span>
                 <span>·</span>
                 <span>{roomFacility.tu} Tủ</span>

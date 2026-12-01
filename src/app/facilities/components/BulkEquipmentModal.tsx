@@ -5,6 +5,7 @@ import { X, Layers, CheckCircle2, Loader2 } from 'lucide-react';
 import { naturalSortCompare } from '@/data/workers';
 
 export type EquipmentNumericField =
+  | 'so_bo_giuong'
   | 'giuong'
   | 'dieu_hoa'
   | 'tu'
@@ -36,8 +37,9 @@ interface Props {
   onClose: () => void;
 }
 
-const FIELD_META: Array<{ key: EquipmentNumericField; label: string }> = [
-  { key: 'giuong', label: 'Giường (chỗ)' },
+const FIELD_META: Array<{ key: EquipmentNumericField; label: string; hint?: string }> = [
+  { key: 'so_bo_giuong', label: 'Giường tầng (bộ)', hint: '1 bộ = 2 chỗ' },
+  { key: 'giuong', label: 'Sức chứa (chỗ)', hint: 'Tự tính = bộ × 2' },
   { key: 'dieu_hoa', label: 'Điều hòa' },
   { key: 'tu', label: 'Tủ cá nhân' },
   { key: 'quat', label: 'Quạt treo' },
@@ -57,9 +59,10 @@ const PRESETS: Array<{
 }> = [
   {
     id: 'std-20',
-    label: 'Phòng 20 chỗ tiêu chuẩn',
+    label: 'Phòng 10 bộ GT (20 chỗ) tiêu chuẩn',
     sub: '2 ĐH · 20 Tủ · 4 Quạt · 10 Ổ cắm · 2 Remote · 6 Đèn',
     values: {
+      so_bo_giuong: 10,
       giuong: 20,
       dieu_hoa: 2,
       tu: 20,
@@ -74,9 +77,10 @@ const PRESETS: Array<{
   },
   {
     id: 'basic-20',
-    label: 'Phòng 20 chỗ cơ bản',
+    label: 'Phòng 10 bộ GT (20 chỗ) cơ bản',
     sub: '2 ĐH · 10 Tủ · 4 Quạt · 8 Ổ cắm · 2 Remote · 4 Đèn',
     values: {
+      so_bo_giuong: 10,
       giuong: 20,
       dieu_hoa: 2,
       tu: 10,
@@ -91,9 +95,10 @@ const PRESETS: Array<{
   },
   {
     id: 'full-20',
-    label: 'Cả giường + toàn bộ thiết bị',
-    sub: 'Ghi đè cả 20 giường và toàn bộ thiết bị chuẩn',
+    label: 'Cả giường tầng + sức chứa + thiết bị',
+    sub: 'Ghi đè 10 bộ GT → 20 chỗ và toàn bộ thiết bị chuẩn',
     values: {
+      so_bo_giuong: 10,
       giuong: 20,
       dieu_hoa: 2,
       tu: 20,
@@ -104,7 +109,18 @@ const PRESETS: Array<{
       ban_an: 0,
       ghe_an: 0,
     },
-    enabled: ['giuong', 'dieu_hoa', 'tu', 'quat', 'o_cam_dien', 'remote', 'bong_tuyp', 'ban_an', 'ghe_an'],
+    enabled: [
+      'so_bo_giuong',
+      'giuong',
+      'dieu_hoa',
+      'tu',
+      'quat',
+      'o_cam_dien',
+      'remote',
+      'bong_tuyp',
+      'ban_an',
+      'ghe_an',
+    ],
   },
 ];
 
@@ -136,6 +152,7 @@ export default function BulkEquipmentModal({
   const [selectedDay, setSelectedDay] = useState<string>(() => days[0] || '');
 
   const [values, setValues] = useState<Record<EquipmentNumericField, number>>({
+    so_bo_giuong: 10,
     giuong: 20,
     dieu_hoa: 2,
     tu: 20,
@@ -146,6 +163,8 @@ export default function BulkEquipmentModal({
     ban_an: 0,
     ghe_an: 0,
   });
+
+  const [autoLinkCapacity, setAutoLinkCapacity] = useState(true);
 
   const [enabledFields, setEnabledFields] = useState<Set<EquipmentNumericField>>(
     () => new Set(['dieu_hoa', 'tu', 'quat', 'o_cam_dien', 'remote', 'bong_tuyp'])
@@ -166,15 +185,38 @@ export default function BulkEquipmentModal({
   const toggleField = (k: EquipmentNumericField) => {
     setEnabledFields(prev => {
       const next = new Set(prev);
-      if (next.has(k)) next.delete(k);
-      else next.add(k);
+      if (next.has(k)) {
+        next.delete(k);
+      } else {
+        next.add(k);
+        if (k === 'so_bo_giuong' && autoLinkCapacity) {
+          next.add('giuong');
+        }
+      }
       return next;
     });
   };
 
   const applyPreset = (preset: (typeof PRESETS)[number]) => {
     setValues(preset.values);
+    setAutoLinkCapacity(true);
     setEnabledFields(new Set(preset.enabled));
+  };
+
+  const handleFieldValueChange = (key: EquipmentNumericField, rawVal: number) => {
+    const clean = Math.max(0, Math.floor(Number.isFinite(rawVal) ? rawVal : 0));
+    if (key === 'so_bo_giuong') {
+      setValues(prev => ({
+        ...prev,
+        so_bo_giuong: clean,
+        ...(autoLinkCapacity ? { giuong: clean * 2 } : {}),
+      }));
+    } else if (key === 'giuong') {
+      setAutoLinkCapacity(false);
+      setValues(prev => ({ ...prev, giuong: clean }));
+    } else {
+      setValues(prev => ({ ...prev, [key]: clean }));
+    }
   };
 
   const handleConfirm = async () => {
@@ -183,6 +225,9 @@ export default function BulkEquipmentModal({
     enabledFields.forEach(k => {
       patch[k] = Math.max(0, Math.floor(Number(values[k]) || 0));
     });
+    if (patch.so_bo_giuong !== undefined && patch.giuong === undefined && autoLinkCapacity) {
+      patch.giuong = patch.so_bo_giuong * 2;
+    }
     await onApply(
       targetRows.map(r => r.id),
       patch
@@ -309,13 +354,25 @@ export default function BulkEquipmentModal({
 
           {/* Numeric Fields with Per-Field Checkbox */}
           <div>
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <label className="text-xs font-semibold text-mu">
-                Tích chọn các hạng mục muốn ghi đè ({enabledFields.size}/9)
+                Tích chọn các hạng mục muốn ghi đè ({enabledFields.size}/{FIELD_META.length})
               </label>
-              <span className="text-[11px] text-mu">
-                Các mục bỏ tích sẽ giữ nguyên dữ liệu cũ
-              </span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-lnk cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoLinkCapacity}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setAutoLinkCapacity(checked);
+                    if (checked) {
+                      setValues(prev => ({ ...prev, giuong: prev.so_bo_giuong * 2 }));
+                    }
+                  }}
+                  className="rounded border-bdr accent-pri"
+                />
+                <span>Tự động Sức chứa = Bộ GT × 2</span>
+              </label>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {FIELD_META.map(field => {
@@ -329,7 +386,7 @@ export default function BulkEquipmentModal({
                         : 'bg-act/40 border-bdr opacity-65'
                     }`}
                   >
-                    <label className="flex items-center gap-2 text-xs font-semibold text-tx cursor-pointer mb-1.5">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-tx cursor-pointer mb-1">
                       <input
                         type="checkbox"
                         checked={checked}
@@ -338,6 +395,9 @@ export default function BulkEquipmentModal({
                       />
                       <span className="truncate">{field.label}</span>
                     </label>
+                    {field.hint && (
+                      <div className="text-[10px] text-mu mb-1">{field.hint}</div>
+                    )}
                     <input
                       type="number"
                       min={0}
@@ -345,10 +405,7 @@ export default function BulkEquipmentModal({
                       disabled={!checked}
                       value={values[field.key]}
                       onChange={e =>
-                        setValues(prev => ({
-                          ...prev,
-                          [field.key]: Math.max(0, parseInt(e.target.value, 10) || 0),
-                        }))
+                        handleFieldValueChange(field.key, parseInt(e.target.value, 10) || 0)
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr text-sm font-bold font-mono tabular-nums text-tx focus:outline-none focus:border-pri2 disabled:opacity-50"
                     />
