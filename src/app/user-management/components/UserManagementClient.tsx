@@ -7,6 +7,7 @@ import { useAudit } from '@/context/AuditContext';
 import { createClient, getSupabaseConfig } from '@/lib/supabase/client';
 import { UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, AlertCircle, CheckCircle, Building2, Search, Database, Check, Copy, KeyRound, UserCog, Wrench, HardDriveDownload, FileSpreadsheet, FileJson, RotateCcw } from 'lucide-react';
 import { useKtxStructure, KtxBlockGroup } from '@/lib/ktxStructure';
+import { matchesAssignedBlock, splitAssignedBlockEntry } from '@/lib/blockScope';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import { StatusTag } from '@/components/ui/StatusTag';
@@ -395,13 +396,29 @@ export default function UserManagementClient() {
       showToast('Tài khoản này thuộc cấp quản trị cao hơn hoặc ngang cấp được bảo vệ, bạn không có quyền chỉnh sửa.', 'error');
       return;
     }
+    const rawAssigned = profile.assigned_blocks ?? [];
+    let normalizedAssigned = rawAssigned;
+    if (ktxGroups.length > 0 && rawAssigned.length > 0) {
+      const canonical = new Set<string>();
+      ktxGroups.forEach(group => {
+        group.blocks.forEach(block => {
+          const { ktx, day } = splitAssignedBlockEntry(block);
+          if (matchesAssignedBlock(rawAssigned, day, ktx)) {
+            canonical.add(block);
+          }
+        });
+      });
+      if (canonical.size > 0) {
+        normalizedAssigned = Array.from(canonical);
+      }
+    }
     setEditTarget(profile);
     setForm({
       full_name: profile.full_name,
       email: profile.email,
       password: '',
       role: profile.role,
-      assigned_blocks: profile.assigned_blocks ?? [],
+      assigned_blocks: normalizedAssigned,
     });
     setFormError('');
     setShowModal(true);

@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form';
 import { Worker, calcSoNgay, compareKtxNames } from '@/data/workers';
 import { X, Loader2, Save, ScanLine, CheckCircle2, Camera, AlertTriangle, AlertCircle, Check, RefreshCw, Sparkles, ShieldAlert, ImagePlus, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
-import { useKtxStructure, compareDayNames } from '@/lib/ktxStructure';
+import { useKtxStructure, compareDayNames, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { fetchRoomBedAvailability, RoomBedAvailability } from '@/lib/workerHierarchy';
 import { FacilityItem, fetchFacilitiesList, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { normalizeBedLabel } from '@/lib/bedSync';
@@ -16,11 +16,12 @@ import { useAuth } from '@/context/AuthContext';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR } from '@/lib/cccdQrDecoder';
 import { useFormDraft, formatDraftAgeVN } from '@/lib/useFormDraft';
+import { extractAssignedBlockPairs, formatAssignedBlocksSummary, normKtxText } from '@/lib/blockScope';
 
 interface Props {
   worker: Worker | null;
   prefillData?: Partial<Worker> | null;
-  onSave: (w: Worker) => void;
+  onSave: (w: Worker) => Promise<boolean | void> | boolean | void;
   onClose: () => void;
   allWorkers?: Worker[];
 }
@@ -533,8 +534,13 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   const [confirmGenderMismatch, setConfirmGenderMismatch] = useState(false);
   const [blacklistRecords, setBlacklistRecords] = useState<BlacklistRecord[]>([]);
   const [confirmBlacklistOverride, setConfirmBlacklistOverride] = useState(false);
-  const { isAdmin } = useAuth();
+  const { isAdmin, currentUser, canWriteBlock } = useAuth();
   const isEdit = !!worker;
+  const assignedBlocks = useMemo(() => currentUser?.assignedBlocks ?? [], [currentUser?.assignedBlocks]);
+  const assignedScopeSummary = useMemo(
+    () => formatAssignedBlocksSummary(assignedBlocks),
+    [assignedBlocks]
+  );
 
   useEffect(() => {
     let active = true;
@@ -555,16 +561,82 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     return Array.from(set).sort(compareDayNames);
   }, [ktxGroups, allWorkers]);
 
-  const ktxList = useMemo(() => {
+  const rawKtxList = useMemo(() => {
     const set = new Set<string>(ktxNames);
     allWorkers.forEach(w => { if (w.ktx) set.add(w.ktx); });
     return Array.from(set).sort(compareKtxNames);
   }, [ktxNames, allWorkers]);
 
+  const staffAssignedPairs = useMemo(
+    () => extractAssignedBlockPairs(assignedBlocks, rawKtxList),
+    [assignedBlocks, rawKtxList]
+  );
+
+  const ktxList = useMemo(() => {
+    if (isAdmin) return rawKtxList;
+    const set = new Set<string>();
+    staffAssignedPairs.forEach(p => {
+      if (p.ktx) set.add(p.ktx);
+    });
+    ktxGroups.forEach(g => {
+      if (g.days.some(d => canWriteBlock(d, g.ktx))) {
+        set.add(g.ktx);
+      }
+    });
+    allWorkers.forEach(w => {
+      if (w.ktx && w.day && canWriteBlock(w.day, w.ktx)) {
+        set.add(w.ktx);
+      }
+    });
+    const list = Array.from(set).sort(compareKtxNames);
+    return list.length > 0 ? list : rawKtxList;
+  }, [isAdmin, rawKtxList, staffAssignedPairs, ktxGroups, allWorkers, canWriteBlock]);
+
   const platoonList = [...new Set(allWorkers.map(w => w.tieuDoan).filter(Boolean))].sort();
 
-  const defaultKtxVal = ktxList[0] || '';
-  const defaultDayVal = allAvailableDays[0] || '';
+  const defaultKtxVal = useMemo(() => {
+    if (!isAdmin) {
+      const firstPair = staffAssignedPairs.find(p => p.ktx);
+      if (firstPair?.ktx) return firstPair.ktx;
+    }
+    return ktxList[0] || '';
+  }, [isAdmin, staffAssignedPairs, ktxList]);
+
+  const defaultDayVal = useMemo(() => {
+    if (!isAdmin) {
+      const matchingPair =
+        staffAssignedPairs.find(p => !defaultKtxVal || !p.ktx || normKtxText(p.ktx) === normKtxText(defaultKtxVal)) ||
+        staffAssignedPairs[0];
+      if (matchingPair?.day) return matchingPair.day;
+      const firstAuthorized = allAvailableDays.find(d => canWriteBlock(d, defaultKtxVal || undefined));
+      if (firstAuthorized) return firstAuthorized;
+    }
+    return allAvailableDays[0] || '';
+  }, [isAdmin, staffAssignedPairs, defaultKtxVal, allAvailableDays, canWriteBlock]);
+
+  const initialKtxVal = useMemo(() => {
+    if (worker) return worker.ktx || defaultKtxVal;
+    const preKtx = (prefillData?.ktx || '').trim();
+    const preDay = (prefillData?.day || '').trim();
+    if (!isAdmin && preKtx && preDay && !canWriteBlock(preDay, preKtx)) {
+      return defaultKtxVal;
+    }
+    if (!isAdmin && preKtx && !ktxList.some(k => normKtxText(k) === normKtxText(preKtx))) {
+      return defaultKtxVal;
+    }
+    return preKtx || defaultKtxVal;
+  }, [worker, prefillData?.ktx, prefillData?.day, isAdmin, canWriteBlock, defaultKtxVal, ktxList]);
+
+  const initialDayVal = useMemo(() => {
+    if (worker) return worker.day || defaultDayVal;
+    const preKtx = (prefillData?.ktx || '').trim() || initialKtxVal;
+    const preDay = (prefillData?.day || '').trim();
+    if (!isAdmin) {
+      if (preDay && canWriteBlock(preDay, preKtx || undefined)) return normalizeDayLabel(preDay);
+      return defaultDayVal;
+    }
+    return preDay || defaultDayVal;
+  }, [worker, prefillData?.ktx, prefillData?.day, initialKtxVal, isAdmin, canWriteBlock, defaultDayVal]);
 
   const { register, handleSubmit, watch, setValue, reset, formState: { errors } } = useForm<FormData>({
     defaultValues: worker ? {
@@ -577,10 +649,10 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       ngayVaoKTX: worker.ngayVaoKTX, ngayRaKTX: worker.ngayRaKTX, ghiChu: worker.ghiChu,
       avatar: worker.avatar,
     } : {
-      ktx: prefillData?.ktx || defaultKtxVal,
+      ktx: initialKtxVal,
       donVi: prefillData?.donVi || 'XD',
       gioiTinh: prefillData?.gioiTinh || 'Nam',
-      day: prefillData?.day || defaultDayVal,
+      day: initialDayVal,
       phongSo: prefillData?.phongSo || '1',
       giuong: prefillData?.giuong || '',
       hoVaTen: prefillData?.hoVaTen || '',
@@ -626,15 +698,27 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   const handleRestoreDraft = () => {
     const restored = consumeWorkerDraft();
     if (!restored) return;
+    let restoredKtx = restored.ktx || defaultKtxVal;
+    let restoredDay = restored.day || defaultDayVal;
+    let adjustedForScope = false;
+    if (!isAdmin && (!restoredKtx || !restoredDay || !canWriteBlock(restoredDay, restoredKtx))) {
+      restoredKtx = defaultKtxVal;
+      restoredDay = defaultDayVal;
+      adjustedForScope = true;
+    }
     reset({
-      ktx: defaultKtxVal,
       donVi: 'XD',
       gioiTinh: 'Nam',
-      day: defaultDayVal,
       phongSo: '1',
       ...restored,
+      ktx: restoredKtx,
+      day: restoredDay,
     } as FormData);
-    toast.success('Đã khôi phục bản nháp công nhân chưa lưu');
+    toast.success(
+      adjustedForScope
+        ? `Đã khôi phục bản nháp và tự chuyển sang dãy phụ trách (${restoredKtx} · ${restoredDay})`
+        : 'Đã khôi phục bản nháp công nhân chưa lưu'
+    );
   };
 
   useEffect(() => {
@@ -688,6 +772,10 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
 
   const smartRoomCandidates = useMemo<RoomAssignmentCandidate[]>(() => {
     if (!showSmartSuggestions || facilitiesCatalog.length === 0) return [];
+    const scopedFacilities = isAdmin
+      ? facilitiesCatalog
+      : facilitiesCatalog.filter(f => canWriteBlock(f.day, f.ktx));
+    if (scopedFacilities.length === 0) return [];
     const genderMap = loadSavedRoomGenderMap();
     return suggestOptimalRooms(
       {
@@ -698,13 +786,15 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
         ktx: watchedKtx || undefined,
       },
       allWorkers,
-      facilitiesCatalog,
+      scopedFacilities,
       genderMap,
-      { preferPhase1: true, limit: 4 }
+      { preferPhase1: isAdmin, limit: 4 }
     );
   }, [
     showSmartSuggestions,
     facilitiesCatalog,
+    isAdmin,
+    canWriteBlock,
     worker?.id,
     watchedGioiTinh,
     watchedDonVi,
@@ -723,15 +813,53 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
 
   const dayList = useMemo(() => {
     const k = watchedKtx.trim();
-    if (!k) return allAvailableDays;
+    const kNorm = normKtxText(k);
     const set = new Set<string>();
-    const group = ktxGroups.find(g => g.ktx.trim() === k);
-    if (group) group.days.forEach(d => set.add(d));
-    allWorkers.forEach(w => {
-      if ((w.ktx || '').trim() === k && w.day) set.add(w.day);
-    });
-    return set.size > 0 ? Array.from(set).sort(compareDayNames) : allAvailableDays;
-  }, [watchedKtx, ktxGroups, allWorkers, allAvailableDays]);
+
+    if (!isAdmin) {
+      staffAssignedPairs.forEach(p => {
+        if (!kNorm || !p.ktx || normKtxText(p.ktx) === kNorm) {
+          set.add(p.day);
+        }
+      });
+    }
+
+    if (k) {
+      const group = ktxGroups.find(g => normKtxText(g.ktx) === kNorm);
+      if (group) {
+        group.days.forEach(d => {
+          if (isAdmin || canWriteBlock(d, group.ktx)) set.add(d);
+        });
+      }
+      allWorkers.forEach(w => {
+        if (normKtxText(w.ktx) === kNorm && w.day) {
+          if (isAdmin || canWriteBlock(w.day, w.ktx)) set.add(w.day);
+        }
+      });
+    } else {
+      allAvailableDays.forEach(d => {
+        if (isAdmin || canWriteBlock(d)) set.add(d);
+      });
+    }
+
+    if (set.size > 0) return Array.from(set).sort(compareDayNames);
+    return isAdmin ? allAvailableDays : [];
+  }, [watchedKtx, ktxGroups, allWorkers, allAvailableDays, isAdmin, staffAssignedPairs, canWriteBlock]);
+
+  // Keep staff KTX & Dãy automatically synced to an authorized block when adding new or switching KTX
+  useEffect(() => {
+    if (isAdmin || isEdit) return;
+    if (!watchedKtx.trim() && defaultKtxVal) {
+      setValue('ktx', defaultKtxVal, { shouldDirty: false });
+      return;
+    }
+    if (watchedKtx.trim() && dayList.length > 0) {
+      const hasValidDay = watchedDay.trim() && canWriteBlock(watchedDay, watchedKtx);
+      if (!hasValidDay) {
+        setValue('day', dayList[0], { shouldDirty: false });
+      }
+    }
+  }, [isAdmin, isEdit, watchedKtx, watchedDay, defaultKtxVal, dayList, canWriteBlock, setValue]);
 
   const invalidDateOrder = useMemo(() => {
     const inDt = parseVNDateSafe(watchedCheckIn);
@@ -884,7 +1012,23 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     setConfirmGenderMismatch(false);
   }, [watchedKtx, watchedDay, watchedPhong, watchedGioiTinh]);
 
+  const staffBlockUnauthorized = useMemo(() => {
+    if (isAdmin) return false;
+    const k = normalizeKtxLabel(watchedKtx);
+    const d = normalizeDayLabel(watchedDay);
+    if (!d) return true;
+    return !canWriteBlock(d, k || undefined);
+  }, [isAdmin, watchedKtx, watchedDay, canWriteBlock]);
+
   const submitBlockedReason = useMemo(() => {
+    if (staffBlockUnauthorized) {
+      if (assignedBlocks.length === 0) {
+        return 'Tài khoản chưa được gán dãy phụ trách — vui lòng liên hệ Quản trị viên để cấp quyền';
+      }
+      const k = normalizeKtxLabel(watchedKtx);
+      const d = normalizeDayLabel(watchedDay);
+      return `Bạn không có quyền ghi vào ${[k, d].filter(Boolean).join(' - ') || 'dãy chưa chọn'} (Phạm vi phụ trách: ${assignedScopeSummary})`;
+    }
     if (blacklistHit && (!isAdmin || !confirmBlacklistOverride)) {
       return isAdmin
         ? 'Công nhân thuộc Danh sách Đen — cần tick xác nhận ngoại lệ của Quản trị viên'
@@ -901,6 +1045,11 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     if (roomGenderWarning && !confirmGenderMismatch) return 'Cần tick xác nhận khác giới tính phòng trước khi lưu';
     return null;
   }, [
+    staffBlockUnauthorized,
+    assignedBlocks.length,
+    assignedScopeSummary,
+    watchedKtx,
+    watchedDay,
     blacklistHit,
     isAdmin,
     confirmBlacklistOverride,
@@ -950,15 +1099,19 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     if (submitBlockedReason) return;
     setSaving(true);
     try {
+      const normalizedKtx = normalizeKtxLabel(data.ktx || '');
+      const normalizedDay = normalizeDayLabel(data.day || '');
       const saved: Worker = {
         ...data,
+        ktx: normalizedKtx,
+        day: normalizedDay,
         id: worker?.id ?? `new-${Date.now()}`,
         stt: worker?.stt ?? 0,
-        khoaTraCuu: `${data.ktx || ''}|${data.day || ''}|${data.phongSo || ''}`,
+        khoaTraCuu: `${normalizedKtx}|${normalizedDay}|${data.phongSo || ''}`,
         avatar: data.avatar !== undefined ? data.avatar : worker?.avatar,
       };
-      if (!isEdit) clearWorkerDraft();
-      onSave(saved);
+      const result = await onSave(saved);
+      if (!isEdit && result !== false) clearWorkerDraft();
     } finally {
       setSaving(false);
     }
@@ -1140,11 +1293,32 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                   </button>
                 </div>
 
+                {!isAdmin && (
+                  <div
+                    className={`mb-3 px-3 py-2 rounded-lg border text-xs flex items-start gap-2 ${
+                      assignedBlocks.length === 0
+                        ? 'tint-wn border-wn/40 text-wn'
+                        : 'bg-bdg/60 border-bdr2 text-tx'
+                    }`}
+                  >
+                    <ShieldAlert size={14} className={`shrink-0 mt-0.5 ${assignedBlocks.length === 0 ? 'text-wn' : 'text-lnk'}`} />
+                    <span>
+                      {assignedBlocks.length === 0 ? (
+                        <>Tài khoản của bạn chưa được phân công dãy phụ trách. Vui lòng liên hệ Quản trị viên để cấp quyền.</>
+                      ) : (
+                        <>
+                          Phạm vi phụ trách của bạn: <strong className="text-lnk">{assignedScopeSummary}</strong>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                )}
+
                 {showSmartSuggestions && (
                   <div className="mb-3 p-3 rounded-xl bg-act/60 border border-bdr2 space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-tx">
-                        Đề xuất phòng tối ưu ({watchedGioiTinh || 'Chưa chọn GT'} · Ưu tiên GĐ 1)
+                        Đề xuất phòng tối ưu ({watchedGioiTinh || 'Chưa chọn GT'} · {isAdmin ? 'Ưu tiên GĐ 1' : 'Trong phạm vi phụ trách'})
                       </span>
                       <button
                         type="button"
@@ -1156,7 +1330,9 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                     </div>
                     {smartRoomCandidates.length === 0 ? (
                       <p className="text-xs text-mu">
-                        Không tìm thấy phòng trống phù hợp với giới tính hoặc KTX đang chọn.
+                        {isAdmin
+                          ? 'Không tìm thấy phòng trống phù hợp với giới tính hoặc KTX đang chọn.'
+                          : 'Không tìm thấy phòng trống phù hợp trong dãy bạn phụ trách.'}
                       </p>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1188,8 +1364,21 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
                   <div className="form-group">
                     <label className="label-field">KTX</label>
-                    <input {...register('ktx')} className="input-field" list="ktx-list" placeholder="VD: KTX Phước Vĩnh Tây" />
-                    <datalist id="ktx-list">{ktxList.map(k => <option key={k} value={k} />)}</datalist>
+                    {!isAdmin && ktxList.length > 0 ? (
+                      <select {...register('ktx')} className="input-field">
+                        {watchedKtx && !ktxList.some(k => normKtxText(k) === normKtxText(watchedKtx)) && (
+                          <option value={watchedKtx}>{watchedKtx}</option>
+                        )}
+                        {ktxList.map(k => (
+                          <option key={k} value={k}>{k}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <>
+                        <input {...register('ktx')} className="input-field" list="ktx-list" placeholder="VD: KTX Phước Vĩnh Tây" />
+                        <datalist id="ktx-list">{ktxList.map(k => <option key={k} value={k} />)}</datalist>
+                      </>
+                    )}
                   </div>
                   <div className="form-group">
                     <label className="label-field">Tiểu đoàn / Trung đoàn</label>
@@ -1201,8 +1390,21 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                   </div>
                   <div className="form-group">
                     <label className="label-field">Dãy nhà</label>
-                    <input {...register('day')} className="input-field" list="day-list" placeholder="VD: Dãy 3" />
-                    <datalist id="day-list">{dayList.map(d => <option key={d} value={d} />)}</datalist>
+                    {!isAdmin && dayList.length > 0 ? (
+                      <select {...register('day')} className="input-field">
+                        {watchedDay && !dayList.includes(watchedDay) && (
+                          <option value={watchedDay}>{watchedDay} (Ngoài phạm vi)</option>
+                        )}
+                        {dayList.map(d => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <>
+                        <input {...register('day')} className="input-field" list="day-list" placeholder="VD: Dãy 3" />
+                        <datalist id="day-list">{dayList.map(d => <option key={d} value={d} />)}</datalist>
+                      </>
+                    )}
                   </div>
                   <div className="form-group">
                     <label className="label-field">Phòng số</label>

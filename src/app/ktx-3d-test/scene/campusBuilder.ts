@@ -727,7 +727,7 @@ export function buildCampusScene(
     const totalBldSpanZ =
       buildings.length * (ROOM_D + CORRIDOR_D) +
       Math.max(0, buildings.length - 1) * BUILDING_GAP_Z;
-    let bldCursorZ = -totalBldSpanZ / 2 - funcApron / 2;
+    let bldCursorZ = totalBldSpanZ / 2 - funcApron / 2;
 
     buildings.forEach(building => {
       const bp = findBuildingBlueprint(blueprint, zl.node.ktx, building.day);
@@ -738,8 +738,8 @@ export function buildCampusScene(
 
       const bldW = rowRoomCount * (ROOM_W + ROOM_GAP) + 0.8;
       const bldTotalD = ROOM_D + CORRIDOR_D;
-      const bldCenterZLocal = bldCursorZ + bldTotalD / 2;
-      bldCursorZ += bldTotalD + BUILDING_GAP_Z;
+      const bldCenterZLocal = bldCursorZ - bldTotalD / 2;
+      bldCursorZ -= bldTotalD + BUILDING_GAP_Z;
 
       if (hiddenBuildingKeys?.has(building.key)) {
         return;

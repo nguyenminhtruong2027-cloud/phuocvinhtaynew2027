@@ -17,6 +17,8 @@ interface Props {
   applying: boolean;
   onApplyPlan: (plan: BatchAssignmentPlanItem[]) => Promise<void>;
   onClose: () => void;
+  isAdmin?: boolean;
+  canWriteBlock?: (day: string, ktx?: string) => boolean;
 }
 
 export default function BatchSmartAssignModal({
@@ -27,8 +29,17 @@ export default function BatchSmartAssignModal({
   applying,
   onApplyPlan,
   onClose,
+  isAdmin = true,
+  canWriteBlock,
 }: Props) {
-  const [phaseScope, setPhaseScope] = useState<'phase1_first' | 'phase1_only' | 'all'>('phase1_first');
+  const [phaseScope, setPhaseScope] = useState<'phase1_first' | 'phase1_only' | 'all'>(
+    isAdmin ? 'phase1_first' : 'all'
+  );
+
+  const scopedFacilities = useMemo(() => {
+    if (isAdmin || !canWriteBlock) return facilities;
+    return facilities.filter(f => canWriteBlock(f.day, f.ktx));
+  }, [facilities, isAdmin, canWriteBlock]);
 
   const plan = useMemo(() => {
     const allowedDays =
@@ -43,14 +54,14 @@ export default function BatchSmartAssignModal({
         ktx: w.ktx || undefined,
       })),
       allWorkers,
-      facilities,
+      scopedFacilities,
       roomGenderMap,
       {
-        preferPhase1: phaseScope !== 'all',
+        preferPhase1: isAdmin && phaseScope !== 'all',
         allowedDays,
       }
     );
-  }, [selectedWorkers, allWorkers, facilities, roomGenderMap, phaseScope]);
+  }, [selectedWorkers, allWorkers, scopedFacilities, roomGenderMap, phaseScope, isAdmin]);
 
   const assignedItems = useMemo(() => plan.filter(p => p.assigned !== null), [plan]);
   const unassignedCount = plan.length - assignedItems.length;

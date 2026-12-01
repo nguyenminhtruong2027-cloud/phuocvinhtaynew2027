@@ -6,6 +6,7 @@ import {
   setRememberMePreference,
 } from '@/lib/supabase/client';
 import { invalidateCachedData } from '@/lib/clientCache';
+import { matchesAssignedBlock } from '@/lib/blockScope';
 
 export type UserRole = 'super_admin' | 'admin' | 'staff' | 'technician';
 
@@ -170,6 +171,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loadingUserIdRef = useRef<string | null>(null);
   const loadedUserIdRef = useRef<string | null>(null);
   const lastRefreshAttemptRef = useRef<number>(0);
+  const lastProfileFetchAtRef = useRef<number>(0);
 
   const loadUserProfile = useCallback(async (userId: string, email: string, force = false) => {
     if (!force && (loadedUserIdRef.current === userId || loadingUserIdRef.current === userId)) {
@@ -201,6 +203,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           assignedBlocks: data.assigned_blocks ?? [],
         };
         loadedUserIdRef.current = userId;
+        lastProfileFetchAtRef.current = Date.now();
         writeCachedProfile(resolvedUser);
         setCurrentUserState(resolvedUser);
         return;
@@ -387,6 +390,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       void supabase.auth.startAutoRefresh();
       void ensureFreshSession(600);
+      // Periodically re-sync profile (role & assigned_blocks) on tab resume in case realtime paused while backgrounded
+      if (loadedUserIdRef.current && Date.now() - lastProfileFetchAtRef.current > 60_000) {
+        lastProfileFetchAtRef.current = Date.now();
+        void supabase.auth.getSession().then(({ data }) => {
+          if (data?.session?.user) {
+            void loadUserProfile(data.session.user.id, data.session.user.email ?? '', true);
+          }
+        });
+      }
     };
 
     const handleOnline = () => {
@@ -562,22 +574,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const canWriteBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
     if (!currentUser || isTechnician) return false;
-    const assigned = currentUser.assignedBlocks ?? [];
-    if (assigned.length === 0) return false;
-
-    if (ktxName) {
-      const combined = `${ktxName.trim()} - ${blockName.trim()}`;
-      return assigned.some(b => b.trim().toLowerCase() === combined.toLowerCase());
-    }
-
-    return assigned.some(b => {
-      const bLower = b.trim().toLowerCase();
-      const nameLower = blockName.trim().toLowerCase();
-      if (bLower === nameLower) return true;
-      const parts = b.split(' - ');
-      if (parts.length === 2 && parts[1].trim().toLowerCase() === nameLower) return true;
-      return false;
-    });
+    return matchesAssignedBlock(currentUser.assignedBlocks, blockName, ktxName);
   }, [isAdmin, isTechnician, currentUser]);
 
   /**
@@ -591,21 +588,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!currentUser) return false;
     const assigned = currentUser.assignedBlocks ?? [];
     if (isTechnician && assigned.length === 0) return true;
-    if (assigned.length === 0) return false;
-
-    const nameLower = (blockName || '').trim().toLowerCase();
-    const ktxLower = (ktxName || '').trim().toLowerCase();
-
-    return assigned.some(b => {
-      const bLower = b.trim().toLowerCase();
-      if (ktxLower && bLower === `${ktxLower} - ${nameLower}`) return true;
-      if (bLower === nameLower) return true;
-      const parts = b.split(' - ');
-      if (parts.length === 2 && parts[1].trim().toLowerCase() === nameLower) {
-        if (!ktxLower || parts[0].trim().toLowerCase() === ktxLower) return true;
-      }
-      return false;
-    });
+    return matchesAssignedBlock(assigned, blockName, ktxName);
   }, [isAdmin, isTechnician, currentUser]);
 
   const addUser = useCallback((_user: Omit<AppUser, 'id'>) => {}, []);

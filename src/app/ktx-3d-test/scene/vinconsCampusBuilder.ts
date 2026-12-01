@@ -64,8 +64,9 @@ const COMPOUND_W = 85.0; // ~151.2m
 const COMPOUND_D = 82.0; // ~145.6m
 const PLINTH_H = 0.24;
 
-// Exact Z coordinates for the 6 Single-Story Dormitory Rows (1)/(2): 3 North + 3 South
-const DORM_SLOT_ZS = [-33.7, -24.2, -14.7, 14.7, 24.2, 33.7] as const;
+// Exact Z coordinates for the 6 Single-Story Dormitory Rows (1)/(2): 3 South + 3 North
+// Ordered Left → Right in default 3/4 Southeast overview & from Main Gate: Dãy 1 (+33.7) → Dãy 6 (-33.7)
+const DORM_SLOT_ZS = [33.7, 24.2, 14.7, -14.7, -24.2, -33.7] as const;
 const DORM_CENTER_X = -4.2;
 const DORM_MAX_SPAN_W = 36.8;
 
@@ -2776,7 +2777,7 @@ export function buildVinconsCampusScene(
       specs: [
         '6 dãy nhà để xe ngang có mái tôn che mưa nắng',
         'Kẻ vạch phân luồng đỗ xe hai mặt từng dãy',
-        'Phục vụ chính cho công nhân khu Dãy 4–6 (GĐ 2)',
+        'Phục vụ chính cho công nhân khu Dãy 1–3 (GĐ 1)',
       ],
     },
     new THREE.Vector3(29.8, PLINTH_H + 1.5, 16.3),
@@ -2795,7 +2796,7 @@ export function buildVinconsCampusScene(
       summary: 'Cụm 4 dãy nhà để xe bố trí theo trục Bắc – Nam nằm ngay bên trong cổng kiểm soát Face ID (8).',
       specs: [
         '4 dãy nhà để xe dọc mái tôn kết cấu cột thép',
-        'Thuận tiện gửi xe cho công nhân khu Dãy 1–3 (GĐ 1)',
+        'Thuận tiện gửi xe cho công nhân khu Dãy 4–6 (GĐ 2)',
         'Liền kề cụm 3 Căng Teen (20) và lối cổng chính',
       ],
     },
@@ -2811,11 +2812,11 @@ export function buildVinconsCampusScene(
       code: '(6)',
       name: 'Bãi để xe Tây Nam (3 dãy)',
       category: 'parking',
-      zone: 'Góc Tây Nam · Phía Tây Dãy 4–6',
+      zone: 'Góc Tây Nam · Phía Tây Dãy 1–3',
       summary: 'Cụm 3 dãy nhà để xe bố trí phía Tây Nam tiếp giáp trục đường nội bộ Tây, giảm tải cho bãi xe phía Đông.',
       specs: [
         '3 dãy nhà để xe dọc dài có mái che',
-        'Tiếp giáp đường kỹ thuật phía Tây & Dãy 4–6',
+        'Tiếp giáp đường kỹ thuật phía Tây & Dãy 1–3',
         'Tách biệt với khu tập kết rác (18) bằng khoảng đệm',
       ],
     },

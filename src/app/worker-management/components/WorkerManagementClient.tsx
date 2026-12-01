@@ -14,7 +14,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useSearchParams } from 'next/navigation';
-import { useKtxStructure } from '@/lib/ktxStructure';
+import { useKtxStructure, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
+import { formatAssignedBlocksSummary } from '@/lib/blockScope';
 import { FacilityItem, fetchFacilitiesList, fetchRoomCapacities, getRoomCapacity, normalizeRoomLabel, RoomCapacityMap } from '@/lib/facilityCapacity';
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative, normalizeGender } from '@/lib/roomGender';
 import { BatchAssignmentPlanItem } from '@/lib/smartRoomAssign';
@@ -2478,18 +2479,37 @@ export function WorkerManagementClient() {
     return { count, capacity, overCapacity: count >= capacity };
   }, [workers, roomCapacities]);
 
-  const handleSave = useCallback(async (data: Worker) => {
-    const isNew = !workers.some(w => w.id === data.id);
+  const handleSave = useCallback(async (rawData: Worker): Promise<boolean> => {
+    const normalizedKtx = normalizeKtxLabel(rawData.ktx || '');
+    const normalizedDay = normalizeDayLabel(rawData.day || '');
+    const data: Worker = {
+      ...rawData,
+      ktx: normalizedKtx,
+      day: normalizedDay,
+      khoaTraCuu: `${normalizedKtx}|${normalizedDay}|${rawData.phongSo || ''}`,
+    };
+    const old = workers.find(w => w.id === data.id);
+    const isNew = !old;
 
-    if (!isAdmin && !canWriteBlock(data.day, data.ktx)) {
-      toast.error(`Bạn không có quyền ${isNew ? 'thêm' : 'sửa'} công nhân ở ${data.ktx} - ${data.day}.`);
-      return;
+    if (!isAdmin) {
+      const scopeHint = formatAssignedBlocksSummary(currentUser?.assignedBlocks);
+      if (!isNew && old && !canWriteBlock(old.day, old.ktx)) {
+        toast.error(
+          `Bạn không có quyền sửa công nhân đang thuộc ${old.ktx} - ${old.day}. Phạm vi phụ trách: ${scopeHint}.`
+        );
+        return false;
+      }
+      if (!canWriteBlock(data.day, data.ktx)) {
+        toast.error(
+          `Bạn không có quyền ${isNew ? 'thêm' : 'chuyển'} công nhân ở ${data.ktx} - ${data.day}. Phạm vi phụ trách: ${scopeHint}.`
+        );
+        return false;
+      }
     }
 
     // Soft capacity warning
-    if (!isNew) {
-      const old = workers.find(w => w.id === data.id);
-      const isRoomChange = old && (old.ktx !== data.ktx || old.day !== data.day || old.phongSo !== data.phongSo);
+    if (!isNew && old) {
+      const isRoomChange = old.ktx !== data.ktx || old.day !== data.day || old.phongSo !== data.phongSo;
       if (isRoomChange) {
         const { count, capacity, overCapacity } = checkRoomCapacity(data.ktx, data.day, data.phongSo, data.id);
         if (overCapacity) {
@@ -2503,10 +2523,6 @@ export function WorkerManagementClient() {
       }
     }
 
-    const userEmail = currentUser?.email ?? 'unknown';
-    const userName = currentUser?.name ?? userEmail;
-    const now = formatDateVN(nowVN());
-
     try {
       if (isNew) {
         await addWorker(data);
@@ -2514,8 +2530,7 @@ export function WorkerManagementClient() {
         writeAuditLog('CREATE', `Thêm công nhân: ${data.hoVaTen} (Mã NV: ${data.maNV || data.cccd || 'N/A'})`);
         toast.success('Đã thêm công nhân mới');
       } else {
-        const old = workers.find(w => w.id === data.id);
-        const isRoomChange = old && (old.ktx !== data.ktx || old.day !== data.day || old.phongSo !== data.phongSo);
+        const isRoomChange = Boolean(old && (old.ktx !== data.ktx || old.day !== data.day || old.phongSo !== data.phongSo));
         await updateWorker(data);
         if (isRoomChange) {
           // Instant movement log: Chuyển phòng
@@ -2527,12 +2542,13 @@ export function WorkerManagementClient() {
       }
     } catch (err) {
       toast.error(`Lỗi: ${err instanceof Error ? err.message : 'Không thể lưu dữ liệu'}`);
-      return;
+      return false;
     }
 
     setEditingWorker(null);
     setShowAddModal(false);
     setReentryPrefill(null);
+    return true;
   }, [workers, currentUser, writeAuditLog, checkRoomCapacity, addWorker, updateWorker, isAdmin, canWriteBlock]);
 
   const handleDelete = useCallback(async (targets: Worker | Worker[]) => {
@@ -2804,10 +2820,43 @@ export function WorkerManagementClient() {
   }, [filtered]);
 
   const handleImport = useCallback(async (rows: Worker[]) => {
-    await importWorkers(rows);
-    writeAuditLog('IMPORT', `Import ${rows.length} công nhân từ file Excel/CSV`);
-    toast.success(`Đã nhập thành công ${rows.length} công nhân vào hệ thống`);
-  }, [writeAuditLog, importWorkers]);
+    const normalizedRows = rows.map(r => {
+      const ktx = normalizeKtxLabel(r.ktx || '');
+      const day = normalizeDayLabel(r.day || '');
+      return {
+        ...r,
+        ktx,
+        day,
+        khoaTraCuu: `${ktx}|${day}|${r.phongSo || ''}`,
+      };
+    });
+
+    if (!isAdmin) {
+      const authorizedRows = normalizedRows.filter(r => canWriteBlock(r.day, r.ktx));
+      const blockedCount = normalizedRows.length - authorizedRows.length;
+      if (authorizedRows.length === 0) {
+        const scopeHint = formatAssignedBlocksSummary(currentUser?.assignedBlocks);
+        toast.error(
+          `Không thể nhập: tất cả ${normalizedRows.length} dòng đều ngoài phạm vi phụ trách (${scopeHint}).`
+        );
+        return;
+      }
+      await importWorkers(authorizedRows);
+      writeAuditLog('IMPORT', `Import ${authorizedRows.length} công nhân từ file Excel/CSV`);
+      if (blockedCount > 0) {
+        toast.warning(
+          `Đã nhập ${authorizedRows.length} công nhân trong phạm vi phụ trách (bỏ qua ${blockedCount} dòng thuộc dãy khác).`
+        );
+      } else {
+        toast.success(`Đã nhập thành công ${authorizedRows.length} công nhân vào hệ thống`);
+      }
+      return;
+    }
+
+    await importWorkers(normalizedRows);
+    writeAuditLog('IMPORT', `Import ${normalizedRows.length} công nhân từ file Excel/CSV`);
+    toast.success(`Đã nhập thành công ${normalizedRows.length} công nhân vào hệ thống`);
+  }, [writeAuditLog, importWorkers, isAdmin, canWriteBlock, currentUser?.assignedBlocks]);
 
   if (loading) {
     return (
@@ -2858,7 +2907,7 @@ export function WorkerManagementClient() {
             {(isAdmin || (currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
               <button
                 type="button"
-                onClick={() => setShowAddModal(true)}
+                onClick={() => { setReentryPrefill(null); setShowAddModal(true); }}
                 className="flex-1 flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer whitespace-nowrap"
               >
                 <Plus size={16} />
@@ -3428,6 +3477,8 @@ export function WorkerManagementClient() {
           applying={applyingSmartAssign}
           onApplyPlan={handleApplyBatchSmartAssign}
           onClose={() => setShowBatchSmartAssign(false)}
+          isAdmin={isAdmin}
+          canWriteBlock={canWriteBlock}
         />
       )}
       {batchReconcileTab && (
