@@ -10,12 +10,14 @@ import {
   Search, Edit2, Check, X, Plus, Loader2, BedDouble, Package, Fan,
   Zap, Tv, Lightbulb, UtensilsCrossed, ChevronDown, ChevronUp, Upload,
   AlertCircle, CheckCircle2, Download, Trash2, Filter, Snowflake, AlertTriangle, CheckSquare, Lock, Building2, Box, Eye, EyeOff, Layers,
-  Users, FileSpreadsheet, Link2, Unlink,
+  Users, FileSpreadsheet, Link2, Unlink, ListOrdered,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import Sync3DBlueprintModal from './Sync3DBlueprintModal';
 import BulkEquipmentModal, { EquipmentNumericField } from './BulkEquipmentModal';
+import RenumberRoomsModal from './RenumberRoomsModal';
+import { cascadeRenameRooms, type RoomRenameOp } from '@/lib/roomRenameSync';
 import * as XLSX from 'xlsx';
 import {
   useKtxStructure,
@@ -70,6 +72,7 @@ interface FacilityRow {
 
 interface EditingRow {
   id: string;
+  phong_khu_vuc: string;
   so_bo_giuong: number;
   giuong: number;
   dieu_hoa: number;
@@ -771,7 +774,7 @@ function AddRoomModal({ activeKtx, ktxOptions, existingRows, onSave, onClose, sa
 export default function FacilitiesClient() {
   const { isAdmin, isTechnician, canDeleteAll, canWriteBlock, canAccessMaintenanceBlock, currentUser } = useAuth();
   const { addLog } = useAudit();
-  const { workers } = useWorkers();
+  const { workers, refreshWorkers } = useWorkers();
   const [rows, setRows] = useState<FacilityRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeKtx, setActiveKtx] = useState<string>('');
@@ -832,6 +835,8 @@ export default function FacilitiesClient() {
   } | null>(null);
   const [showSync3DModal, setShowSync3DModal] = useState(false);
   const [showBulkEquipmentModal, setShowBulkEquipmentModal] = useState(false);
+  const [showRenumberModal, setShowRenumberModal] = useState(false);
+  const [renumbering, setRenumbering] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const supabase = createClient();
@@ -1329,6 +1334,7 @@ export default function FacilitiesClient() {
     setEditAutoLinkCap(cap === bunks * 2);
     setEditingRow({
       id: row.id,
+      phong_khu_vuc: row.phong_khu_vuc || '',
       so_bo_giuong: bunks,
       giuong: cap,
       dieu_hoa: row.dieu_hoa,
@@ -1399,6 +1405,33 @@ export default function FacilitiesClient() {
       toast.error(`Bạn không có quyền chỉnh sửa phòng tại ${targetRow.ktx} - ${targetRow.day}.`);
       return;
     }
+
+    const nextRoomName = (editingRow.phong_khu_vuc || '').trim();
+    if (!nextRoomName || !normalizeRoomLabel(nextRoomName)) {
+      const msg = 'Tên phòng/khu vực không được để trống.';
+      setSaveError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const roomNameChanged = Boolean(targetRow && nextRoomName !== (targetRow.phong_khu_vuc || '').trim());
+    if (targetRow && roomNameChanged) {
+      const nextNorm = normalizeRoomLabel(nextRoomName);
+      const duplicate = rows.find(
+        r =>
+          r.id !== targetRow.id &&
+          (r.ktx || '').trim() === (targetRow.ktx || '').trim() &&
+          (r.day || '').trim() === (targetRow.day || '').trim() &&
+          normalizeRoomLabel(r.phong_khu_vuc || '') === nextNorm
+      );
+      if (duplicate) {
+        const msg = `Tên phòng "${nextRoomName}" bị trùng với "${duplicate.phong_khu_vuc}" trong ${targetRow.day}. Nếu muốn dồn/đánh lại số cả dãy, hãy dùng nút "Đổi tên / Đánh số phòng".`;
+        setSaveError(msg);
+        toast.error(msg);
+        return;
+      }
+    }
+
     if (targetRow) {
       const occupantCount = getRoomOccupantCount(targetRow.ktx, targetRow.day, targetRow.phong_khu_vuc);
       if (editingRow.room_type === 'functional' && occupantCount > 0) {
@@ -1418,8 +1451,30 @@ export default function FacilitiesClient() {
     setSaving(true);
     setSaveError(null);
     try {
+      let renameSummary: { updatedWorkers: number; updatedBeds: number } | null = null;
+      if (targetRow && roomNameChanged) {
+        renameSummary = await cascadeRenameRooms(
+          supabase,
+          [
+            {
+              facilityId: targetRow.id,
+              ktx: targetRow.ktx,
+              day: targetRow.day,
+              oldName: targetRow.phong_khu_vuc,
+              newName: nextRoomName,
+              oldRoomType: targetRow.room_type,
+              newRoomType: editingRow.room_type,
+              giuong: Math.max(0, Math.floor(Number(editingRow.giuong) || 0)),
+              is_visible: editingRow.is_visible,
+            },
+          ],
+          rows
+        );
+      }
+
       const updatePayload: Record<string, any> = {};
       NUMERIC_FIELDS.forEach(f => { updatePayload[f as string] = Math.max(0, Math.floor(Number(editingRow[f]) || 0)); });
+      updatePayload['phong_khu_vuc'] = nextRoomName;
       updatePayload['ghi_chu'] = editingRow.ghi_chu;
       updatePayload['room_type'] = editingRow.room_type;
       updatePayload['is_visible'] = editingRow.is_visible;
@@ -1440,7 +1495,7 @@ export default function FacilitiesClient() {
             {
               ktx: targetRow.ktx,
               day: targetRow.day,
-              phong_khu_vuc: targetRow.phong_khu_vuc,
+              phong_khu_vuc: nextRoomName,
               so_bo_giuong: updatePayload['so_bo_giuong'],
               giuong: updatePayload['giuong'],
               room_type: editingRow.room_type,
@@ -1455,14 +1510,29 @@ export default function FacilitiesClient() {
         setEditingId(null);
         setEditingRow(null);
         try {
-          const roomLabel = targetRow ? `${targetRow.ktx} · ${targetRow.day} · ${targetRow.phong_khu_vuc}` : editingRow.id;
+          const roomLabel = targetRow
+            ? roomNameChanged
+              ? `${targetRow.ktx} · ${targetRow.day} · ${targetRow.phong_khu_vuc} → ${nextRoomName}`
+              : `${targetRow.ktx} · ${targetRow.day} · ${nextRoomName}`
+            : editingRow.id;
           addLog(
             currentUser?.email || 'system',
             'FACILITY_UPDATE',
             `Cập nhật CSVC phòng: ${roomLabel} (${updatePayload['so_bo_giuong']} bộ giường tầng / ${updatePayload['giuong']} chỗ, ${editingRow.room_type === 'functional' ? 'Phòng chức năng' : 'Phòng ở'}, ${editingRow.is_visible ? 'Hiện sơ đồ' : 'Ẩn sơ đồ'})`
           );
         } catch {}
-        toast.success('Đã cập nhật trang thiết bị và đồng bộ giường');
+        if (roomNameChanged) {
+          await refreshWorkers();
+          toast.success(
+            `Đã đổi tên phòng thành "${nextRoomName}"${
+              renameSummary && renameSummary.updatedWorkers > 0
+                ? ` & đồng bộ ${renameSummary.updatedWorkers} công nhân`
+                : ' & đồng bộ sơ đồ giường, 3D'
+            }`
+          );
+        } else {
+          toast.success('Đã cập nhật trang thiết bị và đồng bộ giường');
+        }
         invalidateFacilitiesCache();
         invalidateKtxStructureCache();
         reloadKtxStructure(true);
@@ -1472,10 +1542,58 @@ export default function FacilitiesClient() {
       }
     } catch (e: any) {
       setSaveError(e.message);
+      toast.error(e.message || 'Không thể cập nhật phòng');
     } finally {
       setSaving(false);
     }
   };
+
+  // ─── Batch Rename & Renumber Rooms (per Dãy) ──────────────────────────────
+  const handleBatchRenameRooms = useCallback(
+    async (ops: RoomRenameOp[]) => {
+      if (ops.length === 0) return;
+      const unauthorized = ops.find(op => !canWriteFacility(op.ktx, op.day));
+      if (unauthorized) {
+        toast.error(`Bạn không có quyền đổi tên phòng tại ${unauthorized.ktx} - ${unauthorized.day}.`);
+        return;
+      }
+      setRenumbering(true);
+      try {
+        const summary = await cascadeRenameRooms(supabase, ops, rows);
+        await fetchFacilities();
+        await refreshWorkers();
+        reloadKtxStructure(true);
+        setShowRenumberModal(false);
+        setEditingId(null);
+        setEditingRow(null);
+
+        const dayLabel = ops[0] ? `${ops[0].ktx} · ${ops[0].day}` : activeKtx;
+        const previewText = ops
+          .slice(0, 4)
+          .map(o => `${o.oldName}→${o.newName}`)
+          .join(', ');
+        try {
+          addLog(
+            currentUser?.email || 'system',
+            'FACILITY_UPDATE',
+            `Đổi tên / đánh lại số ${summary.renamedRooms} phòng tại ${dayLabel} (${previewText}${ops.length > 4 ? '...' : ''}; đồng bộ ${summary.updatedWorkers} công nhân, ${summary.updatedBeds} giường)`
+          );
+        } catch {}
+
+        const msg = `Đã đổi tên ${summary.renamedRooms} phòng tại ${dayLabel}${
+          summary.updatedWorkers > 0 ? ` và đồng bộ ${summary.updatedWorkers} công nhân` : ''
+        }.`;
+        setBulkActionSuccess(msg);
+        setTimeout(() => setBulkActionSuccess(null), 7000);
+        toast.success(msg);
+      } catch (err: any) {
+        toast.error(err?.message || 'Lỗi khi đổi tên / đánh lại số phòng');
+      } finally {
+        setRenumbering(false);
+      }
+    },
+    [supabase, rows, canWriteFacility, fetchFacilities, refreshWorkers, reloadKtxStructure, addLog, currentUser, activeKtx]
+  );
 
   // ─── Toggle is_visible directly ───────────────────────────────────────────
   const executeToggleVisibility = async (row: FacilityRow, nextVisible: boolean) => {
@@ -2215,6 +2333,18 @@ export default function FacilitiesClient() {
           onClose={() => setShowBulkEquipmentModal(false)}
         />
       )}
+      {showRenumberModal && (
+        <RenumberRoomsModal
+          allRows={rows}
+          activeKtx={activeKtx}
+          initialDay={filterDay}
+          getOccupantCount={getRoomOccupantCount}
+          canWriteDay={canWriteFacility}
+          applying={renumbering}
+          onApply={handleBatchRenameRooms}
+          onClose={() => setShowRenumberModal(false)}
+        />
+      )}
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 pb-3 border-b border-bdr">
@@ -2236,6 +2366,18 @@ export default function FacilitiesClient() {
             >
               <Box size={15} />
               <span>Đồng bộ chuẩn 3D</span>
+            </button>
+          )}
+          {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && rows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowRenumberModal(true)}
+              disabled={loading || renumbering}
+              title="Đặt tên phòng chức năng (BQL, Kho, Y tế...) và tự đánh lại số các Phòng ở từ 1, đồng bộ toàn bộ công nhân & sơ đồ giường"
+              className="flex items-center justify-center gap-1.5 px-3 py-2 border border-bdr2 bg-surf text-tx hover:bg-act rounded-xl text-xs sm:text-sm font-bold disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
+            >
+              <ListOrdered size={15} className="text-pri" />
+              <span>Đổi tên / Đánh số phòng</span>
             </button>
           )}
           {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && rows.length > 0 && (
@@ -2740,6 +2882,16 @@ export default function FacilitiesClient() {
 
                     {isEditing && editingRow ? (
                       <div className="space-y-2.5 pt-1">
+                        <label className="text-[11px] text-muted-foreground space-y-1 block">
+                          <span>Tên phòng / Khu vực (VD: BQL, Phòng 1...)</span>
+                          <input
+                            type="text"
+                            value={editingRow.phong_khu_vuc}
+                            onChange={e => setEditingRow(r => r ? { ...r, phong_khu_vuc: e.target.value } : r)}
+                            placeholder="VD: BQL, Phòng 1..."
+                            className="w-full px-2.5 py-1.5 text-xs font-bold border border-primary/60 rounded-lg bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                          />
+                        </label>
                         <div className="grid grid-cols-2 gap-2">
                           <label className="text-[11px] text-muted-foreground space-y-1">
                             <span>Loại phòng</span>
@@ -2972,7 +3124,19 @@ export default function FacilitiesClient() {
                       </td>
                       <td className={tdClass}><span className="text-xs bg-muted px-1.5 py-0.5 rounded font-medium">{row.ktx}</span></td>
                       <td className={tdClass}><span className="font-medium">{row.day}</span></td>
-                      <td className={tdClass}>{row.phong_khu_vuc}</td>
+                      <td className={tdClass}>
+                        {isEditing && editingRow ? (
+                          <input
+                            type="text"
+                            value={editingRow.phong_khu_vuc}
+                            onChange={e => setEditingRow(r => r ? { ...r, phong_khu_vuc: e.target.value } : r)}
+                            placeholder="VD: BQL, Phòng 1..."
+                            className="w-32 px-2 py-1 text-xs font-bold border border-primary/60 rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                          />
+                        ) : (
+                          row.phong_khu_vuc
+                        )}
+                      </td>
 
                       {/* Loại phòng — 1-click toggle */}
                       <td className={tdClass}>

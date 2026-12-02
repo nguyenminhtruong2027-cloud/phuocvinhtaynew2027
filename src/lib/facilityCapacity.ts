@@ -50,17 +50,22 @@ export function formatRoomDisplay(raw: string): string {
       if (rest.toLowerCase() === 'ở') {
         return 'P.Ở';
       }
+      // Named functional room like "Phòng BQL" / "Phòng Y tế" -> keep readable name
+      if (!/\d/.test(rest)) {
+        return rest;
+      }
       return `P.${rest}`;
     }
     return 'Phòng';
   }
 
-  // Pure digits or alphanumerics e.g. "1", "12", "102A"
-  if (/^[a-zA-Z0-9_\-]+$/.test(str)) {
+  // Pure digits or room codes containing a digit e.g. "1", "12", "102A", "A1"
+  if (/^[a-zA-Z0-9_\-]+$/.test(str) && /\d/.test(str)) {
     return `P.${str}`;
   }
 
-  return `P.${str}`;
+  // Named areas without digits (e.g. "BQL", "Kho", "Y tế", "Nhà ăn", "Bảo vệ")
+  return str;
 }
 
 export function extractRoomNumber(raw: string): string {
