@@ -16,7 +16,7 @@ import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import Sync3DBlueprintModal from './Sync3DBlueprintModal';
 import BulkEquipmentModal, { EquipmentNumericField } from './BulkEquipmentModal';
-import RenumberRoomsModal from './RenumberRoomsModal';
+import RenumberRoomsModal, { ALL_DAYS_SCOPE } from './RenumberRoomsModal';
 import { cascadeRenameRooms, type RoomRenameOp } from '@/lib/roomRenameSync';
 import * as XLSX from 'xlsx';
 import {
@@ -836,6 +836,8 @@ export default function FacilitiesClient() {
   const [showSync3DModal, setShowSync3DModal] = useState(false);
   const [showBulkEquipmentModal, setShowBulkEquipmentModal] = useState(false);
   const [showRenumberModal, setShowRenumberModal] = useState(false);
+  const [renumberInitDay, setRenumberInitDay] = useState<string | undefined>(undefined);
+  const [renumberAutoPreview, setRenumberAutoPreview] = useState(false);
   const [renumbering, setRenumbering] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -959,6 +961,41 @@ export default function FacilitiesClient() {
   const accommodationCountInKtx = ktxScopedRows.length - functionalCountInKtx;
   const hiddenCountInKtx = ktxScopedRows.filter(r => r.is_visible === false).length;
   const visibleCountInKtx = ktxScopedRows.length - hiddenCountInKtx;
+
+  // Detect any Dãy where accommodation rooms have gaps or don't start cleanly at 1..N
+  const daysWithRoomNumberGaps = (() => {
+    const byDay = new Map<string, FacilityRow[]>();
+    for (const r of ktxScopedRows) {
+      if (!r.day || !canWriteFacility(r.ktx, r.day)) continue;
+      if (r.room_type === 'functional') continue;
+      const list = byDay.get(r.day) || [];
+      list.push(r);
+      byDay.set(r.day, list);
+    }
+    const gaps: Array<{ day: string; shiftCount: number }> = [];
+    for (const [day, list] of byDay.entries()) {
+      const sorted = [...list].sort((a, b) =>
+        naturalSortCompare(a.phong_khu_vuc || '', b.phong_khu_vuc || '')
+      );
+      let shiftCount = 0;
+      sorted.forEach((r, idx) => {
+        const expected = String(idx + 1);
+        if (normalizeRoomLabel(r.phong_khu_vuc || '') !== expected) {
+          shiftCount++;
+        }
+      });
+      if (shiftCount > 0) {
+        gaps.push({ day, shiftCount });
+      }
+    }
+    return gaps.sort((a, b) => naturalSortCompare(a.day, b.day));
+  })();
+
+  const openRenumberModal = (targetDay?: string, autoPreview = false) => {
+    setRenumberInitDay(targetDay);
+    setRenumberAutoPreview(autoPreview);
+    setShowRenumberModal(true);
+  };
 
   // ─── Filtered rows — always scoped to activeKtx tab ──────────────────────
   const filteredRows = ktxScopedRows.filter(r => {
@@ -1567,7 +1604,11 @@ export default function FacilitiesClient() {
         setEditingId(null);
         setEditingRow(null);
 
-        const dayLabel = ops[0] ? `${ops[0].ktx} · ${ops[0].day}` : activeKtx;
+        const uniqueDays = Array.from(new Set(ops.map(o => o.day).filter(Boolean))).sort(naturalSortCompare);
+        const dayLabel =
+          uniqueDays.length > 0
+            ? `${ops[0]?.ktx || activeKtx} · ${uniqueDays.join(', ')}`
+            : activeKtx;
         const previewText = ops
           .slice(0, 4)
           .map(o => `${o.oldName}→${o.newName}`)
@@ -2337,7 +2378,8 @@ export default function FacilitiesClient() {
         <RenumberRoomsModal
           allRows={rows}
           activeKtx={activeKtx}
-          initialDay={filterDay}
+          initialDay={renumberInitDay ?? (filterDay || undefined)}
+          autoPreviewOnOpen={renumberAutoPreview}
           getOccupantCount={getRoomOccupantCount}
           canWriteDay={canWriteFacility}
           applying={renumbering}
@@ -2371,7 +2413,7 @@ export default function FacilitiesClient() {
           {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && rows.length > 0 && (
             <button
               type="button"
-              onClick={() => setShowRenumberModal(true)}
+              onClick={() => openRenumberModal(filterDay || undefined, false)}
               disabled={loading || renumbering}
               title="Đặt tên phòng chức năng (BQL, Kho, Y tế...) và tự đánh lại số các Phòng ở từ 1, đồng bộ toàn bộ công nhân & sơ đồ giường"
               className="flex items-center justify-center gap-1.5 px-3 py-2 border border-bdr2 bg-surf text-tx hover:bg-act rounded-xl text-xs sm:text-sm font-bold disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
@@ -2644,6 +2686,47 @@ export default function FacilitiesClient() {
         </div>
       )}
 
+      {/* Smart Room Number Gap Detection Banner */}
+      {!loading && daysWithRoomNumberGaps.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl tint-wn border border-wn/40 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ListOrdered size={17} className="text-wn shrink-0" />
+            <div className="min-w-0">
+              <span className="font-bold text-tx">
+                Phát hiện số thứ tự phòng chưa liên tục tại{' '}
+                <span className="text-wn">
+                  {daysWithRoomNumberGaps.map(g => `${g.day} (${g.shiftCount} phòng)`).join(', ')}
+                </span>
+              </span>
+              <p className="text-[11px] text-mu mt-0.5">
+                Bấm nút bên cạnh để tự động dồn lại Phòng 1, Phòng 2, Phòng 3... hàng loạt (giữ nguyên Phòng chức năng &amp; tự đồng bộ công nhân, giường, 3D).
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {daysWithRoomNumberGaps.length === 1 ? (
+              <button
+                type="button"
+                onClick={() => openRenumberModal(daysWithRoomNumberGaps[0].day, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pri hover:opacity-95 text-white text-xs font-bold shadow-sm transition-opacity cursor-pointer"
+              >
+                <ListOrdered size={13} />
+                <span>Đánh lại số {daysWithRoomNumberGaps[0].day} ngay</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openRenumberModal(ALL_DAYS_SCOPE, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pri hover:opacity-95 text-white text-xs font-bold shadow-sm transition-opacity cursor-pointer"
+              >
+                <ListOrdered size={13} />
+                <span>Đánh lại số tất cả ({daysWithRoomNumberGaps.length} Dãy) ngay</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Floating / Sticky Bulk Selection Action Bar */}
       {selectedIds.size > 0 && (
         <div className="flex items-center justify-between p-3 bg-primary/10 border border-primary/30 rounded-xl text-sm flex-wrap gap-2 animate-in fade-in">
@@ -2733,10 +2816,26 @@ export default function FacilitiesClient() {
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {saveError && <span className="text-xs text-dgr">{saveError}</span>}
             {sortedRows.length > 0 && (
               <>
+                {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openRenumberModal(
+                        filterDay || (daysWithRoomNumberGaps.length === 1 ? daysWithRoomNumberGaps[0].day : ALL_DAYS_SCOPE),
+                        daysWithRoomNumberGaps.length > 0
+                      )
+                    }
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs border border-pri/40 bg-pri/10 text-pri hover:bg-pri/20 rounded-md font-semibold transition-colors cursor-pointer"
+                    title="Đánh lại số thứ tự Phòng 1, 2, 3... hàng loạt"
+                  >
+                    <ListOrdered size={13} />
+                    <span>Đánh số lại</span>
+                  </button>
+                )}
                 {selectedIds.size > 0 ? (
                   <button
                     type="button"

@@ -27,10 +27,15 @@ export interface RenumberFacilityRowLite {
   giuong: number;
 }
 
+export const ALL_DAYS_SCOPE = '__ALL__';
+
 interface Props {
   allRows: RenumberFacilityRowLite[];
   activeKtx: string;
+  /** Pass a specific day name (e.g. "Dãy 2") or ALL_DAYS_SCOPE ("__ALL__") */
   initialDay?: string;
+  /** When true, immediately auto-compute sequential renumbering preview on open */
+  autoPreviewOnOpen?: boolean;
   getOccupantCount: (ktx: string, day: string, room: string) => number;
   canWriteDay: (ktx: string, day: string) => boolean;
   applying: boolean;
@@ -49,10 +54,51 @@ const PREFIX_OPTIONS = [
   { value: '', label: '1, 2, 3...' },
 ];
 
+function computeAutoRenumberDrafts(
+  rows: RenumberFacilityRowLite[],
+  prevDrafts: Record<string, DraftRoomEdit>,
+  prefix: string,
+  startNumber: number,
+  skipFunctional: boolean
+): Record<string, DraftRoomEdit> {
+  const safeStart = Math.max(0, Math.floor(Number(startNumber) || 1));
+  const next: Record<string, DraftRoomEdit> = {};
+
+  // Group rows by day so each day numbers independently starting from `safeStart`
+  const byDay = new Map<string, RenumberFacilityRowLite[]>();
+  for (const row of rows) {
+    const list = byDay.get(row.day) || [];
+    list.push(row);
+    byDay.set(row.day, list);
+  }
+
+  for (const [, groupRows] of byDay.entries()) {
+    let counter = safeStart;
+    for (const row of groupRows) {
+      const cur = prevDrafts[row.id] || {
+        newName: row.phong_khu_vuc,
+        newRoomType: row.room_type || 'accommodation',
+      };
+      if (skipFunctional && cur.newRoomType === 'functional') {
+        next[row.id] = { ...cur };
+      } else {
+        next[row.id] = {
+          ...cur,
+          newName: `${prefix}${counter}`,
+        };
+        counter++;
+      }
+    }
+  }
+
+  return next;
+}
+
 export default function RenumberRoomsModal({
   allRows,
   activeKtx,
   initialDay,
+  autoPreviewOnOpen = false,
   getOccupantCount,
   canWriteDay,
   applying,
@@ -78,72 +124,71 @@ export default function RenumberRoomsModal({
   }, [ktxRows]);
 
   const [selectedDay, setSelectedDay] = useState<string>(() => {
+    if (initialDay === ALL_DAYS_SCOPE) return ALL_DAYS_SCOPE;
     if (initialDay && dayOptions.includes(initialDay)) return initialDay;
-    return dayOptions[0] || '';
+    return dayOptions[0] || ALL_DAYS_SCOPE;
   });
 
   useEffect(() => {
-    if (selectedDay && !dayOptions.includes(selectedDay)) {
-      setSelectedDay(dayOptions[0] || '');
+    if (selectedDay !== ALL_DAYS_SCOPE && !dayOptions.includes(selectedDay)) {
+      setSelectedDay(dayOptions[0] || ALL_DAYS_SCOPE);
     }
   }, [dayOptions, selectedDay]);
 
-  const dayRows = useMemo(() => {
-    return ktxRows
-      .filter(r => r.day === selectedDay)
-      .sort((a, b) => naturalSortCompare(a.phong_khu_vuc || '', b.phong_khu_vuc || ''));
+  const visibleRows = useMemo(() => {
+    const scoped =
+      selectedDay === ALL_DAYS_SCOPE
+        ? ktxRows
+        : ktxRows.filter(r => r.day === selectedDay);
+    return [...scoped].sort(
+      (a, b) =>
+        naturalSortCompare(a.day || '', b.day || '') ||
+        naturalSortCompare(a.phong_khu_vuc || '', b.phong_khu_vuc || '')
+    );
   }, [ktxRows, selectedDay]);
 
   const [prefix, setPrefix] = useState<string>('Phòng ');
   const [startNumber, setStartNumber] = useState<number>(1);
   const [skipFunctional, setSkipFunctional] = useState<boolean>(true);
+  const [onlyShowChanged, setOnlyShowChanged] = useState<boolean>(
+    autoPreviewOnOpen && initialDay === ALL_DAYS_SCOPE
+  );
   const [drafts, setDrafts] = useState<Record<string, DraftRoomEdit>>({});
+  const [didAutoInit, setDidAutoInit] = useState<boolean>(false);
 
-  // Reset drafts cleanly whenever the selected day or its rows change
+  // Initialize drafts whenever scope changes (optionally pre-applying sequential preview once on open)
   useEffect(() => {
     const initial: Record<string, DraftRoomEdit> = {};
-    dayRows.forEach(r => {
+    visibleRows.forEach(r => {
       initial[r.id] = {
         newName: r.phong_khu_vuc,
         newRoomType: r.room_type || 'accommodation',
       };
     });
-    setDrafts(initial);
-  }, [dayRows]);
+    if (autoPreviewOnOpen && !didAutoInit && visibleRows.length > 0) {
+      setDidAutoInit(true);
+      setDrafts(computeAutoRenumberDrafts(visibleRows, initial, prefix, startNumber, skipFunctional));
+    } else {
+      setDrafts(initial);
+    }
+  }, [visibleRows, autoPreviewOnOpen, didAutoInit, prefix, startNumber, skipFunctional]);
 
   const handleAutoRenumber = () => {
-    const safeStart = Math.max(0, Math.floor(Number(startNumber) || 1));
-    let counter = safeStart;
-    setDrafts(prev => {
-      const next: Record<string, DraftRoomEdit> = {};
-      for (const row of dayRows) {
-        const cur = prev[row.id] || {
-          newName: row.phong_khu_vuc,
-          newRoomType: row.room_type || 'accommodation',
-        };
-        if (skipFunctional && cur.newRoomType === 'functional') {
-          next[row.id] = { ...cur };
-        } else {
-          next[row.id] = {
-            ...cur,
-            newName: `${prefix}${counter}`,
-          };
-          counter++;
-        }
-      }
-      return next;
-    });
+    setDrafts(prev =>
+      computeAutoRenumberDrafts(visibleRows, prev, prefix, startNumber, skipFunctional)
+    );
   };
 
   const handleResetAll = () => {
     const reset: Record<string, DraftRoomEdit> = {};
-    dayRows.forEach(r => {
+    visibleRows.forEach(r => {
       reset[r.id] = {
         newName: r.phong_khu_vuc,
         newRoomType: r.room_type || 'accommodation',
       };
     });
     setDrafts(reset);
+    setOnlyShowChanged(false);
   };
 
   const handleDraftNameChange = (id: string, val: string) => {
@@ -166,7 +211,7 @@ export default function RenumberRoomsModal({
       const nextType: 'accommodation' | 'functional' =
         cur.newRoomType === 'functional' ? 'accommodation' : 'functional';
       if (nextType === 'functional' && occ > 0) {
-        return prev; // blocked for occupied rooms
+        return prev;
       }
       return {
         ...prev,
@@ -175,15 +220,16 @@ export default function RenumberRoomsModal({
     });
   };
 
-  // Compute live validation & change summary
+  // Validate per (ktx, day) and compute change summary
   const validation = useMemo(() => {
     const emptyIds = new Set<string>();
     const duplicateIds = new Set<string>();
-    const seenByNorm = new Map<string, string[]>();
+    const seenByDayAndNorm = new Map<string, string[]>();
+    const modifiedIds = new Set<string>();
     const ops: RoomRenameOp[] = [];
     let affectedWorkers = 0;
 
-    for (const row of dayRows) {
+    for (const row of visibleRows) {
       const d = drafts[row.id] || {
         newName: row.phong_khu_vuc,
         newRoomType: row.room_type || 'accommodation',
@@ -193,14 +239,16 @@ export default function RenumberRoomsModal({
       if (!trimmed || !norm) {
         emptyIds.add(row.id);
       } else {
-        const list = seenByNorm.get(norm) || [];
+        const dupKey = `${row.ktx.trim()}||${row.day.trim()}||${norm}`;
+        const list = seenByDayAndNorm.get(dupKey) || [];
         list.push(row.id);
-        seenByNorm.set(norm, list);
+        seenByDayAndNorm.set(dupKey, list);
       }
 
       const nameChanged = trimmed !== (row.phong_khu_vuc || '').trim();
       const typeChanged = d.newRoomType !== (row.room_type || 'accommodation');
       if (nameChanged || typeChanged) {
+        modifiedIds.add(row.id);
         ops.push({
           facilityId: row.id,
           ktx: row.ktx,
@@ -218,7 +266,7 @@ export default function RenumberRoomsModal({
       }
     }
 
-    seenByNorm.forEach(ids => {
+    seenByDayAndNorm.forEach(ids => {
       if (ids.length > 1) {
         ids.forEach(id => duplicateIds.add(id));
       }
@@ -227,11 +275,22 @@ export default function RenumberRoomsModal({
     return {
       emptyIds,
       duplicateIds,
+      modifiedIds,
       hasError: emptyIds.size > 0 || duplicateIds.size > 0,
       ops,
       affectedWorkers,
     };
-  }, [dayRows, drafts, getOccupantCount]);
+  }, [visibleRows, drafts, getOccupantCount]);
+
+  const displayedRows = useMemo(() => {
+    if (!onlyShowChanged) return visibleRows;
+    return visibleRows.filter(
+      r =>
+        validation.modifiedIds.has(r.id) ||
+        validation.emptyIds.has(r.id) ||
+        validation.duplicateIds.has(r.id)
+    );
+  }, [onlyShowChanged, visibleRows, validation]);
 
   const handleConfirm = async () => {
     if (applying || validation.hasError || validation.ops.length === 0) return;
@@ -257,10 +316,10 @@ export default function RenumberRoomsModal({
             </div>
             <div className="min-w-0">
               <h3 className="text-base font-bold text-tx truncate">
-                Đổi tên &amp; Đánh lại số phòng theo Dãy
+                Đổi tên &amp; Đánh lại số thứ tự phòng hàng loạt
               </h3>
               <p className="text-xs text-mu mt-0.5">
-                Đặt tên phòng chức năng (BQL, Kho, Y tế...) và tự đánh lại số các Phòng ở từ 1 — tự động đồng bộ công nhân, sơ đồ giường và bản đồ 3D
+                Tự động dồn lại số thứ tự 1, 2, 3... cho từng Dãy hoặc toàn bộ KTX — đồng bộ công nhân, sơ đồ giường và bản đồ 3D
               </p>
             </div>
           </div>
@@ -279,7 +338,7 @@ export default function RenumberRoomsModal({
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
             <div className="sm:col-span-4">
               <label className="text-[11px] font-bold uppercase tracking-wider text-mu block mb-1">
-                Chọn Dãy ({activeKtx})
+                Phạm vi ({activeKtx})
               </label>
               <select
                 value={selectedDay}
@@ -288,6 +347,11 @@ export default function RenumberRoomsModal({
                 className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-bdr2 bg-surf text-tx focus:outline-none focus:ring-1 focus:ring-pri"
               >
                 {dayOptions.length === 0 && <option value="">Không có dãy được cấp quyền</option>}
+                {dayOptions.length > 1 && (
+                  <option value={ALL_DAYS_SCOPE}>
+                    Tất cả {dayOptions.length} Dãy ({ktxRows.length} phòng)
+                  </option>
+                )}
                 {dayOptions.map(d => (
                   <option key={d} value={d}>
                     {d} ({ktxRows.filter(r => r.day === d).length} phòng)
@@ -332,7 +396,7 @@ export default function RenumberRoomsModal({
             <div className="sm:col-span-3 flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={applying || dayRows.length === 0}
+                disabled={applying || visibleRows.length === 0}
                 onClick={handleAutoRenumber}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold shadow-sm transition-opacity cursor-pointer disabled:opacity-50"
               >
@@ -361,17 +425,31 @@ export default function RenumberRoomsModal({
                 className="w-4 h-4 rounded border-bdr2 text-pri cursor-pointer"
               />
               <span>
-                Bỏ qua <strong>Phòng chức năng</strong> khi tự đánh số (VD: giữ nguyên <em>BQL, Kho, Y tế</em>, các Phòng ở đánh lại từ <strong>{prefix}{startNumber}</strong>)
+                Giữ nguyên tên <strong>Phòng chức năng</strong> (BQL, Kho, Y tế...), chỉ đánh lại <strong>Phòng ở</strong> từ <strong>{prefix}{startNumber}</strong>
               </span>
             </label>
+
+            {validation.ops.length > 0 && (
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-lnk font-semibold text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={onlyShowChanged}
+                  onChange={e => setOnlyShowChanged(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-bdr2 text-pri cursor-pointer"
+                />
+                <span>Chỉ hiện dòng thay đổi ({validation.ops.length})</span>
+              </label>
+            )}
           </div>
         </div>
 
         {/* Interactive Preview Table */}
         <div className="flex-1 overflow-y-auto px-5 py-3">
-          {dayRows.length === 0 ? (
+          {displayedRows.length === 0 ? (
             <div className="py-10 text-center text-xs text-mu">
-              Không có phòng nào trong dãy đang chọn.
+              {onlyShowChanged
+                ? 'Tất cả các phòng trong phạm vi này đã đúng thứ tự liên tục.'
+                : 'Không có phòng nào trong phạm vi đang chọn.'}
             </div>
           ) : (
             <div className="border border-bdr rounded-xl overflow-hidden">
@@ -379,15 +457,16 @@ export default function RenumberRoomsModal({
                 <thead className="bg-act/60 border-b border-bdr text-[11px] uppercase tracking-wider text-mu">
                   <tr>
                     <th className="px-3 py-2 w-10 text-center">#</th>
+                    {selectedDay === ALL_DAYS_SCOPE && <th className="px-3 py-2">Dãy</th>}
                     <th className="px-3 py-2">Tên hiện tại</th>
                     <th className="px-3 py-2">Loại phòng</th>
                     <th className="px-3 py-2 text-center">Đang ở</th>
-                    <th className="px-3 py-2 w-8 text-center"></th>
-                    <th className="px-3 py-2">Tên phòng mới (gõ trực tiếp)</th>
+                    <th className="px-2 py-2 w-7 text-center"></th>
+                    <th className="px-3 py-2">Tên phòng mới</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-bdr">
-                  {dayRows.map((row, idx) => {
+                  {displayedRows.map((row, idx) => {
                     const draft = drafts[row.id] || {
                       newName: row.phong_khu_vuc,
                       newRoomType: row.room_type || 'accommodation',
@@ -413,6 +492,11 @@ export default function RenumberRoomsModal({
                         <td className="px-3 py-2 text-center font-tabular text-mu font-semibold">
                           {idx + 1}
                         </td>
+                        {selectedDay === ALL_DAYS_SCOPE && (
+                          <td className="px-3 py-2 whitespace-nowrap font-semibold text-lnk">
+                            {row.day}
+                          </td>
+                        )}
                         <td className="px-3 py-2 font-semibold text-tx whitespace-nowrap">
                           {row.phong_khu_vuc}
                         </td>
@@ -456,7 +540,7 @@ export default function RenumberRoomsModal({
                               value={draft.newName}
                               onChange={e => handleDraftNameChange(row.id, e.target.value)}
                               placeholder="VD: BQL, Phòng 1..."
-                              className={`w-full max-w-[200px] px-2.5 py-1 text-xs font-bold rounded-lg border bg-surf text-tx focus:outline-none focus:ring-1 ${
+                              className={`w-full max-w-[180px] px-2.5 py-1 text-xs font-bold rounded-lg border bg-surf text-tx focus:outline-none focus:ring-1 ${
                                 isEmptyErr || isDupErr
                                   ? 'border-dgr focus:ring-dgr text-dgr'
                                   : isModified
@@ -493,7 +577,7 @@ export default function RenumberRoomsModal({
           <div className="mt-3 flex items-start gap-2 px-3 py-2 rounded-xl bg-bdg/30 border border-bdr text-[11px] text-mu">
             <Sparkles size={13} className="text-lnk shrink-0 mt-0.5" />
             <span>
-              <strong className="text-tx">Mẹo nhanh:</strong> Đổi dòng <em>Phòng 1</em> sang <strong>Chức năng</strong> và gõ tên <strong>BQL</strong> (hoặc Kho, Y tế), sau đó bấm <strong>Tự đánh số lại</strong> — các phòng còn lại sẽ tự động đánh lại thành <strong>Phòng 1, Phòng 2, ...</strong> và toàn bộ công nhân/giường bên trong sẽ tự đi theo phòng mới.
+              <strong className="text-tx">Mẹo nhanh:</strong> Chọn <strong>Tất cả Dãy</strong> hoặc chọn riêng từng Dãy (VD: <em>Dãy 2</em>), bấm <strong>Tự đánh số lại</strong> để dồn ngay <em>Phòng 1, 3, 4...</em> thành <strong>Phòng 1, 2, 3...</strong> rồi bấm <strong>Áp dụng</strong> 1 lần duy nhất.
             </span>
           </div>
         </div>
@@ -504,7 +588,7 @@ export default function RenumberRoomsModal({
             {validation.hasError ? (
               <span className="inline-flex items-center gap-1.5 text-dgr font-semibold">
                 <AlertTriangle size={14} />
-                <span>Có tên phòng bị trống hoặc trùng nhau, vui lòng kiểm tra các dòng tô đỏ.</span>
+                <span>Có tên phòng bị trống hoặc trùng nhau trong cùng dãy, vui lòng kiểm tra dòng tô đỏ.</span>
               </span>
             ) : validation.ops.length === 0 ? (
               <span className="text-mu">Chưa có thay đổi nào để áp dụng.</span>
