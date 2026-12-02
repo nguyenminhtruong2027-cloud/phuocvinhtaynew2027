@@ -10,7 +10,7 @@ import {
   Search, Edit2, Check, X, Plus, Loader2, BedDouble, Package, Fan,
   Zap, Tv, Lightbulb, UtensilsCrossed, ChevronDown, ChevronUp, Upload,
   AlertCircle, CheckCircle2, Download, Trash2, Filter, Snowflake, AlertTriangle, CheckSquare, Lock, Building2, Box, Eye, EyeOff, Layers,
-  Users, FileSpreadsheet, Link2, Unlink, ListOrdered,
+  Users, FileSpreadsheet, Link2, Unlink, ListOrdered, GripVertical, ArrowUpToLine, RotateCcw,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
@@ -38,6 +38,19 @@ import {
   normalizeRoomLabel,
   saveBunkOverridesBatch,
 } from '@/lib/facilityCapacity';
+import {
+  buildFunctionalFirstSequence,
+  compareRoomsInBuilding,
+  fetchRoomOrderMap,
+  loadLocalRoomOrderMap,
+  makeBuildingOrderKey,
+  moveRoomByStep,
+  moveRoomToStart,
+  reorderRoomSequence,
+  saveBuildingRoomOrder,
+  saveRoomOrderMap,
+  type RoomOrderMap,
+} from '@/lib/roomOrder';
 import {
   downloadFacilityTemplateExcel,
   exportFacilitiesToExcel,
@@ -839,6 +852,10 @@ export default function FacilitiesClient() {
   const [renumberInitDay, setRenumberInitDay] = useState<string | undefined>(undefined);
   const [renumberAutoPreview, setRenumberAutoPreview] = useState(false);
   const [renumbering, setRenumbering] = useState(false);
+  const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
+  const [reordering, setReordering] = useState(false);
+  const [dragRowId, setDragRowId] = useState<string | null>(null);
+  const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const supabase = createClient();
@@ -914,6 +931,29 @@ export default function FacilitiesClient() {
   }, [supabase]);
 
   useEffect(() => { fetchFacilities(); }, [fetchFacilities]);
+
+  // Load & subscribe to custom room order (synced across Facilities & 3D Map)
+  useEffect(() => {
+    let active = true;
+    fetchRoomOrderMap(true)
+      .then(map => {
+        if (active) setRoomOrderMap(map);
+      })
+      .catch(() => {});
+    const onOrderUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<RoomOrderMap>).detail;
+      if (detail && typeof detail === 'object') {
+        setRoomOrderMap(detail);
+      } else {
+        fetchRoomOrderMap(true).then(m => setRoomOrderMap(m)).catch(() => {});
+      }
+    };
+    window.addEventListener('ktx_room_order_updated', onOrderUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('ktx_room_order_updated', onOrderUpdated);
+    };
+  }, []);
 
   // Realtime: keep facilities list in sync across devices.
   useEffect(() => {
@@ -1019,6 +1059,13 @@ export default function FacilitiesClient() {
   });
 
   const sortedRows = [...filteredRows].sort((a, b) => {
+    if (sortField === 'day') {
+      const dayDiff = sortAsc
+        ? naturalSortCompare(a.day || '', b.day || '')
+        : naturalSortCompare(b.day || '', a.day || '');
+      if (dayDiff !== 0) return dayDiff;
+      return compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap);
+    }
     const av = a[sortField];
     const bv = b[sortField];
     let diff = 0;
@@ -1036,8 +1083,34 @@ export default function FacilitiesClient() {
     if (diff !== 0) return diff;
     return (
       naturalSortCompare(a.day || '', b.day || '') ||
-      naturalSortCompare(a.phong_khu_vuc || '', b.phong_khu_vuc || '')
+      compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap)
     );
+  });
+
+  // Per-building ordered room slots (full Dãy order, unaffected by search/type filters)
+  const buildingOrderedRowsMap = (() => {
+    const grouped = new Map<string, FacilityRow[]>();
+    for (const r of ktxScopedRows) {
+      const key = makeBuildingOrderKey(r.ktx, r.day);
+      const list = grouped.get(key) || [];
+      list.push(r);
+      grouped.set(key, list);
+    }
+    grouped.forEach((list, key) => {
+      const [k, d] = key.split('||');
+      list.sort((a, b) =>
+        compareRoomsInBuilding(k, d, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap)
+      );
+    });
+    return grouped;
+  })();
+
+  const canDragReorder = sortField === 'day' && sortAsc && !searchPhong.trim() && filterRoomType === 'all' && filterVisibility === 'all' && !onlyIssues;
+
+  const hasCustomOrderInActiveKtx = allDayOptions.some(d => {
+    if (filterDay && d !== filterDay) return false;
+    const key = makeBuildingOrderKey(activeKtx, d);
+    return Array.isArray(roomOrderMap[key]) && roomOrderMap[key].length > 0;
   });
 
   // Metrics calculated from filtered rows
@@ -1635,6 +1708,179 @@ export default function FacilitiesClient() {
     },
     [supabase, rows, canWriteFacility, fetchFacilities, refreshWorkers, reloadKtxStructure, addLog, currentUser, activeKtx]
   );
+
+  // ─── Custom Room Position / Drag-and-Drop Reordering (synced with 3D Map) ──
+  const persistBuildingSequence = useCallback(
+    async (ktx: string, day: string, nextSequence: string[], successMessage: string) => {
+      setReordering(true);
+      const key = makeBuildingOrderKey(ktx, day);
+      const optimistic: RoomOrderMap = { ...roomOrderMap, [key]: nextSequence };
+      setRoomOrderMap(optimistic);
+      try {
+        const res = await saveBuildingRoomOrder(ktx, day, nextSequence, roomOrderMap);
+        setRoomOrderMap(res.data);
+        toast.success(
+          res.savedRemote
+            ? `${successMessage} (đã đồng bộ sang Bản đồ 3D)`
+            : `${successMessage} (đã lưu trên máy này)`
+        );
+      } catch {
+        toast.error('Không thể lưu thứ tự phòng');
+      } finally {
+        setReordering(false);
+      }
+    },
+    [roomOrderMap]
+  );
+
+  const handleMoveRoomStep = useCallback(
+    async (row: FacilityRow, delta: -1 | 1) => {
+      if (!canWriteFacility(row.ktx, row.day)) {
+        toast.error(`Bạn không có quyền sắp xếp phòng tại ${row.ktx} - ${row.day}.`);
+        return;
+      }
+      if (sortField !== 'day' || !sortAsc) {
+        setSortField('day');
+        setSortAsc(true);
+      }
+      const key = makeBuildingOrderKey(row.ktx, row.day);
+      const siblings = buildingOrderedRowsMap.get(key) || [];
+      const currentNames = siblings.map(s => s.phong_khu_vuc);
+      const nextSeq = moveRoomByStep(currentNames, row.phong_khu_vuc, delta);
+      const newPos = nextSeq.indexOf(normalizeRoomLabel(row.phong_khu_vuc)) + 1;
+      await persistBuildingSequence(
+        row.ktx,
+        row.day,
+        nextSeq,
+        `Đã chuyển ${row.phong_khu_vuc} sang vị trí #${newPos} · ${row.day}`
+      );
+    },
+    [buildingOrderedRowsMap, canWriteFacility, persistBuildingSequence, sortAsc, sortField]
+  );
+
+  const handleMoveRoomToTop = useCallback(
+    async (row: FacilityRow) => {
+      if (!canWriteFacility(row.ktx, row.day)) {
+        toast.error(`Bạn không có quyền sắp xếp phòng tại ${row.ktx} - ${row.day}.`);
+        return;
+      }
+      if (sortField !== 'day' || !sortAsc) {
+        setSortField('day');
+        setSortAsc(true);
+      }
+      const key = makeBuildingOrderKey(row.ktx, row.day);
+      const siblings = buildingOrderedRowsMap.get(key) || [];
+      const currentNames = siblings.map(s => s.phong_khu_vuc);
+      const nextSeq = moveRoomToStart(currentNames, row.phong_khu_vuc);
+      await persistBuildingSequence(
+        row.ktx,
+        row.day,
+        nextSeq,
+        `Đã đưa ${row.phong_khu_vuc} lên đầu ${row.day} (#1)`
+      );
+    },
+    [buildingOrderedRowsMap, canWriteFacility, persistBuildingSequence, sortAsc, sortField]
+  );
+
+  const handleDropRoomRow = useCallback(
+    async (sourceId: string, targetRow: FacilityRow) => {
+      const sourceRow = rows.find(r => r.id === sourceId);
+      setDragRowId(null);
+      setDragOverRowId(null);
+      if (!sourceRow || sourceRow.id === targetRow.id) return;
+      if (sourceRow.ktx !== targetRow.ktx || sourceRow.day !== targetRow.day) {
+        toast.info('Chỉ hỗ trợ kéo thả đổi vị trí các phòng trong cùng một Dãy.');
+        return;
+      }
+      if (!canWriteFacility(targetRow.ktx, targetRow.day)) {
+        toast.error(`Bạn không có quyền sắp xếp phòng tại ${targetRow.ktx} - ${targetRow.day}.`);
+        return;
+      }
+      const key = makeBuildingOrderKey(targetRow.ktx, targetRow.day);
+      const siblings = buildingOrderedRowsMap.get(key) || [];
+      const currentNames = siblings.map(s => s.phong_khu_vuc);
+      const targetIndex = siblings.findIndex(s => s.id === targetRow.id);
+      if (targetIndex === -1) return;
+      const nextSeq = reorderRoomSequence(currentNames, sourceRow.phong_khu_vuc, targetIndex);
+      await persistBuildingSequence(
+        targetRow.ktx,
+        targetRow.day,
+        nextSeq,
+        `Đã di chuyển ${sourceRow.phong_khu_vuc} tới vị trí #${targetIndex + 1} · ${targetRow.day}`
+      );
+    },
+    [buildingOrderedRowsMap, canWriteFacility, persistBuildingSequence, rows]
+  );
+
+  const handleMoveAllFunctionalToTop = useCallback(async () => {
+    const targetDays = filterDay ? [filterDay] : allDayOptions;
+    const nextMap: RoomOrderMap = { ...roomOrderMap };
+    let movedDaysCount = 0;
+
+    for (const day of targetDays) {
+      if (!canWriteFacility(activeKtx, day)) continue;
+      const key = makeBuildingOrderKey(activeKtx, day);
+      const siblings = buildingOrderedRowsMap.get(key) || [];
+      const hasFunc = siblings.some(s => s.room_type === 'functional');
+      if (!hasFunc) continue;
+      const nextSeq = buildFunctionalFirstSequence(
+        siblings.map(s => ({ roomName: s.phong_khu_vuc, roomType: s.room_type }))
+      );
+      nextMap[key] = nextSeq;
+      movedDaysCount++;
+    }
+
+    if (movedDaysCount === 0) {
+      toast.info('Không có phòng chức năng nào trong phạm vi hiện tại để đưa lên đầu.');
+      return;
+    }
+
+    if (sortField !== 'day' || !sortAsc) {
+      setSortField('day');
+      setSortAsc(true);
+    }
+
+    setReordering(true);
+    setRoomOrderMap(nextMap);
+    try {
+      const res = await saveRoomOrderMap(nextMap);
+      setRoomOrderMap(res.data);
+      const msg = `Đã đưa tất cả Phòng chức năng lên vị trí #1 tại ${movedDaysCount} Dãy (đồng bộ Bản đồ 3D).`;
+      toast.success(msg);
+      setBulkActionSuccess(msg);
+      setTimeout(() => setBulkActionSuccess(null), 6000);
+    } catch {
+      toast.error('Không thể lưu thứ tự phòng chức năng');
+    } finally {
+      setReordering(false);
+    }
+  }, [activeKtx, allDayOptions, buildingOrderedRowsMap, canWriteFacility, filterDay, roomOrderMap, sortAsc, sortField]);
+
+  const handleResetRoomOrder = useCallback(async () => {
+    const targetDays = filterDay ? [filterDay] : allDayOptions;
+    const nextMap: RoomOrderMap = { ...roomOrderMap };
+    let cleared = 0;
+    for (const day of targetDays) {
+      if (!canWriteFacility(activeKtx, day)) continue;
+      const key = makeBuildingOrderKey(activeKtx, day);
+      if (nextMap[key]) {
+        delete nextMap[key];
+        cleared++;
+      }
+    }
+    if (cleared === 0) return;
+    setReordering(true);
+    setRoomOrderMap(nextMap);
+    try {
+      const res = await saveRoomOrderMap(nextMap);
+      setRoomOrderMap(res.data);
+      toast.success(`Đã khôi phục thứ tự phòng mặc định (1 → N) cho ${cleared} Dãy.`);
+    } catch {
+      toast.error('Không thể khôi phục thứ tự mặc định');
+    } finally {
+      setReordering(false);
+    }
+  }, [activeKtx, allDayOptions, canWriteFacility, filterDay, roomOrderMap]);
 
   // ─── Toggle is_visible directly ───────────────────────────────────────────
   const executeToggleVisibility = async (row: FacilityRow, nextVisible: boolean) => {
@@ -2821,20 +3067,46 @@ export default function FacilitiesClient() {
             {sortedRows.length > 0 && (
               <>
                 {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openRenumberModal(
-                        filterDay || (daysWithRoomNumberGaps.length === 1 ? daysWithRoomNumberGaps[0].day : ALL_DAYS_SCOPE),
-                        daysWithRoomNumberGaps.length > 0
-                      )
-                    }
-                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs border border-pri/40 bg-pri/10 text-pri hover:bg-pri/20 rounded-md font-semibold transition-colors cursor-pointer"
-                    title="Đánh lại số thứ tự Phòng 1, 2, 3... hàng loạt"
-                  >
-                    <ListOrdered size={13} />
-                    <span>Đánh số lại</span>
-                  </button>
+                  <>
+                    {functionalCountInKtx > 0 && (
+                      <button
+                        type="button"
+                        disabled={reordering}
+                        onClick={handleMoveAllFunctionalToTop}
+                        className="flex items-center gap-1.5 px-2.5 py-1 text-xs border border-pink-500/40 tint-pink text-pink-tone hover:opacity-90 rounded-md font-semibold transition-opacity disabled:opacity-50 cursor-pointer"
+                        title="Đưa toàn bộ Phòng chức năng lên đầu mỗi Dãy (#1) và đồng bộ lên Bản đồ 3D"
+                      >
+                        <ArrowUpToLine size={13} />
+                        <span>Chức năng lên đầu</span>
+                      </button>
+                    )}
+                    {hasCustomOrderInActiveKtx && (
+                      <button
+                        type="button"
+                        disabled={reordering}
+                        onClick={handleResetRoomOrder}
+                        className="flex items-center gap-1 px-2 py-1 text-xs border border-border rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 cursor-pointer"
+                        title="Khôi phục thứ tự phòng mặc định theo số 1 → N"
+                      >
+                        <RotateCcw size={12} />
+                        <span>Thứ tự mặc định</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openRenumberModal(
+                          filterDay || (daysWithRoomNumberGaps.length === 1 ? daysWithRoomNumberGaps[0].day : ALL_DAYS_SCOPE),
+                          daysWithRoomNumberGaps.length > 0
+                        )
+                      }
+                      className="flex items-center gap-1.5 px-2.5 py-1 text-xs border border-pri/40 bg-pri/10 text-pri hover:bg-pri/20 rounded-md font-semibold transition-colors cursor-pointer"
+                      title="Đánh lại số thứ tự Phòng 1, 2, 3... hàng loạt"
+                    >
+                      <ListOrdered size={13} />
+                      <span>Đánh số lại</span>
+                    </button>
+                  </>
                 )}
                 {selectedIds.size > 0 ? (
                   <button
@@ -2941,8 +3213,19 @@ export default function FacilitiesClient() {
                           title={`Chọn phòng ${row.phong_khu_vuc}`}
                         />
                         <div className="min-w-0">
-                          <div className="text-sm font-bold text-foreground leading-snug truncate">
-                            {row.phong_khu_vuc}
+                          <div className="flex items-center gap-1.5">
+                            {(() => {
+                              const siblings = buildingOrderedRowsMap.get(makeBuildingOrderKey(row.ktx, row.day)) || [];
+                              const slotIdx = siblings.findIndex(s => s.id === row.id);
+                              return slotIdx >= 0 ? (
+                                <span className="text-[10px] font-bold font-tabular text-mu shrink-0">
+                                  #{slotIdx + 1}
+                                </span>
+                              ) : null;
+                            })()}
+                            <div className="text-sm font-bold text-foreground leading-snug truncate">
+                              {row.phong_khu_vuc}
+                            </div>
                           </div>
                           <div className="text-[11px] text-muted-foreground mt-0.5">
                             {row.ktx} · {row.day}
@@ -3122,7 +3405,46 @@ export default function FacilitiesClient() {
                           </Link>
 
                           {canWriteFacility(row.ktx, row.day) ? (
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1 flex-wrap justify-end">
+                              {(() => {
+                                const siblings = buildingOrderedRowsMap.get(makeBuildingOrderKey(row.ktx, row.day)) || [];
+                                const slotIdx = siblings.findIndex(s => s.id === row.id);
+                                const isFirst = slotIdx <= 0;
+                                const isLast = slotIdx === -1 || slotIdx >= siblings.length - 1;
+                                return (
+                                  <>
+                                    {!isFirst && (
+                                      <button
+                                        type="button"
+                                        disabled={reordering}
+                                        onClick={() => handleMoveRoomToTop(row)}
+                                        title="Đưa lên đầu dãy (#1)"
+                                        className="p-1.5 rounded-lg border border-bdr bg-surf text-pri hover:bg-act disabled:opacity-40"
+                                      >
+                                        <ArrowUpToLine size={12} />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={reordering || isFirst}
+                                      onClick={() => handleMoveRoomStep(row, -1)}
+                                      title="Di chuyển lên trên"
+                                      className="p-1.5 rounded-lg border border-bdr bg-surf text-tx hover:bg-act disabled:opacity-35"
+                                    >
+                                      <ChevronUp size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={reordering || isLast}
+                                      onClick={() => handleMoveRoomStep(row, 1)}
+                                      title="Di chuyển xuống dưới"
+                                      className="p-1.5 rounded-lg border border-bdr bg-surf text-tx hover:bg-act disabled:opacity-35"
+                                    >
+                                      <ChevronDown size={12} />
+                                    </button>
+                                  </>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={() => startEdit(row)}
@@ -3171,6 +3493,9 @@ export default function FacilitiesClient() {
                       title={isAllSelected ? "Bỏ chọn tất cả" : "Chọn tất cả phòng hiển thị"}
                     />
                   </th>
+                  <th className="px-2 py-2.5 text-left text-xs font-semibold text-muted-foreground whitespace-nowrap" title="Kéo thả hoặc bấm mũi tên để sắp xếp vị trí phòng trong Dãy (đồng bộ sang Bản đồ 3D)">
+                    Vị trí
+                  </th>
                   <th className={thClass} onClick={() => handleSort('ktx')}>KTX <SortIcon field="ktx" /></th>
                   <th className={thClass} onClick={() => handleSort('day')}>Dãy <SortIcon field="day" /></th>
                   <th className={thClass} onClick={() => handleSort('phong_khu_vuc')}>Phòng/Khu vực <SortIcon field="phong_khu_vuc" /></th>
@@ -3199,17 +3524,62 @@ export default function FacilitiesClient() {
                   const isEditing = editingId === row.id;
                   const isSelected = selectedIds.has(row.id);
                   const isHiddenRow = row.is_visible === false;
+                  const writableRow = canWriteFacility(row.ktx, row.day);
+                  const rowDragEnabled = canDragReorder && writableRow && !isEditing;
+                  const siblings = buildingOrderedRowsMap.get(makeBuildingOrderKey(row.ktx, row.day)) || [];
+                  const slotIdx = siblings.findIndex(s => s.id === row.id);
+                  const isFirstInDay = slotIdx <= 0;
+                  const isLastInDay = slotIdx === -1 || slotIdx >= siblings.length - 1;
+                  const draggingRow = dragRowId ? rows.find(r => r.id === dragRowId) : null;
+                  const isSameDayDropTarget =
+                    dragOverRowId === row.id &&
+                    dragRowId !== row.id &&
+                    draggingRow?.ktx === row.ktx &&
+                    draggingRow?.day === row.day;
                   return (
                     <tr
                       key={row.id}
+                      draggable={rowDragEnabled}
+                      onDragStart={e => {
+                        if (!rowDragEnabled) return;
+                        setDragRowId(row.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', row.id);
+                      }}
+                      onDragOver={e => {
+                        if (!dragRowId || dragRowId === row.id) return;
+                        if (draggingRow && draggingRow.ktx === row.ktx && draggingRow.day === row.day) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverRowId !== row.id) setDragOverRowId(row.id);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverRowId === row.id) setDragOverRowId(null);
+                      }}
+                      onDrop={e => {
+                        e.preventDefault();
+                        const srcId = dragRowId || e.dataTransfer.getData('text/plain');
+                        if (srcId) {
+                          void handleDropRoomRow(srcId, row);
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDragRowId(null);
+                        setDragOverRowId(null);
+                      }}
                       className={`transition-colors ${
-                        isEditing
-                          ? 'bg-primary/5'
-                          : isSelected
-                            ? 'bg-primary/10'
-                            : isHiddenRow
-                              ? 'bg-muted/25 opacity-70 hover:opacity-100'
-                              : 'hover:bg-muted/30'
+                        isSameDayDropTarget
+                          ? 'bg-primary/15 ring-2 ring-inset ring-primary/60'
+                          : dragRowId === row.id
+                            ? 'opacity-45 bg-primary/10'
+                            : isEditing
+                              ? 'bg-primary/5'
+                              : isSelected
+                                ? 'bg-primary/10'
+                                : isHiddenRow
+                                  ? 'bg-muted/25 opacity-70 hover:opacity-100'
+                                  : 'hover:bg-muted/30'
                       }`}
                     >
                       <td className="px-3 py-2 w-10 text-center" onClick={e => e.stopPropagation()}>
@@ -3220,6 +3590,58 @@ export default function FacilitiesClient() {
                           className="w-4 h-4 rounded border-border text-primary cursor-pointer align-middle"
                           title={`Chọn phòng ${row.phong_khu_vuc}`}
                         />
+                      </td>
+                      <td className="px-2 py-2 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-1">
+                          {rowDragEnabled ? (
+                            <span
+                              title="Kéo thả để di chuyển vị trí phòng trong Dãy"
+                              className="cursor-grab active:cursor-grabbing text-muted-foreground/70 hover:text-foreground p-0.5"
+                            >
+                              <GripVertical size={13} />
+                            </span>
+                          ) : (
+                            <span className="w-4 inline-block" />
+                          )}
+                          <span className="text-[11px] font-bold font-tabular text-muted-foreground w-6 text-center">
+                            #{slotIdx >= 0 ? slotIdx + 1 : '—'}
+                          </span>
+                          {writableRow && !isEditing && (
+                            <div className="inline-flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={reordering || isFirstInDay}
+                                onClick={() => handleMoveRoomToTop(row)}
+                                title={`Đưa ${row.phong_khu_vuc} lên đầu ${row.day} (#1)`}
+                                className={`p-0.5 rounded transition-colors disabled:opacity-25 cursor-pointer disabled:cursor-default ${
+                                  row.room_type === 'functional' && !isFirstInDay
+                                    ? 'text-pink-tone hover:bg-pink-500/15'
+                                    : 'text-muted-foreground hover:text-primary hover:bg-muted'
+                                }`}
+                              >
+                                <ArrowUpToLine size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reordering || isFirstInDay}
+                                onClick={() => handleMoveRoomStep(row, -1)}
+                                title="Di chuyển lên 1 vị trí"
+                                className="p-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                              >
+                                <ChevronUp size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reordering || isLastInDay}
+                                onClick={() => handleMoveRoomStep(row, 1)}
+                                title="Di chuyển xuống 1 vị trí"
+                                className="p-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                              >
+                                <ChevronDown size={12} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td className={tdClass}><span className="text-xs bg-muted px-1.5 py-0.5 rounded font-medium">{row.ktx}</span></td>
                       <td className={tdClass}><span className="font-medium">{row.day}</span></td>
@@ -3424,7 +3846,7 @@ export default function FacilitiesClient() {
               </tbody>
               <tfoot className="bg-muted/60 border-t-2 border-border">
                 <tr>
-                  <td className="px-3 py-2.5 text-xs font-bold text-foreground" colSpan={6}>TỔNG CỘNG ({filteredRows.length} phòng)</td>
+                  <td className="px-3 py-2.5 text-xs font-bold text-foreground" colSpan={7}>TỔNG CỘNG ({filteredRows.length} phòng)</td>
                   {METRIC_CARDS.map(m => (
                     <td key={m.key} className="px-3 py-2.5 text-center text-sm font-bold text-foreground font-tabular">
                       {(totals[m.key] || 0).toLocaleString()}

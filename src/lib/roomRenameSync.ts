@@ -18,6 +18,13 @@ import {
 } from '@/lib/ktx3dLabels';
 import { loadSavedRoomGenderMap, saveRoomGenderMap } from '@/lib/roomGender';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
+import {
+  compareRoomsInBuilding,
+  fetchRoomOrderMap,
+  makeBuildingOrderKey,
+  saveRoomOrderMap,
+  type RoomOrderMap,
+} from '@/lib/roomOrder';
 
 export interface RoomRenameOp {
   facilityId: string;
@@ -557,6 +564,72 @@ export async function cascadeRenameRooms(
           },
           { onConflict: 'ktx,day_nha,phong_so' }
         );
+      }
+    } catch {
+      // non-blocking
+    }
+
+    // Preserve physical slot positions in roomOrderMap so renamed rooms (e.g. Phòng 1 -> Phòng BQL KTX)
+    // remain at their exact physical slot instead of jumping to the end of the row.
+    try {
+      const currentOrderMap = await fetchRoomOrderMap(true);
+      const nextOrderMap: RoomOrderMap = { ...currentOrderMap };
+      let orderChanged = false;
+
+      const opsByGroup = new Map<string, Array<{ oldNorm: string; newNorm: string }>>();
+      for (const op of normChangeOps) {
+        const gKey = makeBuildingOrderKey(op.ktx, op.day);
+        const oldNorm = normalizeRoomLabel(op.oldName);
+        const newNorm = normalizeRoomLabel(op.newName);
+        if (!oldNorm || !newNorm || oldNorm === newNorm) continue;
+        const list = opsByGroup.get(gKey) || [];
+        list.push({ oldNorm, newNorm });
+        opsByGroup.set(gKey, list);
+      }
+
+      for (const [gKey, moves] of opsByGroup.entries()) {
+        const [ktx, day] = gKey.split('||');
+        const oldToNew = new Map<string, string>();
+        moves.forEach(m => oldToNew.set(m.oldNorm, m.newNorm));
+
+        const existingList = nextOrderMap[gKey];
+        let baseOrder: string[];
+        if (existingList && existingList.length > 0) {
+          baseOrder = [...existingList];
+        } else {
+          // Capture pre-rename visual sequence of all sibling rooms in this Dãy
+          baseOrder = existingSiblings
+            .filter(s => (s.ktx || '').trim() === ktx && (s.day || '').trim() === day)
+            .sort((a, b) =>
+              compareRoomsInBuilding(ktx, day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', currentOrderMap)
+            )
+            .map(s => normalizeRoomLabel(s.phong_khu_vuc || ''))
+            .filter(Boolean);
+        }
+
+        const remapped: string[] = [];
+        const seen = new Set<string>();
+        for (const norm of baseOrder) {
+          const mapped = oldToNew.get(norm) ?? norm;
+          if (!mapped || seen.has(mapped)) continue;
+          seen.add(mapped);
+          remapped.push(mapped);
+        }
+        // Ensure any newly renamed room not yet in baseOrder is included
+        for (const m of moves) {
+          if (!seen.has(m.newNorm)) {
+            seen.add(m.newNorm);
+            remapped.push(m.newNorm);
+          }
+        }
+        if (remapped.length > 0) {
+          nextOrderMap[gKey] = remapped;
+          orderChanged = true;
+        }
+      }
+
+      if (orderChanged) {
+        await saveRoomOrderMap(nextOrderMap);
       }
     } catch {
       // non-blocking

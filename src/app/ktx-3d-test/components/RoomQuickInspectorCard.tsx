@@ -3,6 +3,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpToLine,
   BedDouble,
   Building2,
   Check,
@@ -65,6 +68,10 @@ interface RoomQuickInspectorCardProps {
   reporterName: string;
   canCreateTicket: boolean;
   roomGenderOverride: 'male' | 'female' | 'auto';
+  slotIndex?: number;
+  slotTotal?: number;
+  orderSaving?: boolean;
+  onMoveRoomPosition?: (room: CampusRoomNode, action: 'start' | 'prev' | 'next') => Promise<void> | void;
   onClose: () => void;
   onEnterRoom: (room: CampusRoomNode) => void;
   onEnterRoomAtBed: (room: CampusRoomNode, bedNumber: number) => void;
@@ -92,6 +99,10 @@ export default function RoomQuickInspectorCard({
   reporterName,
   canCreateTicket,
   roomGenderOverride,
+  slotIndex = -1,
+  slotTotal = 0,
+  orderSaving = false,
+  onMoveRoomPosition,
   onClose,
   onEnterRoom,
   onEnterRoomAtBed,
@@ -514,6 +525,53 @@ export default function RoomQuickInspectorCard({
             </span>
           )}
           {room.ghiChu && <span className="italic truncate max-w-full">Ghi chú: {room.ghiChu}</span>}
+        </div>
+      )}
+
+      {/* Quick Physical Slot Reposition Strip (synced live with 3D building & Facilities) */}
+      {room.hasWriteAccess && onMoveRoomPosition && slotIndex >= 0 && slotTotal > 1 && (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+            isLight ? 'bg-slate-50/90 border-slate-200' : 'bg-slate-900/75 border-slate-800'
+          }`}
+        >
+          <span className={`font-semibold font-tabular ${hudMuted}`}>
+            Vị trí trong {room.day}: <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>#{slotIndex + 1}/{slotTotal}</strong>
+          </span>
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              disabled={orderSaving || slotIndex === 0}
+              onClick={() => void onMoveRoomPosition(room, 'start')}
+              title="Đưa phòng này lên vị trí đầu dãy (#1)"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors disabled:opacity-30 cursor-pointer ${
+                room.roomType === 'functional' && slotIndex > 0
+                  ? 'bg-violet-600 border-violet-500 text-white hover:bg-violet-500'
+                  : hudSubtleBtn
+              }`}
+            >
+              <ArrowUpToLine size={11} />
+              <span>Đầu dãy</span>
+            </button>
+            <button
+              type="button"
+              disabled={orderSaving || slotIndex === 0}
+              onClick={() => void onMoveRoomPosition(room, 'prev')}
+              title="Dịch về đầu dãy 1 ô"
+              className={`p-1 rounded-md border transition-colors disabled:opacity-30 cursor-pointer ${hudSubtleBtn}`}
+            >
+              <ArrowLeft size={11} />
+            </button>
+            <button
+              type="button"
+              disabled={orderSaving || slotIndex >= slotTotal - 1}
+              onClick={() => void onMoveRoomPosition(room, 'next')}
+              title="Dịch về cuối dãy 1 ô"
+              className={`p-1 rounded-md border transition-colors disabled:opacity-30 cursor-pointer ${hudSubtleBtn}`}
+            >
+              <ArrowRight size={11} />
+            </button>
+          </div>
         </div>
       )}
 

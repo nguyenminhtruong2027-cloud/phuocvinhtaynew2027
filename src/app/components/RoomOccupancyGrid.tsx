@@ -14,6 +14,12 @@ import { useWorkers } from '@/context/WorkerContext';
 import { Users, Building } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { createClient } from '@/lib/supabase/client';
+import {
+  compareRoomsInBuilding,
+  fetchRoomOrderMap,
+  loadLocalRoomOrderMap,
+  type RoomOrderMap,
+} from '@/lib/roomOrder';
 
 const RoomDrawer = dynamic(() => import('./RoomDrawer'), { ssr: false });
 
@@ -56,6 +62,7 @@ export default function RoomOccupancyGrid() {
   const [drawerRoom, setDrawerRoom] = useState<{ ktx: string; building: string; room: string } | null>(null);
   const [roomUnitAssignments, setRoomUnitAssignments] = useState<RoomUnitAssignment[]>([]);
   const [capacities, setCapacities] = useState<RoomCapacityMap>({});
+  const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
 
   // Fetch facilities catalog — strictly 100% from DB
   const loadFacilities = useCallback(async () => {
@@ -101,8 +108,28 @@ export default function RoomOccupancyGrid() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     loadFacilities();
     fetchRoomUnitAssignments();
+    fetchRoomOrderMap(false).then(m => {
+      if (active) setRoomOrderMap(m);
+    }).catch(() => {});
+    const onOrderUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<RoomOrderMap>).detail;
+      if (detail && typeof detail === 'object') {
+        setRoomOrderMap(detail);
+      } else {
+        fetchRoomOrderMap(true).then(m => { if (active) setRoomOrderMap(m); }).catch(() => {});
+      }
+    };
+    window.addEventListener('ktx_room_order_updated', onOrderUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('ktx_room_order_updated', onOrderUpdated);
+    };
+  }, [loadFacilities, fetchRoomUnitAssignments]);
+
+  useEffect(() => {
     fetchCapacities();
 
     const supabase = createClient();
@@ -204,8 +231,10 @@ export default function RoomOccupancyGrid() {
           roomByNorm.set(norm, raw);
         }
       });
-    return Array.from(roomByNorm.values()).sort(naturalSortCompare);
-  }, [facilities, workers, hiddenOrFunctionalKeys]);
+    return Array.from(roomByNorm.values()).sort((a, b) =>
+      compareRoomsInBuilding(ktx, building, a, b, roomOrderMap)
+    );
+  }, [facilities, workers, hiddenOrFunctionalKeys, roomOrderMap]);
 
   /**
    * Get display unit label for a room:

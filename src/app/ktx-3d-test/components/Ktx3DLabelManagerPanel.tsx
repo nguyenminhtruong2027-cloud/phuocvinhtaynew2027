@@ -1,23 +1,42 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Building2, Check, DoorOpen, Pencil, Tag, Trash2, X } from 'lucide-react';
+import {
+  ArrowUpDown,
+  ArrowUpToLine,
+  Building2,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  DoorOpen,
+  GripVertical,
+  Pencil,
+  RotateCcw,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { CampusBuildingNode, CampusRoomNode } from '../types';
 
 interface Ktx3DLabelManagerPanelProps {
   buildings: CampusBuildingNode[];
-  initialTab?: 'buildings' | 'rooms';
+  initialTab?: 'buildings' | 'rooms' | 'positions';
   initialBuildingKey?: string | null;
   roomGenderMap: Record<string, 'male' | 'female' | 'auto'>;
+  hasCustomOrderForBuilding?: (ktx: string, day: string) => boolean;
   isLight: boolean;
   hudCard: string;
   hudMuted: string;
   hudSubtleBtn: string;
   labelSaving: boolean;
   roomStatusBusy: boolean;
+  orderSaving?: boolean;
   onSaveBuildingName: (ktx: string, day: string, name: string) => Promise<void>;
   onSaveRoomName: (room: CampusRoomNode, name: string) => Promise<void>;
   onChangeRoomGender: (room: CampusRoomNode, gender: 'male' | 'female' | 'auto') => Promise<void>;
+  onReorderBuildingRooms?: (ktx: string, day: string, orderedRoomNames: string[]) => Promise<void>;
+  onMoveFunctionalFirst?: (building: CampusBuildingNode) => Promise<void>;
+  onResetBuildingOrder?: (ktx: string, day: string) => Promise<void>;
   onFocusBuilding: (building: CampusBuildingNode) => void;
   onClose: () => void;
 }
@@ -27,24 +46,31 @@ export default function Ktx3DLabelManagerPanel({
   initialTab = 'buildings',
   initialBuildingKey = null,
   roomGenderMap,
+  hasCustomOrderForBuilding,
   isLight,
   hudCard,
   hudMuted,
   hudSubtleBtn,
   labelSaving,
   roomStatusBusy,
+  orderSaving = false,
   onSaveBuildingName,
   onSaveRoomName,
   onChangeRoomGender,
+  onReorderBuildingRooms,
+  onMoveFunctionalFirst,
+  onResetBuildingOrder,
   onFocusBuilding,
   onClose,
 }: Ktx3DLabelManagerPanelProps) {
-  const [activeTab, setActiveTab] = useState<'buildings' | 'rooms'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'buildings' | 'rooms' | 'positions'>(initialTab);
   const [selectedBuildingKey, setSelectedBuildingKey] = useState<string>(
     initialBuildingKey || buildings[0]?.key || ''
   );
   const [buildingDrafts, setBuildingDrafts] = useState<Record<string, string>>({});
   const [roomDrafts, setRoomDrafts] = useState<Record<string, string>>({});
+  const [dragRoomKey, setDragRoomKey] = useState<string | null>(null);
+  const [dragOverRoomKey, setDragOverRoomKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedBuildingKey || !buildings.some(b => b.key === selectedBuildingKey)) {
@@ -78,6 +104,15 @@ export default function Ktx3DLabelManagerPanel({
     ? 'bg-slate-50/90 border-slate-200'
     : 'bg-slate-900/80 border-slate-800';
 
+  const moveRoomToIndex = (building: CampusBuildingNode, fromIdx: number, toIdx: number) => {
+    if (!onReorderBuildingRooms) return;
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || toIdx >= building.rooms.length) return;
+    const nextNames = building.rooms.map(r => r.roomRaw);
+    const [moved] = nextNames.splice(fromIdx, 1);
+    nextNames.splice(toIdx, 0, moved);
+    void onReorderBuildingRooms(building.ktx, building.day, nextNames);
+  };
+
   return (
     <div
       className={`rounded-2xl border p-3.5 text-xs space-y-3 max-w-2xl w-full shadow-2xl ${hudCard}`}
@@ -88,10 +123,10 @@ export default function Ktx3DLabelManagerPanel({
           <Pencil size={14} className="text-amber-500 shrink-0" />
           <div className="min-w-0">
             <h2 className="font-bold text-xs sm:text-sm truncate">
-              Đặt tên Dãy nhà, Tên phòng &amp; Màu Nam/Nữ trên sơ đồ 3D
+              Đặt tên Dãy/Phòng, Màu Nam/Nữ &amp; Sắp xếp Vị trí phòng 3D
             </h2>
             <p className={`text-[11px] ${hudMuted}`}>
-              Tên đặt sẽ hiển thị trực tiếp lên mái nhà, biển đầu dãy và biển từng phòng 3D
+              Mọi thay đổi tên, màu và vị trí phòng sẽ đồng bộ tức thì giữa Bản đồ 3D &amp; Cơ sở vật chất
             </p>
           </div>
         </div>
@@ -99,7 +134,7 @@ export default function Ktx3DLabelManagerPanel({
           type="button"
           onClick={onClose}
           className={`p-1 rounded-lg ${hudMuted} hover:text-blue-500 shrink-0 cursor-pointer`}
-          aria-label="Đóng bảng đặt tên"
+          aria-label="Đóng bảng đặt tên và sắp xếp"
         >
           <X size={14} />
         </button>
@@ -107,33 +142,45 @@ export default function Ktx3DLabelManagerPanel({
 
       {/* Mode Tabs */}
       <div
-        className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${
+        className={`grid grid-cols-3 gap-1 rounded-xl border p-1 ${
           isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-900 border-slate-800'
         }`}
       >
         <button
           type="button"
           onClick={() => setActiveTab('buildings')}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg font-bold transition-colors cursor-pointer ${
+          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg font-bold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'buildings'
               ? 'bg-amber-600 text-white'
               : `${hudMuted} hover:text-amber-500`
           }`}
         >
           <Building2 size={13} />
-          <span>Đặt tên cả Dãy ({buildings.length})</span>
+          <span>Tên Dãy ({buildings.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('rooms')}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg font-bold transition-colors cursor-pointer ${
+          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg font-bold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'rooms'
               ? 'bg-blue-600 text-white'
               : `${hudMuted} hover:text-blue-500`
           }`}
         >
           <DoorOpen size={13} />
-          <span>Tên từng Phòng &amp; Nam/Nữ</span>
+          <span>Tên &amp; Nam/Nữ</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('positions')}
+          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'positions'
+              ? 'bg-emerald-600 text-white'
+              : `${hudMuted} hover:text-emerald-500`
+          }`}
+        >
+          <ArrowUpDown size={13} />
+          <span>Vị trí phòng</span>
         </button>
       </div>
 
@@ -251,7 +298,7 @@ export default function Ktx3DLabelManagerPanel({
 
           {activeBuilding && (
             <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1 scrollbar-thin">
-              {activeBuilding.rooms.map(room => {
+              {activeBuilding.rooms.map((room, rIdx) => {
                 const draft = roomDrafts[room.key] ?? '';
                 const isDirty = draft.trim() !== (room.customName || '').trim();
                 const genderOverride =
@@ -266,26 +313,35 @@ export default function Ktx3DLabelManagerPanel({
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                        <span className="font-bold">{room.roomLabel}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-                            room.genderInfo.gender === 'female'
-                              ? 'bg-pink-500/20 border-pink-500/40 text-pink-400'
-                              : room.genderInfo.gender === 'male'
-                                ? 'bg-blue-500/20 border-blue-500/40 text-blue-400'
-                                : room.genderInfo.gender === 'mixed'
-                                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-400'
-                                  : 'bg-slate-500/20 border-slate-500/40 text-slate-400'
-                          }`}
-                        >
-                          {room.genderInfo.gender === 'female'
-                            ? '♀ Nữ'
-                            : room.genderInfo.gender === 'male'
-                              ? '♂ Nam'
-                              : room.genderInfo.gender === 'mixed'
-                                ? '⚡ Hỗn hợp'
-                                : 'Trống'}
+                        <span className={`font-tabular text-[10px] font-bold ${hudMuted}`}>
+                          #{rIdx + 1}
                         </span>
+                        <span className="font-bold">{room.roomLabel}</span>
+                        {room.roomType === 'functional' ? (
+                          <span className="px-1.5 py-0.5 rounded border text-[10px] font-bold bg-violet-500/20 border-violet-500/40 text-violet-300">
+                            Chức năng
+                          </span>
+                        ) : (
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                              room.genderInfo.gender === 'female'
+                                ? 'bg-pink-500/20 border-pink-500/40 text-pink-400'
+                                : room.genderInfo.gender === 'male'
+                                  ? 'bg-blue-500/20 border-blue-500/40 text-blue-400'
+                                  : room.genderInfo.gender === 'mixed'
+                                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-400'
+                                    : 'bg-slate-500/20 border-slate-500/40 text-slate-400'
+                            }`}
+                          >
+                            {room.genderInfo.gender === 'female'
+                              ? '♀ Nữ'
+                              : room.genderInfo.gender === 'male'
+                                ? '♂ Nam'
+                                : room.genderInfo.gender === 'mixed'
+                                  ? '⚡ Hỗn hợp'
+                                  : 'Trống'}
+                          </span>
+                        )}
                         <span className={`font-tabular text-[10px] ${hudMuted}`}>
                           {room.occupied}/{room.capacity}
                         </span>
@@ -362,6 +418,185 @@ export default function Ktx3DLabelManagerPanel({
                             <Trash2 size={11} />
                           </button>
                         )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: Drag-and-Drop Room Positions along Each Building Row */}
+      {activeTab === 'positions' && (
+        <div className="space-y-2.5">
+          {/* Building selector + quick actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {buildings.map(bld => (
+                <button
+                  key={bld.key}
+                  type="button"
+                  onClick={() => {
+                    setSelectedBuildingKey(bld.key);
+                    onFocusBuilding(bld);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                    activeBuilding?.key === bld.key
+                      ? 'bg-emerald-600 border-emerald-500 text-white'
+                      : hudSubtleBtn
+                  }`}
+                >
+                  {bld.day}
+                </button>
+              ))}
+            </div>
+
+            {activeBuilding && activeBuilding.hasWriteAccess && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {activeBuilding.rooms.some(r => r.roomType === 'functional') && onMoveFunctionalFirst && (
+                  <button
+                    type="button"
+                    disabled={orderSaving}
+                    onClick={() => void onMoveFunctionalFirst(activeBuilding)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
+                    title="Đưa tất cả Phòng chức năng trong dãy này lên vị trí đầu tiên (#1)"
+                  >
+                    <ArrowUpToLine size={12} />
+                    <span>Chức năng lên đầu</span>
+                  </button>
+                )}
+                {hasCustomOrderForBuilding?.(activeBuilding.ktx, activeBuilding.day) && onResetBuildingOrder && (
+                  <button
+                    type="button"
+                    disabled={orderSaving}
+                    onClick={() => void onResetBuildingOrder(activeBuilding.ktx, activeBuilding.day)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold disabled:opacity-50 cursor-pointer ${hudSubtleBtn}`}
+                    title="Khôi phục thứ tự mặc định 1 → N"
+                  >
+                    <RotateCcw size={11} />
+                    <span>Mặc định</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <p className={`text-[11px] ${hudMuted}`}>
+            Kéo thả từng phòng hoặc bấm mũi tên để di dời vị trí dọc theo thân dãy nhà 3D (ô <strong>#1</strong> ở đầu dãy gần lối đi chính).
+          </p>
+
+          {activeBuilding && (
+            <div className="space-y-1 max-h-72 overflow-y-auto pr-1 scrollbar-thin">
+              {activeBuilding.rooms.map((room, rIdx) => {
+                const isFirst = rIdx === 0;
+                const isLast = rIdx === activeBuilding.rooms.length - 1;
+                const canDrag = activeBuilding.hasWriteAccess && Boolean(onReorderBuildingRooms);
+                const isDropTarget = dragOverRoomKey === room.key && dragRoomKey !== room.key;
+
+                return (
+                  <div
+                    key={room.key}
+                    draggable={canDrag}
+                    onDragStart={e => {
+                      if (!canDrag) return;
+                      setDragRoomKey(room.key);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(rIdx));
+                    }}
+                    onDragOver={e => {
+                      if (!canDrag || !dragRoomKey || dragRoomKey === room.key) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverRoomKey !== room.key) setDragOverRoomKey(room.key);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverRoomKey === room.key) setDragOverRoomKey(null);
+                    }}
+                    onDrop={e => {
+                      e.preventDefault();
+                      const fromIdx = activeBuilding.rooms.findIndex(r => r.key === dragRoomKey);
+                      setDragRoomKey(null);
+                      setDragOverRoomKey(null);
+                      if (fromIdx !== -1 && fromIdx !== rIdx) {
+                        moveRoomToIndex(activeBuilding, fromIdx, rIdx);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDragRoomKey(null);
+                      setDragOverRoomKey(null);
+                    }}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 transition-colors ${
+                      isDropTarget
+                        ? 'border-emerald-500 bg-emerald-500/15 ring-1 ring-emerald-500/50'
+                        : dragRoomKey === room.key
+                          ? 'opacity-45 border-blue-500/50'
+                          : rowBgCls
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {canDrag && (
+                        <span
+                          className={`cursor-grab active:cursor-grabbing ${hudMuted}`}
+                          title="Kéo thả để di dời vị trí"
+                        >
+                          <GripVertical size={13} />
+                        </span>
+                      )}
+                      <span className="font-tabular text-[11px] font-bold w-6 text-center text-emerald-500 shrink-0">
+                        #{rIdx + 1}
+                      </span>
+                      <span className="font-bold truncate">{room.roomRaw}</span>
+                      {room.roomType === 'functional' ? (
+                        <span className="px-1.5 py-0.5 rounded border text-[10px] font-bold bg-violet-500/20 border-violet-500/40 text-violet-300 shrink-0">
+                          Chức năng
+                        </span>
+                      ) : (
+                        <span className={`text-[10px] font-tabular shrink-0 ${hudMuted}`}>
+                          {room.occupied}/{room.capacity} chỗ
+                        </span>
+                      )}
+                      {!room.isVisible && (
+                        <span className="text-[10px] text-amber-400 font-semibold shrink-0">
+                          (Đang ẩn)
+                        </span>
+                      )}
+                    </div>
+
+                    {activeBuilding.hasWriteAccess && onReorderBuildingRooms && (
+                      <div className="inline-flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={orderSaving || isFirst}
+                          onClick={() => moveRoomToIndex(activeBuilding, rIdx, 0)}
+                          title="Đưa lên đầu dãy (#1)"
+                          className={`p-1 rounded-lg border transition-colors disabled:opacity-25 cursor-pointer ${
+                            room.roomType === 'functional' && !isFirst
+                              ? 'bg-violet-500/20 border-violet-500/40 text-violet-300 hover:bg-violet-500/35'
+                              : hudSubtleBtn
+                          }`}
+                        >
+                          <ArrowUpToLine size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={orderSaving || isFirst}
+                          onClick={() => moveRoomToIndex(activeBuilding, rIdx, rIdx - 1)}
+                          title="Dịch về đầu dãy 1 ô"
+                          className={`p-1 rounded-lg border transition-colors disabled:opacity-25 cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          <ChevronUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={orderSaving || isLast}
+                          onClick={() => moveRoomToIndex(activeBuilding, rIdx, rIdx + 1)}
+                          title="Dịch về cuối dãy 1 ô"
+                          className={`p-1 rounded-lg border transition-colors disabled:opacity-25 cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          <ChevronDown size={12} />
+                        </button>
                       </div>
                     )}
                   </div>

@@ -98,6 +98,18 @@ import {
   type Ktx3DCustomLabels,
 } from '@/lib/ktx3dLabels';
 import {
+  buildFunctionalFirstSequence,
+  compareRoomsInBuilding,
+  fetchRoomOrderMap,
+  loadLocalRoomOrderMap,
+  makeBuildingOrderKey,
+  moveRoomByStep,
+  moveRoomToStart,
+  resetBuildingRoomOrder,
+  saveBuildingRoomOrder,
+  type RoomOrderMap,
+} from '@/lib/roomOrder';
+import {
   deduplicateBedRows,
   normalizeBedLabel,
   normalizeDayKey,
@@ -229,6 +241,8 @@ export default function Ktx3DTestClient() {
   const [capacities, setCapacities] = useState<RoomCapacityMap>({});
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>({});
   const [customLabels, setCustomLabels] = useState<Ktx3DCustomLabels>({ buildings: {}, rooms: {} });
+  const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
+  const [orderSaving, setOrderSaving] = useState(false);
   const [labelSaving, setLabelSaving] = useState(false);
   const [labelManagerOpen, setLabelManagerOpen] = useState(false);
   const [roomLabelPanelOpen, setRoomLabelPanelOpen] = useState(false);
@@ -484,15 +498,18 @@ export default function Ktx3DTestClient() {
     let active = true;
     const savedGender = loadSavedRoomGenderMap();
     const savedLabels = loadLocalCustomLabels();
+    const savedOrder = loadLocalRoomOrderMap();
     setRoomGenderMap(savedGender);
     setCustomLabels(savedLabels);
+    setRoomOrderMap(savedOrder);
 
     Promise.all([
       fetchFacilitiesList(false).catch(() => [] as FacilityItem[]),
       fetchRoomLabelsAuthoritative().catch(() => ({ data: savedGender, ok: false })),
       fetchCampusBlueprintConfig().catch(() => CAMPUS_BLUEPRINT_CONFIG),
       fetchKtx3DCustomLabels().catch(() => savedLabels),
-    ]).then(([facs, genderRes, bpCfg, remoteLabels]) => {
+      fetchRoomOrderMap(true).catch(() => savedOrder),
+    ]).then(([facs, genderRes, bpCfg, remoteLabels, remoteOrder]) => {
       if (!active) return;
       setFacilities(facs);
       setCapacities(buildRoomCapacityMapFromFacilities(facs));
@@ -501,11 +518,27 @@ export default function Ktx3DTestClient() {
       }
       setBlueprintConfig(bpCfg);
       setCustomLabels(remoteLabels);
+      setRoomOrderMap(remoteOrder);
       setMetaLoading(false);
     });
 
+    const onRoomOrderUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<RoomOrderMap>).detail;
+      if (detail && typeof detail === 'object') {
+        setRoomOrderMap(detail);
+      } else {
+        fetchRoomOrderMap(true)
+          .then(m => {
+            if (active) setRoomOrderMap(m);
+          })
+          .catch(() => {});
+      }
+    };
+    window.addEventListener('ktx_room_order_updated', onRoomOrderUpdated);
+
     return () => {
       active = false;
+      window.removeEventListener('ktx_room_order_updated', onRoomOrderUpdated);
     };
   }, []);
 
@@ -706,7 +739,7 @@ export default function Ktx3DTestClient() {
       const buildings: CampusBuildingNode[] = dayNamesSorted.map(day => {
         const rMap = bMap.get(day)!;
         const roomEntries = Array.from(rMap.entries()).sort((a, b) =>
-          naturalSortCompare(a[1], b[1])
+          compareRoomsInBuilding(ktx, day, a[1], b[1], roomOrderMap)
         );
 
         const rooms: CampusRoomNode[] = roomEntries.map(([roomNorm, roomRaw]) => {
@@ -943,7 +976,7 @@ export default function Ktx3DTestClient() {
       roomByKeyMap: byKey,
       xrayOptions: { platoons: platoonOptions, units: unitOptions },
     };
-  }, [facilities, workers, capacities, roomGenderMap, customLabels, maintenanceBedsByRoom, activeTicketsByRoom, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]);
+  }, [facilities, workers, capacities, roomGenderMap, customLabels, roomOrderMap, maintenanceBedsByRoom, activeTicketsByRoom, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]);
 
   const visibleKtxNodes = useMemo(() => {
     if (selectedKtxFilter === 'all') return allKtxNodes;
@@ -2154,6 +2187,86 @@ export default function Ktx3DTestClient() {
     [customLabels, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock, addLog, actorLabel]
   );
 
+  const handleReorderBuildingRoomsIn3D = useCallback(
+    async (ktx: string, day: string, orderedRoomNames: string[]) => {
+      const canWrite =
+        isAdmin || (isTechnician ? canAccessMaintenanceBlock(day, ktx) : canWriteBlock(day, ktx));
+      if (!canWrite) {
+        toast.error('Bạn không có quyền sắp xếp vị trí phòng của dãy này');
+        return;
+      }
+      setOrderSaving(true);
+      const bKey = makeBuildingOrderKey(ktx, day);
+      const optimistic: RoomOrderMap = {
+        ...roomOrderMap,
+        [bKey]: orderedRoomNames.map(n => normalizeRoomLabel(n)).filter(Boolean),
+      };
+      setRoomOrderMap(optimistic);
+      try {
+        const res = await saveBuildingRoomOrder(ktx, day, orderedRoomNames, roomOrderMap);
+        setRoomOrderMap(res.data);
+        toast.success(`Đã cập nhật vị trí phòng ${day} trên Bản đồ 3D`);
+      } catch {
+        toast.error('Không thể lưu vị trí phòng');
+      } finally {
+        setOrderSaving(false);
+      }
+    },
+    [roomOrderMap, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]
+  );
+
+  const handleMoveFunctionalFirstIn3D = useCallback(
+    async (building: CampusBuildingNode) => {
+      const nextSeq = buildFunctionalFirstSequence(
+        building.rooms.map(r => ({ roomName: r.roomRaw, roomType: r.roomType }))
+      );
+      await handleReorderBuildingRoomsIn3D(building.ktx, building.day, nextSeq);
+    },
+    [handleReorderBuildingRoomsIn3D]
+  );
+
+  const handleResetBuildingOrderIn3D = useCallback(
+    async (ktx: string, day: string) => {
+      const canWrite =
+        isAdmin || (isTechnician ? canAccessMaintenanceBlock(day, ktx) : canWriteBlock(day, ktx));
+      if (!canWrite) {
+        toast.error('Bạn không có quyền đặt lại vị trí phòng của dãy này');
+        return;
+      }
+      setOrderSaving(true);
+      try {
+        const res = await resetBuildingRoomOrder(ktx, day, roomOrderMap);
+        setRoomOrderMap(res.data);
+        toast.success(`Đã khôi phục thứ tự phòng mặc định (1 → N) cho ${day}`);
+      } catch {
+        toast.error('Không thể khôi phục thứ tự mặc định');
+      } finally {
+        setOrderSaving(false);
+      }
+    },
+    [roomOrderMap, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]
+  );
+
+  const handleMoveRoomPositionQuickIn3D = useCallback(
+    async (room: CampusRoomNode, action: 'start' | 'prev' | 'next') => {
+      if (!room.hasWriteAccess) {
+        toast.error('Bạn không có quyền di chuyển vị trí phòng này');
+        return;
+      }
+      const parentBld = visibleCampusBuildings.find(
+        b => b.ktx === room.ktx && b.day === room.day
+      );
+      if (!parentBld || parentBld.rooms.length < 2) return;
+      const currentNames = parentBld.rooms.map(r => r.roomRaw);
+      const nextSeq =
+        action === 'start'
+          ? moveRoomToStart(currentNames, room.roomRaw)
+          : moveRoomByStep(currentNames, room.roomRaw, action === 'prev' ? -1 : 1);
+      await handleReorderBuildingRoomsIn3D(room.ktx, room.day, nextSeq);
+    },
+    [visibleCampusBuildings, handleReorderBuildingRoomsIn3D]
+  );
+
   const handleQuickChangeRoomGender = useCallback(
     async (room: CampusRoomNode, nextGender: 'male' | 'female' | 'auto') => {
       if (!room.hasWriteAccess) {
@@ -2930,7 +3043,7 @@ export default function Ktx3DTestClient() {
                     setSearchOpen(false);
                     setBlueprintEditorOpen(false);
                   }}
-                  title="Đặt tên cho từng phòng hoặc cả dãy, và chỉnh màu Phòng Nam / Phòng Nữ"
+                  title="Đặt tên phòng/dãy, chỉnh màu Nam/Nữ và di dời vị trí các phòng trong dãy"
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
                     labelManagerOpen
                       ? 'bg-amber-600 border-amber-500 text-white'
@@ -2940,7 +3053,7 @@ export default function Ktx3DTestClient() {
                   }`}
                 >
                   <Pencil size={13} />
-                  <span>Đặt tên</span>
+                  <span>Đặt tên · Vị trí</span>
                 </button>
               )}
 
@@ -3110,15 +3223,23 @@ export default function Ktx3DTestClient() {
               buildings={visibleCampusBuildings}
               initialBuildingKey={focusedBuildingKey}
               roomGenderMap={roomGenderMap}
+              hasCustomOrderForBuilding={(k, d) => {
+                const list = roomOrderMap[makeBuildingOrderKey(k, d)];
+                return Array.isArray(list) && list.length > 0;
+              }}
               isLight={isLight}
               hudCard={hudCard}
               hudMuted={hudMuted}
               hudSubtleBtn={hudSubtleBtn}
               labelSaving={labelSaving}
               roomStatusBusy={roomStatusBusy}
+              orderSaving={orderSaving}
               onSaveBuildingName={handleSaveBuildingCustomName}
               onSaveRoomName={handleSaveRoomCustomName}
               onChangeRoomGender={handleQuickChangeRoomGender}
+              onReorderBuildingRooms={handleReorderBuildingRoomsIn3D}
+              onMoveFunctionalFirst={handleMoveFunctionalFirstIn3D}
+              onResetBuildingOrder={handleResetBuildingOrderIn3D}
               onFocusBuilding={bld => handleFocusBuilding(bld)}
               onClose={() => setLabelManagerOpen(false)}
             />
@@ -3606,6 +3727,19 @@ export default function Ktx3DTestClient() {
                 roomGenderMap[`${focusedRoom.ktx}||${focusedRoom.day}||${focusedRoom.roomNorm}`] ||
                 'auto'
               }
+              slotIndex={(() => {
+                const parentBld = visibleCampusBuildings.find(
+                  b => b.ktx === focusedRoom.ktx && b.day === focusedRoom.day
+                );
+                return parentBld ? parentBld.rooms.findIndex(r => r.key === focusedRoom.key) : -1;
+              })()}
+              slotTotal={
+                visibleCampusBuildings.find(
+                  b => b.ktx === focusedRoom.ktx && b.day === focusedRoom.day
+                )?.rooms.length || 0
+              }
+              orderSaving={orderSaving}
+              onMoveRoomPosition={handleMoveRoomPositionQuickIn3D}
               onClose={() => setFocusedRoomKey(null)}
               onEnterRoom={handleEnterRoom}
               onEnterRoomAtBed={(r, bedNumber) => {

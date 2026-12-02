@@ -36,6 +36,12 @@ import {
   RoomGenderInfo,
   normalizeGender,
 } from '@/lib/roomGender';
+import {
+  compareRoomsInBuilding,
+  fetchRoomOrderMap,
+  loadLocalRoomOrderMap,
+  type RoomOrderMap,
+} from '@/lib/roomOrder';
 import { computeSystemMetrics, getActiveKtxList } from '@/lib/systemMetrics';
 import { useKtxStructure } from '@/lib/ktxStructure';
 import { matchesAssignedBlock } from '@/lib/blockScope';
@@ -728,6 +734,7 @@ export default function OccupancyDashboardPage() {
   const [dutyRoster, setDutyRoster] = useState<SpecialistWithDuty[]>([]);
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>({});
+  const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
   const [capacities, setCapacities] = useState<RoomCapacityMap>(() =>
     cachedDashboardFacilities ? buildRoomCapacityMapFromFacilities(cachedDashboardFacilities) : {}
   );
@@ -790,6 +797,11 @@ export default function OccupancyDashboardPage() {
         setRoomGenderMap(dbLabels);
         saveRoomGenderMap(dbLabels);
       });
+      fetchRoomOrderMap(true)
+        .then(orderMap => {
+          if (active) setRoomOrderMap(orderMap);
+        })
+        .catch(() => {});
     };
 
     const scheduleSyncLabels = () => {
@@ -801,11 +813,22 @@ export default function OccupancyDashboardPage() {
 
     syncLabels();
 
+    const onOrderUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<RoomOrderMap>).detail;
+      if (detail && typeof detail === 'object') {
+        setRoomOrderMap(detail);
+      } else {
+        fetchRoomOrderMap(true).then(m => { if (active) setRoomOrderMap(m); }).catch(() => {});
+      }
+    };
+    window.addEventListener('ktx_room_order_updated', onOrderUpdated);
+
     const unsubscribe = subscribeTableChanges('room_units', scheduleSyncLabels);
 
     return () => {
       active = false;
       if (syncTimer) clearTimeout(syncTimer);
+      window.removeEventListener('ktx_room_order_updated', onOrderUpdated);
       unsubscribe();
     };
   }, []);
@@ -1512,7 +1535,9 @@ export default function OccupancyDashboardPage() {
     const buildingRoomsSortedMap = new Map<string, string[]>();
     buildingRoomsMap.forEach((rMap, bKey) => {
       const [ktx, building] = bKey.split('||');
-      const sorted = Array.from(rMap.values()).sort(naturalSortCompare);
+      const sorted = Array.from(rMap.values()).sort((a, b) =>
+        compareRoomsInBuilding(ktx, building, a, b, roomOrderMap)
+      );
       buildingRoomsSortedMap.set(bKey, sorted);
       sorted.forEach(room => {
         const normR = normalizeRoomLabel(room);
@@ -1536,7 +1561,7 @@ export default function OccupancyDashboardPage() {
       ktxBuildingsSortedMap,
       buildingRoomsSortedMap,
     };
-  }, [workers, accommodationFacilities, hiddenOrFunctionalKeys, roomGenderMap]);
+  }, [workers, accommodationFacilities, hiddenOrFunctionalKeys, roomGenderMap, roomOrderMap]);
 
   const drawerWorkers = useMemo(() => {
     if (!drawerRoom) return [];

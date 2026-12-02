@@ -1017,7 +1017,10 @@ export function buildCampusScene(
           hiddenRooms: bldHiddenCnt,
           maintenanceRooms: building.maintenanceIssueRoomsCount,
           unregisteredTamTru: building.unregisteredTamTruCount,
-          directionHint: `1 → ${Math.max(1, building.rooms.length)}`,
+          directionHint:
+            building.rooms.length > 1
+              ? `${building.rooms[0].roomLabel} → ${building.rooms[building.rooms.length - 1].roomLabel}`
+              : building.rooms[0]?.roomLabel || '1 → 1',
           accentHex: roofAccent,
           theme,
         },
