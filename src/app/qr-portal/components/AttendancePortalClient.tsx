@@ -10,6 +10,7 @@ import { useWorkers } from '@/context/WorkerContext';
 import { getVNDateString } from '@/lib/vnDate';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { fetchFacilitiesList, FacilityItem, extractRoomNumber } from '@/lib/facilityCapacity';
+import { isDiningZoneLabel } from '@/lib/dayOrder';
 import { printQrBulletinPoster } from '@/lib/qrPosterPrint';
 
 interface AttendanceSession {
@@ -71,7 +72,7 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 function formatDayOptionLabel(raw: string): string {
   const cleaned = raw.trim();
   if (!cleaned) return '';
-  return /^dãy\b/i.test(cleaned) ? cleaned : `Dãy ${cleaned}`;
+  return /^(?:dãy|day|khu)\b/i.test(cleaned) ? cleaned : `Dãy ${cleaned}`;
 }
 
 function formatRoomOptionLabel(raw: string): string {
@@ -319,10 +320,16 @@ export default function AttendancePortalClient() {
     if (isManualKtx) return [];
     const set = new Set<string>();
     facilities
-      .filter(f => (!zoneKtx || f.ktx === zoneKtx) && f.day)
+      .filter(
+        f =>
+          (!zoneKtx || f.ktx === zoneKtx) &&
+          f.day &&
+          !isDiningZoneLabel(f.day) &&
+          f.room_type !== 'functional'
+      )
       .forEach(f => set.add(f.day));
     allWorkers
-      .filter(w => (!zoneKtx || w.ktx === zoneKtx) && w.day)
+      .filter(w => (!zoneKtx || w.ktx === zoneKtx) && w.day && !isDiningZoneLabel(w.day))
       .forEach(w => set.add(w.day));
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
   }, [zoneKtx, isManualKtx, facilities, allWorkers]);
@@ -331,7 +338,13 @@ export default function AttendancePortalClient() {
     if (isManualDay) return [];
     const set = new Set<string>();
     facilities
-      .filter(f => (!zoneKtx || f.ktx === zoneKtx) && (!zoneDay || f.day === zoneDay) && f.phong)
+      .filter(
+        f =>
+          (!zoneKtx || f.ktx === zoneKtx) &&
+          (!zoneDay || f.day === zoneDay) &&
+          f.phong &&
+          f.room_type !== 'functional'
+      )
       .forEach(f => set.add(extractRoomNumber(f.phong) || f.phong));
     allWorkers
       .filter(w => (!zoneKtx || w.ktx === zoneKtx) && (!zoneDay || w.day === zoneDay) && w.phong_so)

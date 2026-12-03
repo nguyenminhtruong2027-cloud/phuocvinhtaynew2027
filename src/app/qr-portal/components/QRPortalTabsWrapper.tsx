@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import QRPortalClient from './QRPortalClient';
 import AttendancePortalClient from './AttendancePortalClient';
 import CheckoutPortalClient from './CheckoutPortalClient';
@@ -9,47 +9,92 @@ import BedInspectClient from './BedInspectClient';
 import RoomIssueQrPortalTab from './RoomIssueQrPortalTab';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
-import { QrCode, ClipboardList, LogOut, UserCheck, ScanLine, Wrench } from 'lucide-react';
+import {
+  QrCode,
+  ClipboardList,
+  UserCheck,
+  ScanLine,
+  Wrench,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 
-type PortalTab = 'attendance' | 'registration' | 'checkout_approval' | 'checkout' | 'bed_inspect' | 'issue_qr';
+type PortalTab = 'attendance' | 'registration' | 'checkout_approval' | 'bed_inspect' | 'issue_qr';
 
-const VALID_TABS: readonly PortalTab[] = [
+const ALL_TABS: readonly PortalTab[] = [
   'attendance',
   'registration',
+  'checkout_approval',
   'bed_inspect',
   'issue_qr',
-  'checkout_approval',
-  'checkout',
 ];
 
+const TECHNICIAN_TABS: readonly PortalTab[] = ['issue_qr', 'bed_inspect'];
+
 export default function QRPortalTabsWrapper() {
+  const { isAdmin, isTechnician, canWriteBlock } = useAuth();
   const [isMounted, setIsMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<PortalTab>('attendance');
   const [visitedTabs, setVisitedTabs] = useState<Set<PortalTab>>(() => new Set(['attendance']));
   const [pendingRegistrationCount, setPendingRegistrationCount] = useState<number>(0);
   const [pendingCheckoutCount, setPendingCheckoutCount] = useState<number>(0);
-  const { isAdmin, canWriteBlock } = useAuth();
+  const [showCheckoutQrBox, setShowCheckoutQrBox] = useState<boolean>(false);
+
+  const hasExplicitTabParamRef = useRef(false);
+  const userSwitchedTabRef = useRef(false);
+  const autoFocusedPendingRef = useRef(false);
 
   const supabase = useMemo(() => createClient(), []);
 
-  // QR scan links land with ?tab=bed_inspect&bed_qr=... or ?tab=checkout_approval — open the right tab directly.
+  const allowedTabs = useMemo<readonly PortalTab[]>(
+    () => (isTechnician ? TECHNICIAN_TABS : ALL_TABS),
+    [isTechnician]
+  );
+
+  // Respect ?tab=... deep links (including legacy ?tab=checkout -> unified checkout_approval with QR box open)
   useEffect(() => {
     setIsMounted(true);
     try {
-      const tab = new URLSearchParams(window.location.search).get('tab') as PortalTab | null;
-      if (tab && VALID_TABS.includes(tab)) {
-        setActiveTab(tab);
+      const rawTab = new URLSearchParams(window.location.search).get('tab');
+      if (rawTab === 'checkout') {
+        hasExplicitTabParamRef.current = true;
+        setActiveTab('checkout_approval');
+        setShowCheckoutQrBox(true);
         setVisitedTabs(prev => {
           const next = new Set(prev);
-          next.add(tab);
+          next.add('checkout_approval');
+          return next;
+        });
+      } else if (rawTab && (ALL_TABS as readonly string[]).includes(rawTab)) {
+        const typed = rawTab as PortalTab;
+        hasExplicitTabParamRef.current = true;
+        setActiveTab(typed);
+        setVisitedTabs(prev => {
+          const next = new Set(prev);
+          next.add(typed);
           return next;
         });
       }
     } catch {}
   }, []);
 
+  // Ensure Technician lands on an allowed tab ('issue_qr' by default)
+  useEffect(() => {
+    if (!isMounted) return;
+    if (!allowedTabs.includes(activeTab)) {
+      const fallback = allowedTabs[0];
+      setActiveTab(fallback);
+      setVisitedTabs(prev => {
+        const next = new Set(prev);
+        next.add(fallback);
+        return next;
+      });
+    }
+  }, [isMounted, allowedTabs, activeTab]);
+
   const handleTabChange = useCallback((nextTab: PortalTab) => {
+    userSwitchedTabRef.current = true;
     setActiveTab(nextTab);
     setVisitedTabs(prev => {
       if (prev.has(nextTab)) return prev;
@@ -67,6 +112,11 @@ export default function QRPortalTabsWrapper() {
   }, []);
 
   const fetchPendingCounts = useCallback(async () => {
+    if (isTechnician) {
+      setPendingRegistrationCount(0);
+      setPendingCheckoutCount(0);
+      return;
+    }
     try {
       const { data } = await supabase
         .from('worker_registrations')
@@ -86,18 +136,37 @@ export default function QRPortalTabsWrapper() {
         }
         setPendingRegistrationCount(regCount);
         setPendingCheckoutCount(checkoutCount);
+
+        // Auto-prioritize a pending approval tab once on initial load if no ?tab= was specified
+        if (
+          !autoFocusedPendingRef.current &&
+          !hasExplicitTabParamRef.current &&
+          !userSwitchedTabRef.current
+        ) {
+          autoFocusedPendingRef.current = true;
+          if (regCount > 0) {
+            setActiveTab('registration');
+            setVisitedTabs(prev => new Set(prev).add('registration'));
+          } else if (checkoutCount > 0) {
+            setActiveTab('checkout_approval');
+            setVisitedTabs(prev => new Set(prev).add('checkout_approval'));
+          }
+        }
       }
     } catch {
       // non-blocking
     }
-  }, [supabase, isAdmin, canWriteBlock]);
+  }, [supabase, isAdmin, isTechnician, canWriteBlock]);
 
   useEffect(() => {
     fetchPendingCounts();
+    if (isTechnician) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const scheduleFetch = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => { fetchPendingCounts(); }, 450);
+      timer = setTimeout(() => {
+        fetchPendingCounts();
+      }, 450);
     };
     const channel = supabase
       .channel('qr_portal_pending_counts_badge')
@@ -109,7 +178,30 @@ export default function QRPortalTabsWrapper() {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
-  }, [fetchPendingCounts, supabase]);
+  }, [fetchPendingCounts, isTechnician, supabase]);
+
+  const tabItems = useMemo(() => {
+    const full = [
+      { id: 'attendance' as PortalTab, label: 'QR Điểm Danh', icon: ClipboardList },
+      {
+        id: 'registration' as PortalTab,
+        label: 'Đăng ký cư trú',
+        icon: QrCode,
+        count: pendingRegistrationCount > 0 ? pendingRegistrationCount : undefined,
+        tone: (pendingRegistrationCount > 0 ? 'warning' : 'default') as 'warning' | 'default',
+      },
+      {
+        id: 'checkout_approval' as PortalTab,
+        label: 'Check-out',
+        icon: UserCheck,
+        count: pendingCheckoutCount > 0 ? pendingCheckoutCount : undefined,
+        tone: (pendingCheckoutCount > 0 ? 'danger' : 'default') as 'danger' | 'default',
+      },
+      { id: 'bed_inspect' as PortalTab, label: 'Kiểm Tra Giường', icon: ScanLine },
+      { id: 'issue_qr' as PortalTab, label: 'QR Báo Hỏng', icon: Wrench },
+    ];
+    return isTechnician ? full.filter(t => TECHNICIAN_TABS.includes(t.id)) : full;
+  }, [isTechnician, pendingRegistrationCount, pendingCheckoutCount]);
 
   // Prevent React Hydration Mismatch by rendering matching skeleton until client mount
   if (!isMounted) {
@@ -140,40 +232,61 @@ export default function QRPortalTabsWrapper() {
             compact
             value={activeTab}
             onChange={handleTabChange}
-            tabs={[
-              { id: 'attendance', label: 'QR Điểm Danh', icon: ClipboardList },
-              {
-                id: 'registration',
-                label: 'Đăng ký cư trú',
-                icon: QrCode,
-                count: pendingRegistrationCount > 0 ? pendingRegistrationCount : undefined,
-                tone: pendingRegistrationCount > 0 ? 'warning' : 'default',
-              },
-              { id: 'bed_inspect', label: 'Kiểm Tra Giường', icon: ScanLine },
-              { id: 'issue_qr', label: 'QR Báo Hỏng', icon: Wrench },
-              {
-                id: 'checkout_approval',
-                label: 'Duyệt Check-out',
-                icon: UserCheck,
-                count: pendingCheckoutCount > 0 ? pendingCheckoutCount : undefined,
-                tone: pendingCheckoutCount > 0 ? 'danger' : 'default',
-              },
-              { id: 'checkout', label: 'Mã QR Check-out', icon: LogOut },
-            ]}
+            tabs={tabItems}
           />
         </div>
       </header>
 
       {/* Main Tab Content — lazy-mounted on first visit and kept alive for instant switching */}
       <main className="max-w-7xl mx-auto">
-        {visitedTabs.has('attendance') && (
+        {!isTechnician && visitedTabs.has('attendance') && (
           <div className={activeTab === 'attendance' ? 'block' : 'hidden'}>
             <AttendancePortalClient />
           </div>
         )}
-        {visitedTabs.has('registration') && (
+        {!isTechnician && visitedTabs.has('registration') && (
           <div className={activeTab === 'registration' ? 'block' : 'hidden'}>
             <QRPortalClient onPendingCountChange={setPendingRegistrationCount} />
+          </div>
+        )}
+        {!isTechnician && visitedTabs.has('checkout_approval') && (
+          <div className={activeTab === 'checkout_approval' ? 'block' : 'hidden'}>
+            {/* Collapsible QR Check-out & Poster Generator (unified with Approval Panel) */}
+            <div className="px-4 md:px-6 pt-4 md:pt-5 max-w-7xl mx-auto">
+              <div className="bg-surf border border-bdr rounded-xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowCheckoutQrBox(prev => !prev)}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-act/60 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 text-left">
+                    <div className="w-8 h-8 rounded-lg tint-wn border border-wn/30 flex items-center justify-center shrink-0">
+                      <QrCode size={16} className="text-wn" />
+                    </div>
+                    <div>
+                      <p className="text-xs sm:text-sm font-bold text-tx">
+                        Mã QR Check-out &amp; In Poster (theo toàn KTX hoặc từng Dãy)
+                      </p>
+                      <p className="text-[11px] text-mu">
+                        {showCheckoutQrBox
+                          ? 'Thu gọn khung mã QR để tập trung duyệt danh sách bên dưới'
+                          : 'Bấm để mở mã QR, tải ảnh PNG, sao chép link hoặc in poster dán tại bảng tin'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-wn shrink-0">
+                    <span>{showCheckoutQrBox ? 'Thu gọn' : 'Mở mã QR'}</span>
+                    {showCheckoutQrBox ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  </span>
+                </button>
+                {showCheckoutQrBox && (
+                  <div className="p-4 pt-1 border-t border-bdr">
+                    <CheckoutPortalClient embedded />
+                  </div>
+                )}
+              </div>
+            </div>
+            <CheckoutApprovalPanel onCountChange={setPendingCheckoutCount} />
           </div>
         )}
         {visitedTabs.has('bed_inspect') && (
@@ -184,16 +297,6 @@ export default function QRPortalTabsWrapper() {
         {visitedTabs.has('issue_qr') && (
           <div className={activeTab === 'issue_qr' ? 'block' : 'hidden'}>
             <RoomIssueQrPortalTab />
-          </div>
-        )}
-        {visitedTabs.has('checkout_approval') && (
-          <div className={activeTab === 'checkout_approval' ? 'block' : 'hidden'}>
-            <CheckoutApprovalPanel onCountChange={setPendingCheckoutCount} />
-          </div>
-        )}
-        {visitedTabs.has('checkout') && (
-          <div className={activeTab === 'checkout' ? 'block' : 'hidden'}>
-            <CheckoutPortalClient onOpenApprovalTab={() => handleTabChange('checkout_approval')} />
           </div>
         )}
       </main>

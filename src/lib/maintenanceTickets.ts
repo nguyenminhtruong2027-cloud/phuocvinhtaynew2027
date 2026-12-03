@@ -1,5 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
-import { normalizeRoomLabel } from '@/lib/facilityCapacity';
+import { extractRoomNumber, normalizeRoomLabel } from '@/lib/facilityCapacity';
 
 export type TicketCategory =
   | 'ac'
@@ -78,7 +78,8 @@ export function buildRoomIssueQrUrl(
   const params = new URLSearchParams();
   if (ktx.trim()) params.set('ktx', ktx.trim());
   if (day.trim()) params.set('day', day.trim());
-  if (room.trim()) params.set('phong', normalizeRoomLabel(room) || room.trim());
+  const cleanRoom = extractRoomNumber(room) || room.trim();
+  if (cleanRoom) params.set('phong', cleanRoom);
   return `${base}/report-issue?${params.toString()}`;
 }
 
@@ -140,6 +141,101 @@ export async function fetchMaintenanceTickets(opts?: {
   };
 }
 
+export interface PublicRoomActiveTicket {
+  ticket_code: string;
+  category: TicketCategory;
+  priority: TicketPriority;
+  status: 'open' | 'in_progress';
+  description: string;
+  assigned_to_name: string | null;
+  created_at: string;
+  started_at: string | null;
+}
+
+export interface PublicTicketStatusResult {
+  ticket_code: string;
+  ktx: string;
+  day: string;
+  phong_so: string;
+  category: TicketCategory;
+  priority: TicketPriority;
+  status: TicketStatus;
+  description: string;
+  assigned_to_name: string | null;
+  resolved_by_name: string | null;
+  resolution_note: string | null;
+  created_at: string;
+  started_at: string | null;
+  resolved_at: string | null;
+}
+
+export async function fetchPublicRoomActiveTickets(
+  ktx: string,
+  day: string,
+  phongSo: string
+): Promise<{ tickets: PublicRoomActiveTicket[]; rpcUnavailable: boolean }> {
+  const cleanKtx = ktx.trim();
+  const cleanDay = day.trim();
+  const cleanPhong = (extractRoomNumber(phongSo) || phongSo).trim();
+  if (!cleanKtx || !cleanDay || !cleanPhong) {
+    return { tickets: [], rpcUnavailable: false };
+  }
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('lookup_public_room_tickets', {
+    p_ktx: cleanKtx,
+    p_day: cleanDay,
+    p_phong_so: cleanPhong,
+  });
+  if (error) {
+    const code = String(error.code || '');
+    const msg = String(error.message || '').toLowerCase();
+    if (
+      code === 'PGRST202' ||
+      code === '42883' ||
+      msg.includes('lookup_public_room_tickets') ||
+      msg.includes('could not find the function')
+    ) {
+      return { tickets: [], rpcUnavailable: true };
+    }
+    return { tickets: [], rpcUnavailable: false };
+  }
+  return {
+    tickets: (Array.isArray(data) ? data : []) as PublicRoomActiveTicket[],
+    rpcUnavailable: false,
+  };
+}
+
+export async function lookupPublicTicketStatus(
+  ticketCode: string
+): Promise<{ ticket: PublicTicketStatusResult | null; rpcUnavailable: boolean }> {
+  const code = ticketCode.trim().toUpperCase();
+  if (code.length < 4) {
+    return { ticket: null, rpcUnavailable: false };
+  }
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('lookup_public_ticket_status', {
+    p_ticket_code: code,
+  });
+  if (error) {
+    const errCode = String(error.code || '');
+    const msg = String(error.message || '').toLowerCase();
+    if (
+      errCode === 'PGRST202' ||
+      errCode === '42883' ||
+      msg.includes('lookup_public_ticket_status') ||
+      msg.includes('could not find the function')
+    ) {
+      return { ticket: null, rpcUnavailable: true };
+    }
+    throw new Error(error.message || 'Không thể tra cứu mã phiếu.');
+  }
+  const rows = (Array.isArray(data) ? data : []) as PublicTicketStatusResult[];
+  return {
+    ticket: rows[0] || null,
+    rpcUnavailable: false,
+  };
+}
+
 export async function submitPublicMaintenanceTicket(input: {
   ktx: string;
   day: string;
@@ -152,7 +248,7 @@ export async function submitPublicMaintenanceTicket(input: {
 }): Promise<{ ticketCode: string; duplicate: boolean }> {
   const ktx = input.ktx.trim().slice(0, 120);
   const day = input.day.trim().slice(0, 80);
-  const phong = (normalizeRoomLabel(input.phong_so) || input.phong_so).trim().slice(0, 60);
+  const phong = (extractRoomNumber(input.phong_so) || input.phong_so).trim().slice(0, 60);
   const desc = input.description.trim().slice(0, 600);
   const reporterName = (input.reporter_name || '').trim().slice(0, 120);
   const reporterPhone = (input.reporter_phone || '').trim().slice(0, 30);

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   Wrench,
@@ -21,21 +21,35 @@ import {
   Phone,
   User,
   Edit3,
+  Clock,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  Info,
 } from 'lucide-react';
 import {
   TICKET_CATEGORIES,
   TICKET_CATEGORY_META,
   TicketCategory,
   TicketPriority,
+  PublicRoomActiveTicket,
+  PublicTicketStatusResult,
+  fetchPublicRoomActiveTickets,
+  lookupPublicTicketStatus,
   submitPublicMaintenanceTicket,
 } from '@/lib/maintenanceTickets';
 import { useKtxStructure } from '@/lib/ktxStructure';
 import {
   FacilityItem,
+  extractRoomNumber,
   fetchFacilitiesList,
   formatRoomDisplay,
-  normalizeRoomLabel,
 } from '@/lib/facilityCapacity';
+import {
+  DayOrderMap,
+  fetchDayOrderMap,
+  resolveOrderedDaysForKtx,
+} from '@/lib/dayOrder';
 import { naturalSortCompare } from '@/data/workers';
 
 const CATEGORY_ICONS: Record<TicketCategory, React.ComponentType<{ size?: number; className?: string }>> = {
@@ -58,17 +72,57 @@ const QUICK_SUGGESTIONS: Record<TicketCategory, string[]> = {
   other: ['Cần kiểm tra thiết bị phòng'],
 };
 
+function formatShortVnTime(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+  });
+}
+
+function TicketStatusPill({ status }: { status: 'open' | 'in_progress' | 'resolved' }) {
+  if (status === 'resolved') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-okbg text-ok border border-ok2/35 text-[11px] font-bold">
+        <CheckCircle2 size={11} />
+        Đã hoàn thành
+      </span>
+    );
+  }
+  if (status === 'in_progress') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-pri/15 text-lnk border border-pri2/35 text-[11px] font-bold">
+        <Wrench size={11} />
+        KTV đang xử lý
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md tint-wn text-wn border border-wn/35 text-[11px] font-bold">
+      <Clock size={11} />
+      Chờ KTV tiếp nhận
+    </span>
+  );
+}
+
 function ReportIssueContent() {
   const searchParams = useSearchParams();
   const { ktxGroups } = useKtxStructure();
 
   const paramKtx = (searchParams.get('ktx') || '').trim();
   const paramDay = (searchParams.get('day') || '').trim();
-  const paramPhong = normalizeRoomLabel(searchParams.get('phong') || searchParams.get('room') || '');
+  const rawParamPhong = (searchParams.get('phong') || searchParams.get('room') || '').trim();
+  const paramPhong = rawParamPhong ? (extractRoomNumber(rawParamPhong) || rawParamPhong) : '';
+  const paramTrackCode = (searchParams.get('code') || '').trim().toUpperCase();
 
   const hasPrefilledRoom = Boolean(paramKtx && paramDay && paramPhong);
 
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
+  const [dayOrderMap, setDayOrderMap] = useState<DayOrderMap>({});
   const [editingLocation, setEditingLocation] = useState(!hasPrefilledRoom);
 
   const [ktx, setKtx] = useState(paramKtx || 'KTX Phước Vĩnh Tây');
@@ -80,6 +134,18 @@ function ReportIssueContent() {
   const [description, setDescription] = useState('');
   const [reporterName, setReporterName] = useState('');
   const [reporterPhone, setReporterPhone] = useState('');
+
+  // Live active tickets in selected room (prevent duplicate reports)
+  const [roomActiveTickets, setRoomActiveTickets] = useState<PublicRoomActiveTicket[]>([]);
+  const [loadingRoomTickets, setLoadingRoomTickets] = useState(false);
+
+  // Ticket progress lookup by code
+  const [lookupOpen, setLookupOpen] = useState(Boolean(paramTrackCode));
+  const [lookupCode, setLookupCode] = useState(paramTrackCode);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupResult, setLookupResult] = useState<PublicTicketStatusResult | null>(null);
+  const [lookupSearched, setLookupSearched] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -101,10 +167,66 @@ function ReportIssueContent() {
         }
       })
       .catch(() => {});
+    fetchDayOrderMap()
+      .then(map => {
+        if (active && map) setDayOrderMap(map);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
+
+  const refreshRoomTickets = useCallback(async (k: string, d: string, p: string) => {
+    if (!k.trim() || !d.trim() || !p.trim()) {
+      setRoomActiveTickets([]);
+      return;
+    }
+    setLoadingRoomTickets(true);
+    try {
+      const res = await fetchPublicRoomActiveTickets(k, d, p);
+      setRoomActiveTickets(res.tickets);
+    } catch {
+      setRoomActiveTickets([]);
+    } finally {
+      setLoadingRoomTickets(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRoomTickets(ktx, day, phongSo);
+  }, [ktx, day, phongSo, refreshRoomTickets]);
+
+  const handleLookupTicket = useCallback(async (rawCode: string) => {
+    const clean = rawCode.trim().toUpperCase();
+    setLookupError(null);
+    setLookupResult(null);
+    setLookupSearched(false);
+    if (clean.length < 4) {
+      setLookupError('Vui lòng nhập mã phiếu hợp lệ (VD: BT-0312-A1B2).');
+      return;
+    }
+    setLookupBusy(true);
+    try {
+      const res = await lookupPublicTicketStatus(clean);
+      setLookupSearched(true);
+      if (res.rpcUnavailable) {
+        setLookupError('Tính năng tra cứu mã phiếu cần Quản trị viên chạy bản SQL cập nhật mới nhất.');
+        return;
+      }
+      setLookupResult(res.ticket);
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : 'Không thể tra cứu mã phiếu.');
+    } finally {
+      setLookupBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (paramTrackCode) {
+      void handleLookupTicket(paramTrackCode);
+    }
+  }, [paramTrackCode, handleLookupTicket]);
 
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
@@ -128,16 +250,16 @@ function ReportIssueContent() {
         if (f.day) set.add(f.day);
       });
     if (day) set.add(day);
-    return Array.from(set).sort(naturalSortCompare);
-  }, [ktxGroups, facilities, ktx, day]);
+    return resolveOrderedDaysForKtx(ktx, Array.from(set), dayOrderMap);
+  }, [ktxGroups, facilities, ktx, day, dayOrderMap]);
 
   const roomOptions = useMemo(() => {
     const set = new Set<string>();
     facilities
       .filter(f => (!ktx || f.ktx === ktx) && (!day || f.day === day))
       .forEach(f => {
-        const norm = normalizeRoomLabel(f.phong_khu_vuc);
-        if (norm) set.add(norm);
+        const clean = extractRoomNumber(f.phong_khu_vuc) || (f.phong_khu_vuc || '').trim();
+        if (clean) set.add(clean);
       });
     if (phongSo) set.add(phongSo);
     return Array.from(set).sort(naturalSortCompare);
@@ -160,6 +282,11 @@ function ReportIssueContent() {
       setPhongSo(roomOptions[0]);
     }
   }, [phongSo, roomOptions]);
+
+  const matchingActiveCategoryTicket = useMemo(
+    () => roomActiveTickets.find(t => t.category === category) || null,
+    [roomActiveTickets, category]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -194,6 +321,7 @@ function ReportIssueContent() {
         phongSo,
         category,
       });
+      void refreshRoomTickets(ktx, day, phongSo);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi phiếu báo hỏng. Vui lòng thử lại.');
     } finally {
@@ -247,14 +375,30 @@ function ReportIssueContent() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleResetForm}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-pri hover:bg-pri2 text-white font-bold text-sm transition-colors cursor-pointer"
-          >
-            <RotateCcw size={16} />
-            <span>Báo thêm sự cố khác</span>
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const code = submittedResult.ticketCode;
+                setSubmittedResult(null);
+                setLookupOpen(true);
+                setLookupCode(code);
+                void handleLookupTicket(code);
+              }}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-xl bg-act hover:bg-bdg border border-bdr2 text-tx font-bold text-xs sm:text-sm transition-colors cursor-pointer"
+            >
+              <Search size={15} />
+              <span>Xem tiến độ phiếu</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleResetForm}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-xl bg-pri hover:bg-pri2 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer"
+            >
+              <RotateCcw size={15} />
+              <span>Báo sự cố khác</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -264,20 +408,111 @@ function ReportIssueContent() {
     <div className="min-h-screen bg-page py-5 px-3 sm:px-4">
       <div className="w-full max-w-lg mx-auto space-y-4">
         {/* Top Brand Card */}
-        <div className="rounded-2xl bg-surf border border-bdr2 shadow-sm p-4 sm:p-5 flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-500 flex items-center justify-center shrink-0">
-            <Wrench size={22} />
+        <div className="rounded-2xl bg-surf border border-bdr2 shadow-sm p-4 sm:p-5 space-y-3">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-500 flex items-center justify-center shrink-0">
+              <Wrench size={22} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-lnk">
+                KTX Phước Vĩnh Tây · Kỹ thuật &amp; Bảo trì
+              </p>
+              <h1 className="text-lg sm:text-xl font-extrabold text-tx leading-tight mt-0.5">
+                Báo Hỏng Thiết Bị Phòng / Khu Vực
+              </h1>
+              <p className="text-xs text-mu mt-0.5">
+                Không cần đăng nhập · Gửi trực tiếp đến Tổ kỹ thuật trong 10 giây
+              </p>
+            </div>
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-lnk">
-              KTX Phước Vĩnh Tây · Kỹ thuật & Bảo trì
-            </p>
-            <h1 className="text-lg sm:text-xl font-extrabold text-tx leading-tight mt-0.5">
-              Báo Hỏng Thiết Bị Phòng Ở
-            </h1>
-            <p className="text-xs text-mu mt-0.5">
-              Không cần đăng nhập · Gửi trực tiếp đến Tổ kỹ thuật trong 10 giây
-            </p>
+
+          {/* Toggle Ticket Progress Lookup */}
+          <div className="pt-2 border-t border-bdr">
+            <button
+              type="button"
+              onClick={() => setLookupOpen(prev => !prev)}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-act/70 hover:bg-act border border-bdr text-xs font-semibold text-tx transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Search size={13} className="text-lnk" />
+                <span>Đã gửi báo hỏng? Tra cứu tiến độ xử lý theo mã phiếu</span>
+              </span>
+              {lookupOpen ? <ChevronUp size={14} className="text-mu" /> : <ChevronDown size={14} className="text-mu" />}
+            </button>
+
+            {lookupOpen && (
+              <div className="mt-2.5 p-3 rounded-xl bg-page border border-bdr2 space-y-2.5">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={lookupCode}
+                    onChange={e => setLookupCode(e.target.value.toUpperCase())}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleLookupTicket(lookupCode);
+                      }
+                    }}
+                    placeholder="Nhập mã phiếu (VD: BT-0312-A1B2)"
+                    className="flex-1 px-3 py-2 rounded-lg bg-surf border border-bdr2 text-xs sm:text-sm font-mono uppercase text-tx placeholder:text-mu focus:outline-none focus:border-pri2"
+                  />
+                  <button
+                    type="button"
+                    disabled={lookupBusy}
+                    onClick={() => void handleLookupTicket(lookupCode)}
+                    className="px-3.5 py-2 rounded-lg bg-pri hover:bg-pri2 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+                  >
+                    {lookupBusy ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />}
+                    <span>Tra cứu</span>
+                  </button>
+                </div>
+
+                {lookupError && (
+                  <p className="text-xs text-dgr font-medium">{lookupError}</p>
+                )}
+
+                {lookupSearched && !lookupError && !lookupResult && (
+                  <p className="text-xs text-mu">
+                    Không tìm thấy phiếu mã <strong className="font-mono text-tx">{lookupCode}</strong>. Vui lòng kiểm tra lại chính xác mã phiếu.
+                  </p>
+                )}
+
+                {lookupResult && (
+                  <div className="rounded-lg bg-surf border border-bdr p-3 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-mono font-extrabold text-lnk">{lookupResult.ticket_code}</span>
+                      <TicketStatusPill status={lookupResult.status} />
+                    </div>
+                    <p className="font-semibold text-tx">
+                      {lookupResult.day} · {formatRoomDisplay(lookupResult.phong_so)} — {TICKET_CATEGORY_META[lookupResult.category]?.label || 'Sự cố khác'}
+                    </p>
+                    <p className="text-mu leading-relaxed">{lookupResult.description}</p>
+                    <div className="pt-1.5 border-t border-bdr space-y-1 text-[11px] text-mu">
+                      <p>Gửi lúc: <strong className="text-tx">{formatShortVnTime(lookupResult.created_at)}</strong></p>
+                      {lookupResult.assigned_to_name && (
+                        <p>
+                          KTV phụ trách: <strong className="text-tx">{lookupResult.assigned_to_name}</strong>
+                          {lookupResult.started_at ? ` (tiếp nhận ${formatShortVnTime(lookupResult.started_at)})` : ''}
+                        </p>
+                      )}
+                      {lookupResult.status === 'resolved' && (
+                        <>
+                          <p className="text-ok font-semibold">
+                            Hoàn thành lúc {formatShortVnTime(lookupResult.resolved_at)}
+                            {lookupResult.resolved_by_name ? ` bởi ${lookupResult.resolved_by_name}` : ''}
+                          </p>
+                          {lookupResult.resolution_note && (
+                            <p className="text-tx bg-okbg/60 border border-ok2/25 rounded px-2 py-1 mt-1">
+                              Kết quả xử lý: {lookupResult.resolution_note}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -287,7 +522,7 @@ function ReportIssueContent() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-mu">
                 <MapPin size={14} className="text-lnk" />
-                <span>Vị trí phòng gặp sự cố</span>
+                <span>Vị trí phòng / khu vực gặp sự cố</span>
               </div>
               {hasPrefilledRoom && !editingLocation && (
                 <button
@@ -342,7 +577,7 @@ function ReportIssueContent() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-mu block mb-1">Dãy nhà</label>
+                  <label className="text-xs font-semibold text-mu block mb-1">Dãy / Khu vực</label>
                   <select
                     value={day}
                     onChange={e => {
@@ -362,7 +597,7 @@ function ReportIssueContent() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-mu block mb-1">Phòng số</label>
+                  <label className="text-xs font-semibold text-mu block mb-1">Phòng / Điểm</label>
                   {roomOptions.length > 0 ? (
                     <select
                       value={phongSo}
@@ -390,6 +625,46 @@ function ReportIssueContent() {
                 </div>
               </div>
             )}
+
+            {/* Active open/in-progress tickets in this room */}
+            {loadingRoomTickets && (
+              <div className="flex items-center gap-2 text-xs text-mu pt-1">
+                <Loader2 size={12} className="animate-spin" />
+                <span>Đang kiểm tra các sự cố đang xử lý tại vị trí này...</span>
+              </div>
+            )}
+
+            {!loadingRoomTickets && roomActiveTickets.length > 0 && (
+              <div className="rounded-xl tint-wn border border-wn/35 p-3 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-wn">
+                  <Info size={14} className="shrink-0" />
+                  <span>
+                    Vị trí này hiện có {roomActiveTickets.length} sự cố đang chờ/đang sửa (không cần báo trùng):
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {roomActiveTickets.map(t => (
+                    <div
+                      key={t.ticket_code}
+                      className="rounded-lg bg-surf/90 border border-bdr px-2.5 py-2 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-bold text-tx">
+                          {TICKET_CATEGORY_META[t.category]?.shortLabel || 'Khác'}{' '}
+                          <span className="font-mono text-[11px] font-normal text-mu">({t.ticket_code})</span>
+                        </span>
+                        <TicketStatusPill status={t.status} />
+                      </div>
+                      <p className="text-[11px] text-mu line-clamp-2">{t.description}</p>
+                      <p className="text-[10px] text-ic">
+                        Báo lúc {formatShortVnTime(t.created_at)}
+                        {t.assigned_to_name ? ` · KTV: ${t.assigned_to_name}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Category Picker */}
@@ -402,12 +677,13 @@ function ReportIssueContent() {
                 const Icon = CATEGORY_ICONS[cat];
                 const meta = TICKET_CATEGORY_META[cat];
                 const active = category === cat;
+                const alreadyOpen = roomActiveTickets.some(t => t.category === cat);
                 return (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => setCategory(cat)}
-                    className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    className={`relative flex items-start gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       active
                         ? 'bg-pri/12 border-pri2 text-tx shadow-sm'
                         : 'bg-page/70 border-bdr text-nav hover:bg-act hover:text-tx'
@@ -422,12 +698,24 @@ function ReportIssueContent() {
                     </span>
                     <div className="min-w-0">
                       <p className="text-xs font-bold leading-snug">{meta.shortLabel}</p>
-                      <p className="text-[11px] text-mu leading-tight mt-0.5 line-clamp-2">{meta.hint}</p>
+                      <p className="text-[11px] text-mu leading-tight mt-0.5 line-clamp-2">
+                        {alreadyOpen ? 'Đang có phiếu xử lý' : meta.hint}
+                      </p>
                     </div>
                   </button>
                 );
               })}
             </div>
+
+            {matchingActiveCategoryTicket && (
+              <div className="rounded-xl bg-act border border-wn/40 px-3 py-2 text-xs text-wn font-medium flex items-start gap-2">
+                <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                <span>
+                  Hạng mục <strong>{TICKET_CATEGORY_META[category].shortLabel}</strong> đã có phiếu{' '}
+                  <strong className="font-mono">{matchingActiveCategoryTicket.ticket_code}</strong> đang mở. Chỉ gửi thêm nếu đây là sự cố khác.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Priority + Description */}

@@ -29,6 +29,7 @@ import {
   FileSpreadsheet,
   Calendar,
   ShieldAlert,
+  MapPin,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -73,6 +74,7 @@ import {
 } from '@/lib/workerDeletionIntegrity';
 import { Worker } from '@/data/workers';
 import { suggestOptimalRooms } from '@/lib/smartRoomAssign';
+import { isDiningZoneLabel } from '@/lib/dayOrder';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function toValidWorkerUuid(candidate?: string | null): string {
@@ -1050,12 +1052,48 @@ function DeleteConfirmModal({
   );
 }
 
-function QRCodeDisplay({ url }: { url: string }) {
+function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
+  const { ktxGroups } = useKtxStructure();
   const [copied, setCopied] = useState(false);
   const [paperSize, setPaperSize] = useState<PosterPaperSize>('A4');
+  const [prefillKtx, setPrefillKtx] = useState('');
+  const [prefillDay, setPrefillDay] = useState('');
+
+  const ktxOptions = useMemo(
+    () =>
+      Array.from(new Set(ktxGroups.map(g => g.ktx).filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
+      ),
+    [ktxGroups]
+  );
+
+  const dayOptions = useMemo(() => {
+    if (!prefillKtx) return [];
+    const group = ktxGroups.find(g => g.ktx === prefillKtx);
+    return (group?.days || [])
+      .filter(d => d && !isDiningZoneLabel(d))
+      .sort((a, b) => a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' }));
+  }, [ktxGroups, prefillKtx]);
+
+  const registerPath = useMemo(() => {
+    const params = new URLSearchParams();
+    if (prefillKtx.trim()) params.set('ktx', prefillKtx.trim());
+    if (prefillDay.trim()) params.set('day', prefillDay.trim());
+    const qs = params.toString();
+    return qs ? `/register?${qs}` : '/register';
+  }, [prefillKtx, prefillDay]);
+
+  const url = baseOrigin ? `${baseOrigin}${registerPath}` : registerPath;
+  const scopeLabel = !prefillKtx
+    ? 'Toàn hệ thống KTX'
+    : !prefillDay
+      ? prefillKtx
+      : `${prefillKtx} · ${prefillDay}`;
 
   const handleDownload = async () => {
-    const ok = await downloadQrPng(url, 'qr-dang-ky-cu-tru.png', 640);
+    const suffix = [prefillKtx, prefillDay].filter(Boolean).join('_').replace(/\s+/g, '_');
+    const filename = suffix ? `qr-dang-ky-${suffix}.png` : 'qr-dang-ky-cu-tru.png';
+    const ok = await downloadQrPng(url, filename, 640);
     if (!ok) toast.error('Không thể tạo file ảnh QR.');
     else toast.success('Đã tải ảnh QR đăng ký cư trú.');
   };
@@ -1074,13 +1112,19 @@ function QRCodeDisplay({ url }: { url: string }) {
       url,
       paperSize: size,
       badgeText: 'Tiếp nhận công nhân mới',
-      title: 'Đăng Ký Cư Trú Ký Túc Xá',
+      title: prefillDay ? `Đăng Ký Cư Trú — ${prefillDay}` : 'Đăng Ký Cư Trú Ký Túc Xá',
       subtitle:
         'Công nhân mới vào lưu trú vui lòng quét mã QR bên dưới để khai báo thông tin cá nhân, đơn vị công tác và vị trí phòng ở.',
+      metaLine: prefillKtx ? `Khu vực áp dụng: ${scopeLabel} (điền sẵn khi quét)` : undefined,
       accentHex: '#1d4ed8',
       steps: [
         { title: 'Quét mã QR', detail: 'Dùng Camera điện thoại hoặc Zalo quét mã niêm yết tại cổng / văn phòng KTX.' },
-        { title: 'Khai báo hồ sơ', detail: 'Điền đầy đủ Họ tên, CCCD, SĐT, đơn vị và phòng/giường dự kiến.' },
+        {
+          title: 'Khai báo hồ sơ',
+          detail: prefillDay
+            ? `Hệ thống đã chọn sẵn ${scopeLabel}, chỉ cần quét CCCD và chọn phòng/giường.`
+            : 'Quét CCCD gắn chip hoặc điền đầy đủ Họ tên, SĐT, đơn vị và phòng/giường dự kiến.',
+        },
         { title: 'Chờ duyệt nhận phòng', detail: 'Ban quản lý đối chiếu và phê duyệt để đồng bộ sơ đồ giường.' },
       ],
       footerNote: 'Ban Quản Lý KTX Phước Vĩnh Tây · Vui lòng chuẩn bị sẵn CCCD khi làm thủ tục nhận phòng',
@@ -1133,13 +1177,64 @@ function QRCodeDisplay({ url }: { url: string }) {
             <p className="text-xs font-semibold text-wn">Mã tiếp nhận công nhân mới</p>
             <h3 className="font-bold text-base text-tx mt-0.5">Mã QR Đăng Ký Cư Trú Trực Tuyến</h3>
             <p className="text-xs text-mu mt-1 leading-relaxed">
-              Niêm yết mẫu poster khổ A4 hoặc A5 tại cổng bảo vệ hoặc văn phòng KTX. Công nhân sử dụng Zalo hoặc camera điện thoại quét mã để khai báo họ tên, CCCD, phòng ở và đơn vị công tác.
+              Niêm yết poster tại cổng bảo vệ hoặc chọn sẵn KTX / Dãy bên dưới để in mã riêng cho từng dãy — công nhân quét là tự động điền sẵn vị trí.
             </p>
+          </div>
+
+          <div className="bg-page rounded-lg border border-bdr p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-tx inline-flex items-center gap-1.5">
+                <MapPin size={12} className="text-lnk" />
+                Điền sẵn KTX / Dãy cho mã QR (tùy chọn)
+              </span>
+              {(prefillKtx || prefillDay) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrefillKtx('');
+                    setPrefillDay('');
+                  }}
+                  className="text-[11px] text-lnk hover:underline font-semibold cursor-pointer"
+                >
+                  Dùng chung toàn KTX
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select
+                value={prefillKtx}
+                onChange={e => {
+                  setPrefillKtx(e.target.value);
+                  setPrefillDay('');
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr text-xs text-tx focus:outline-none focus:border-wn"
+              >
+                <option value="">Toàn hệ thống KTX (mặc định)</option>
+                {ktxOptions.map(k => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={prefillDay}
+                onChange={e => setPrefillDay(e.target.value)}
+                disabled={!prefillKtx}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr text-xs text-tx focus:outline-none focus:border-wn disabled:opacity-50"
+              >
+                <option value="">Tất cả Dãy trong KTX</option>
+                {dayOptions.map(d => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="bg-page rounded-lg border border-bdr p-3 space-y-2">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-mu">Đường dẫn đăng ký</span>
+              <span className="font-semibold text-mu">Đường dẫn đăng ký ({scopeLabel})</span>
               <button
                 type="button"
                 onClick={handleCopy}
@@ -1163,7 +1258,7 @@ function QRCodeDisplay({ url }: { url: string }) {
             </code>
             <div className="pt-0.5">
               <a
-                href="/register"
+                href={registerPath}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs text-wn hover:underline font-semibold"
@@ -1176,7 +1271,7 @@ function QRCodeDisplay({ url }: { url: string }) {
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2.5 gap-y-1 text-xs text-mu">
             <span className="text-ok font-medium">Tiếp nhận trực tuyến 24/7</span>
             <span aria-hidden="true">·</span>
-            <span>Tự động cảnh báo trùng CCCD/SĐT</span>
+            <span>Tự động chặn gửi trùng CCCD</span>
             <span aria-hidden="true">·</span>
             <span>Đồng bộ sơ đồ giường ngay khi duyệt</span>
           </div>
@@ -1197,7 +1292,7 @@ export default function QRPortalClient({
   const [processing, setProcessing] = useState<string | null>(null);
   const [detailReg, setDetailReg] = useState<WorkerRegistration | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [registerUrl, setRegisterUrl] = useState('/register');
+  const [registerOrigin, setRegisterOrigin] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<WorkerRegistration | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -1223,7 +1318,7 @@ export default function QRPortalClient({
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      setRegisterUrl(`${window.location.origin}/register`);
+      setRegisterOrigin(window.location.origin);
     }
     let active = true;
     fetchFacilitiesList()
@@ -2146,7 +2241,7 @@ export default function QRPortalClient({
       )}
 
       {/* QR Code Section */}
-      <QRCodeDisplay url={registerUrl} />
+      <QRCodeDisplay baseOrigin={registerOrigin} />
 
       {/* DẢI SỐ LIỆU TỔNG QUAN LIỀN KHỐI (Requirement: Segmented stats strip, NO separate floating cards) */}
       <div className="bg-surf border border-bdr rounded-md grid grid-cols-3 divide-x divide-bdr overflow-hidden">

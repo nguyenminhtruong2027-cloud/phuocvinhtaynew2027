@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Download,
   Printer,
@@ -12,45 +12,79 @@ import {
   FileCheck2,
   ClipboardList,
   ArrowRight,
+  MapPin,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { printQrBulletinPoster, PosterPaperSize } from '@/lib/qrPosterPrint';
+import { useKtxStructure } from '@/lib/ktxStructure';
+import { isDiningZoneLabel } from '@/lib/dayOrder';
+import { naturalSortCompare } from '@/data/workers';
 
 export default function CheckoutPortalClient({
   onOpenApprovalTab,
+  embedded = false,
 }: {
   onOpenApprovalTab?: () => void;
+  embedded?: boolean;
 }) {
+  const { ktxGroups } = useKtxStructure();
   const [isMounted, setIsMounted] = useState(false);
-  const [checkoutUrl, setCheckoutUrl] = useState('/checkout');
+  const [origin, setOrigin] = useState('');
+  const [selectedKtx, setSelectedKtx] = useState('');
+  const [selectedDay, setSelectedDay] = useState('');
   const [copied, setCopied] = useState(false);
   const [paperSize, setPaperSize] = useState<PosterPaperSize>('A4');
 
   useEffect(() => {
     setIsMounted(true);
     if (typeof window !== 'undefined') {
-      setCheckoutUrl(`${window.location.origin}/checkout`);
+      setOrigin(window.location.origin);
     }
   }, []);
 
+  const ktxOptions = useMemo(() => {
+    return Array.from(new Set(ktxGroups.map(g => g.ktx).filter(Boolean))).sort(naturalSortCompare);
+  }, [ktxGroups]);
+
+  const dayOptions = useMemo(() => {
+    if (!selectedKtx) return [];
+    const group = ktxGroups.find(g => g.ktx === selectedKtx);
+    return (group?.days || [])
+      .filter(d => d && !isDiningZoneLabel(d))
+      .sort(naturalSortCompare);
+  }, [ktxGroups, selectedKtx]);
+
+  const checkoutPath = useMemo(() => {
+    const params = new URLSearchParams();
+    if (selectedKtx.trim()) params.set('ktx', selectedKtx.trim());
+    if (selectedDay.trim()) params.set('day', selectedDay.trim());
+    const qs = params.toString();
+    return qs ? `/checkout?${qs}` : '/checkout';
+  }, [selectedKtx, selectedDay]);
+
+  const checkoutUrl = useMemo(() => {
+    return origin ? `${origin}${checkoutPath}` : checkoutPath;
+  }, [origin, checkoutPath]);
+
+  const scopeLabel = useMemo(() => {
+    if (!selectedKtx) return 'Toàn hệ thống KTX';
+    if (!selectedDay) return selectedKtx;
+    return `${selectedKtx} · ${selectedDay}`;
+  }, [selectedKtx, selectedDay]);
+
   if (!isMounted) {
     return (
-      <div className="p-4 md:p-6 space-y-4 max-w-7xl mx-auto animate-pulse" suppressHydrationWarning>
-        <div className="h-10 w-64 bg-surf border border-bdr rounded" />
-        <div className="h-64 bg-surf border border-bdr rounded-md" />
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          <div className="h-24 bg-surf border border-bdr rounded" />
-          <div className="h-24 bg-surf border border-bdr rounded" />
-          <div className="h-24 bg-surf border border-bdr rounded" />
-          <div className="h-24 bg-surf border border-bdr rounded" />
-        </div>
+      <div className={embedded ? 'space-y-4 animate-pulse' : 'p-4 md:p-6 space-y-4 max-w-7xl mx-auto animate-pulse'} suppressHydrationWarning>
+        <div className="h-56 bg-surf border border-bdr rounded-xl" />
       </div>
     );
   }
 
   const handleDownload = async () => {
-    const ok = await downloadQrPng(checkoutUrl, 'qr-check-out-ktx.png', 640);
+    const suffix = [selectedKtx, selectedDay].filter(Boolean).join('_').replace(/\s+/g, '_');
+    const filename = suffix ? `qr-check-out-${suffix}.png` : 'qr-check-out-ktx.png';
+    const ok = await downloadQrPng(checkoutUrl, filename, 640);
     if (!ok) toast.error('Không thể tạo file ảnh QR.');
     else toast.success('Đã tải ảnh QR Check-out.');
   };
@@ -60,9 +94,12 @@ export default function CheckoutPortalClient({
       url: checkoutUrl,
       paperSize: size,
       badgeText: 'Thủ tục dọn ra & trả phòng',
-      title: 'Khai Báo Check-out Ký Túc Xá',
+      title: selectedDay
+        ? `Khai Báo Check-out — ${selectedDay}`
+        : 'Khai Báo Check-out Ký Túc Xá',
       subtitle:
         'Công nhân rời ký túc xá vui lòng quét mã QR bên dưới để khai báo trả phòng, hoàn trả giường và bàn giao cơ sở vật chất.',
+      metaLine: selectedKtx ? `Khu vực áp dụng: ${scopeLabel} (điền sẵn khi quét)` : undefined,
       accentHex: '#b45309',
       steps: [
         {
@@ -71,7 +108,9 @@ export default function CheckoutPortalClient({
         },
         {
           title: 'Xác nhận vị trí',
-          detail: 'Điền Mã NV / Họ tên, số phòng, giường đang lưu trú và lý do dọn ra.',
+          detail: selectedDay
+            ? `Hệ thống đã chọn sẵn ${scopeLabel}, chỉ cần chọn số phòng và tên công nhân.`
+            : 'Chọn KTX, Dãy, Phòng đang lưu trú và xác nhận tên công nhân, lý do dọn ra.',
         },
         {
           title: 'Bàn giao & phê duyệt',
@@ -94,32 +133,33 @@ export default function CheckoutPortalClient({
   };
 
   return (
-    <div className="p-4 md:p-6 space-y-4 max-w-7xl mx-auto font-sans">
-      {/* Header bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-bdr">
-        <div>
-          <h1 className="text-lg md:text-xl font-bold tracking-tight text-tx">
-            Mã QR Check-out &amp; Bàn Giao Phòng
-          </h1>
-          <p className="text-xs text-mu mt-0.5">
-            Mã tiếp nhận khai báo dọn ra khỏi KTX để bảo vệ và ban quản trị đối chiếu bàn giao, giải phóng chỗ ở
-          </p>
+    <div className={embedded ? 'space-y-4 font-sans' : 'p-4 md:p-6 space-y-4 max-w-7xl mx-auto font-sans'}>
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-bdr">
+          <div>
+            <h1 className="text-lg md:text-xl font-bold tracking-tight text-tx">
+              Mã QR Check-out &amp; Bàn Giao Phòng
+            </h1>
+            <p className="text-xs text-mu mt-0.5">
+              Mã tiếp nhận khai báo dọn ra khỏi KTX để bảo vệ và ban quản trị đối chiếu bàn giao, giải phóng chỗ ở
+            </p>
+          </div>
+          {onOpenApprovalTab && (
+            <button
+              type="button"
+              onClick={onOpenApprovalTab}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-bdr bg-surf hover:bg-act text-tx rounded-lg text-xs font-semibold transition-colors cursor-pointer w-fit whitespace-nowrap shrink-0"
+            >
+              <span>Mở danh sách Duyệt Check-out</span>
+              <ArrowRight size={13} />
+            </button>
+          )}
         </div>
-        {onOpenApprovalTab && (
-          <button
-            type="button"
-            onClick={onOpenApprovalTab}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-bdr bg-surf hover:bg-act text-tx rounded-lg text-xs font-semibold transition-colors cursor-pointer w-fit whitespace-nowrap shrink-0"
-          >
-            <span>Mở danh sách Duyệt Check-out</span>
-            <ArrowRight size={13} />
-          </button>
-        )}
-      </div>
+      )}
 
       {/* Main QR Card */}
-      <div className="bg-surf border border-bdr rounded-xl p-5">
-        <div className="flex flex-col sm:flex-row items-center gap-6">
+      <div className="bg-surf border border-bdr rounded-xl p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row items-center gap-5 sm:gap-6">
           <div className="shrink-0 flex flex-col items-center gap-2.5 w-44">
             <div className="p-2.5 border border-bdr bg-white rounded-lg">
               <QrCodeImage
@@ -170,17 +210,71 @@ export default function CheckoutPortalClient({
             <div>
               <p className="text-xs font-semibold text-wn">Cổng dọn ra trực tuyến</p>
               <h2 className="font-bold text-base text-tx mt-0.5">
-                Khai Báo Check-out &amp; Bàn Giao Cơ Sở Vật Chất
+                Mã QR Check-out &amp; Bàn Giao Cơ Sở Vật Chất
               </h2>
               <p className="text-xs text-mu mt-1 leading-relaxed">
-                In mẫu poster khổ A4 hoặc A5 và niêm yết tại văn phòng quản lý, cổng kiểm soát hoặc bảng tin các dãy. Công nhân quét mã để điền thông tin trả phòng và xác nhận lý do rời KTX.
+                Có thể in mã QR chung toàn KTX hoặc chọn sẵn KTX / Dãy để niêm yết riêng tại bảng tin từng dãy — công nhân quét mã sẽ được điền sẵn khu vực đang ở.
               </p>
+            </div>
+
+            {/* Optional KTX / Day prefill selector */}
+            <div className="bg-page rounded-lg border border-bdr p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-tx inline-flex items-center gap-1.5">
+                  <MapPin size={12} className="text-wn" />
+                  Điền sẵn khu vực cho mã QR (tùy chọn)
+                </span>
+                {(selectedKtx || selectedDay) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedKtx('');
+                      setSelectedDay('');
+                    }}
+                    className="text-[11px] text-lnk hover:underline font-semibold cursor-pointer"
+                  >
+                    Dùng chung toàn KTX
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={selectedKtx}
+                  onChange={e => {
+                    setSelectedKtx(e.target.value);
+                    setSelectedDay('');
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr text-xs text-tx focus:outline-none focus:border-wn"
+                >
+                  <option value="">Toàn hệ thống KTX (mặc định)</option>
+                  {ktxOptions.map(k => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={selectedDay}
+                  onChange={e => setSelectedDay(e.target.value)}
+                  disabled={!selectedKtx}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr text-xs text-tx focus:outline-none focus:border-wn disabled:opacity-50"
+                >
+                  <option value="">Tất cả Dãy trong KTX</option>
+                  {dayOptions.map(d => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {/* URL Box */}
             <div className="bg-page rounded-lg border border-bdr p-3 space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-mu">Đường dẫn trả phòng</span>
+                <span className="font-semibold text-mu">
+                  Đường dẫn trả phòng ({scopeLabel})
+                </span>
                 <button
                   type="button"
                   onClick={handleCopyLink}
@@ -206,7 +300,7 @@ export default function CheckoutPortalClient({
 
               <div className="pt-0.5 flex flex-wrap items-center gap-x-4 gap-y-1">
                 <a
-                  href="/checkout"
+                  href={checkoutPath}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-xs text-tx hover:underline font-semibold"
@@ -217,7 +311,6 @@ export default function CheckoutPortalClient({
               </div>
             </div>
 
-            {/* Clean unboxed operational metadata */}
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2.5 gap-y-1 pt-0.5 text-xs text-mu">
               <span className="text-ok font-medium">Tiếp nhận trực tuyến 24/7</span>
               <span aria-hidden="true">·</span>
@@ -229,71 +322,53 @@ export default function CheckoutPortalClient({
         </div>
       </div>
 
-      {/* Step Guide Section */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-        {[
-          {
-            step: '01',
-            title: 'Quét mã QR',
-            desc: 'Công nhân quét mã QR bằng Camera điện thoại hoặc Zalo tại bảng tin KTX.',
-            icon: <ClipboardList className="text-wn" size={16} />,
-          },
-          {
-            step: '02',
-            title: 'Điền thông tin',
-            desc: 'Nhập Mã NV / Họ tên, xác nhận số phòng, giường và dãy nhà đang cư trú.',
-            icon: <FileCheck2 className="text-wn" size={16} />,
-          },
-          {
-            step: '03',
-            title: 'Bàn giao tài sản',
-            desc: 'Bàn giao nệm, chìa khóa và kiểm tra tình trạng cơ sở vật chất phòng ở.',
-            icon: <KeyRound className="text-wn" size={16} />,
-          },
-          {
-            step: '04',
-            title: 'Quản lý phê duyệt',
-            desc: 'Quản lý duyệt đơn trên tab "Duyệt Check-out" để hoàn trả chỗ trống tức thì.',
-            icon: <CheckCircle2 className="text-ok" size={16} />,
-          },
-        ].map((item) => (
-          <div
-            key={item.step}
-            className="bg-surf border border-bdr rounded-xl p-4 space-y-2"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-mono font-bold text-mu font-tabular">
-                Bước {item.step}
-              </span>
-              <div className="p-1.5 rounded-lg bg-page border border-bdr">{item.icon}</div>
-            </div>
-            <h3 className="font-bold text-tx text-sm">{item.title}</h3>
-            <p className="text-xs text-mu leading-relaxed">{item.desc}</p>
+      {!embedded && (
+        <>
+          {/* Step Guide Section */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+            {[
+              {
+                step: '01',
+                title: 'Quét mã QR',
+                desc: 'Công nhân quét mã QR bằng Camera điện thoại hoặc Zalo tại bảng tin KTX.',
+                icon: <ClipboardList className="text-wn" size={16} />,
+              },
+              {
+                step: '02',
+                title: 'Điền thông tin',
+                desc: 'Chọn phòng đang lưu trú và xác nhận họ tên, giường, lý do dọn ra.',
+                icon: <FileCheck2 className="text-wn" size={16} />,
+              },
+              {
+                step: '03',
+                title: 'Bàn giao tài sản',
+                desc: 'Bàn giao nệm, chìa khóa và kiểm tra tình trạng cơ sở vật chất phòng ở.',
+                icon: <KeyRound className="text-wn" size={16} />,
+              },
+              {
+                step: '04',
+                title: 'Quản lý phê duyệt',
+                desc: 'Quản lý bấm phê duyệt dọn ra để hoàn trả chỗ trống tức thì trên toàn hệ thống.',
+                icon: <CheckCircle2 className="text-ok" size={16} />,
+              },
+            ].map((item) => (
+              <div
+                key={item.step}
+                className="bg-surf border border-bdr rounded-xl p-4 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-mono font-bold text-mu font-tabular">
+                    Bước {item.step}
+                  </span>
+                  <div className="p-1.5 rounded-lg bg-page border border-bdr">{item.icon}</div>
+                </div>
+                <h3 className="font-bold text-tx text-sm">{item.title}</h3>
+                <p className="text-xs text-mu leading-relaxed">{item.desc}</p>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
-
-      {/* Notice Box */}
-      <div className="tint-wn border border-wn/40 rounded-xl p-4 text-xs text-tx leading-relaxed">
-        <p className="font-semibold text-wn mb-1">
-          Lưu ý nghiệp vụ dành cho Quản lý &amp; Bảo vệ KTX
-        </p>
-        <p className="text-tx/90">
-          Trước khi công nhân rời đi, người trực ca cần đối chiếu tài sản đã bàn giao (chìa khóa, nệm, thiết bị phòng). Khi thủ tục bàn giao đã hoàn tất, mở tab{' '}
-          {onOpenApprovalTab ? (
-            <button
-              type="button"
-              onClick={onOpenApprovalTab}
-              className="font-bold text-wn underline hover:opacity-80 cursor-pointer"
-            >
-              Duyệt Check-out
-            </button>
-          ) : (
-            <strong>&ldquo;Duyệt Check-out&rdquo;</strong>
-          )}{' '}
-          để bấm phê duyệt dọn ra, hệ thống sẽ tự động cập nhật số chỗ trống trên toàn bộ ký túc xá.
-        </p>
-      </div>
+        </>
+      )}
     </div>
   );
 }

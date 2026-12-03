@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { useKtxStructure, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
 import { fetchWorkerHierarchy, naturalCompare } from '@/lib/workerHierarchy';
+import { getVNDateString } from '@/lib/vnDate';
+import { extractRoomNumber } from '@/lib/facilityCapacity';
 import {
   LogOut,
   Building2,
@@ -114,12 +116,29 @@ export default function CheckoutPage() {
   const rpcLookupResidentsSupportedRef = useRef<boolean | null>(null);
   const residentReqSeqRef = useRef(0);
 
-  // Load hierarchy and initialize today's date
+  // Load hierarchy, URL prefill (?ktx=&day=&phong=), and initialize today's VN date
   useEffect(() => {
     setIsMounted(true);
+    let prefillKtx = '';
+    let prefillDay = '';
+    let prefillPhong = '';
+    if (typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        prefillKtx = normalizeKtxLabel((params.get('ktx') || '').trim());
+        prefillDay = normalizeDayLabel((params.get('day') || '').trim());
+        const rawPhong = (params.get('phong') || params.get('room') || '').trim();
+        prefillPhong = rawPhong ? (extractRoomNumber(rawPhong) || rawPhong) : '';
+      } catch {
+        // ignore invalid query params
+      }
+    }
     setForm(prev => ({
       ...prev,
-      ngay_ra: new Date().toISOString().split('T')[0],
+      ngay_ra: getVNDateString(),
+      ...(prefillKtx ? { ktx: prefillKtx } : {}),
+      ...(prefillDay ? { day: prefillDay } : {}),
+      ...(prefillPhong ? { phong_so: prefillPhong } : {}),
     }));
 
     let active = true;
@@ -166,8 +185,9 @@ export default function CheckoutPage() {
     const set = new Set<string>();
     (hierarchy.ktxList || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
     (ktxNames || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
+    if (form.ktx?.trim() && !isCustomKtx) set.add(form.ktx.trim());
     return Array.from(set).sort(naturalCompare);
-  }, [hierarchy.ktxList, ktxNames]);
+  }, [hierarchy.ktxList, ktxNames, form.ktx, isCustomKtx]);
 
   const availableDayList = useMemo(() => {
     const currentKtx = (form.ktx || '').trim();
@@ -178,8 +198,9 @@ export default function CheckoutPage() {
     if (daysFromHierarchy && daysFromHierarchy.length > 0) {
       daysFromHierarchy.forEach(d => { if (d?.trim()) set.add(d.trim()); });
     }
+    if (form.day?.trim() && !isCustomDay) set.add(form.day.trim());
     return Array.from(set).sort(naturalCompare);
-  }, [form.ktx, hierarchy.daysByKtx]);
+  }, [form.ktx, form.day, isCustomDay, hierarchy.daysByKtx]);
 
   const availableRoomList = useMemo(() => {
     const currentKtx = (form.ktx || '').trim();
@@ -188,8 +209,10 @@ export default function CheckoutPage() {
 
     const kdKey = `${currentKtx}__${currentDay}`;
     const rooms = hierarchy.roomsByKtxDay[kdKey] || [];
-    return Array.from(new Set(rooms.filter(Boolean))).sort(naturalCompare);
-  }, [form.ktx, form.day, hierarchy.roomsByKtxDay]);
+    const set = new Set(rooms.filter(Boolean));
+    if (form.phong_so?.trim() && !isCustomPhong) set.add(form.phong_so.trim());
+    return Array.from(set).sort(naturalCompare);
+  }, [form.ktx, form.day, form.phong_so, isCustomPhong, hierarchy.roomsByKtxDay]);
 
   // Load residents whenever (ktx, day, phong_so) changes
   useEffect(() => {
@@ -703,7 +726,7 @@ export default function CheckoutPage() {
                   day: '',
                   phong_so: '',
                   giuong: '',
-                  ngay_ra: new Date().toISOString().split('T')[0],
+                  ngay_ra: getVNDateString(),
                   ly_do: 'Hết hạn hợp đồng lao động',
                   ly_do_chi_tiet: '',
                   ban_giao_chia_khoa: true,

@@ -18,10 +18,15 @@ import { toast } from 'sonner';
 import { useKtxStructure } from '@/lib/ktxStructure';
 import {
   FacilityItem,
+  extractRoomNumber,
   fetchFacilitiesList,
   formatRoomDisplay,
-  normalizeRoomLabel,
 } from '@/lib/facilityCapacity';
+import {
+  DayOrderMap,
+  fetchDayOrderMap,
+  resolveOrderedDaysForKtx,
+} from '@/lib/dayOrder';
 import { buildRoomIssueQrUrl } from '@/lib/maintenanceTickets';
 import { naturalSortCompare } from '@/data/workers';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
@@ -35,6 +40,7 @@ import {
 export default function RoomIssueQrPortalTab() {
   const { ktxGroups } = useKtxStructure();
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
+  const [dayOrderMap, setDayOrderMap] = useState<DayOrderMap>({});
   const [selectedKtx, setSelectedKtx] = useState('');
   const [selectedDay, setSelectedDay] = useState('');
   const [selectedRoom, setSelectedRoom] = useState('');
@@ -51,8 +57,19 @@ export default function RoomIssueQrPortalTab() {
         }
       })
       .catch(() => {});
+    fetchDayOrderMap()
+      .then(map => {
+        if (active && map) setDayOrderMap(map);
+      })
+      .catch(() => {});
+    const onOrderUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<DayOrderMap>).detail;
+      if (detail) setDayOrderMap(detail);
+    };
+    window.addEventListener('ktx_day_order_updated', onOrderUpdate);
     return () => {
       active = false;
+      window.removeEventListener('ktx_day_order_updated', onOrderUpdate);
     };
   }, []);
 
@@ -79,8 +96,8 @@ export default function RoomIssueQrPortalTab() {
       .forEach(f => {
         if (f.day) set.add(f.day);
       });
-    return Array.from(set).sort(naturalSortCompare);
-  }, [ktxGroups, facilities, selectedKtx]);
+    return resolveOrderedDaysForKtx(selectedKtx, Array.from(set), dayOrderMap);
+  }, [ktxGroups, facilities, selectedKtx, dayOrderMap]);
 
   useEffect(() => {
     if (!selectedDay && dayOptions.length > 0) setSelectedDay(dayOptions[0]);
@@ -91,8 +108,8 @@ export default function RoomIssueQrPortalTab() {
     facilities
       .filter(f => (!selectedKtx || f.ktx === selectedKtx) && (!selectedDay || f.day === selectedDay))
       .forEach(f => {
-        const norm = normalizeRoomLabel(f.phong_khu_vuc);
-        if (norm) set.add(norm);
+        const clean = extractRoomNumber(f.phong_khu_vuc) || (f.phong_khu_vuc || '').trim();
+        if (clean) set.add(clean);
       });
     return Array.from(set).sort(naturalSortCompare);
   }, [facilities, selectedKtx, selectedDay]);
@@ -144,8 +161,8 @@ export default function RoomIssueQrPortalTab() {
       facilities
         .filter(f => f.ktx === selectedKtx && f.day === d)
         .forEach(f => {
-          const norm = normalizeRoomLabel(f.phong_khu_vuc);
-          if (norm) rSet.add(norm);
+          const clean = extractRoomNumber(f.phong_khu_vuc) || (f.phong_khu_vuc || '').trim();
+          if (clean) rSet.add(clean);
         });
       const sortedRooms = Array.from(rSet).sort(naturalSortCompare);
       for (const r of sortedRooms) {

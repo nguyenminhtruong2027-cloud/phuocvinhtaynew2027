@@ -1,7 +1,7 @@
 'use client';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { useKtxStructure } from '@/lib/ktxStructure';
+import { useKtxStructure, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
 import {
   fetchWorkerHierarchy,
   fetchRoomBedAvailability,
@@ -9,8 +9,9 @@ import {
   RoomBedAvailability,
   WorkerRef,
 } from '@/lib/workerHierarchy';
-import { CheckCircle2, AlertCircle, Loader2, User, X, QrCode, Home, ScanLine, CheckCircle, Camera, AlertTriangle, Check, RefreshCw, ImagePlus } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Loader2, User, X, QrCode, Home, ScanLine, CheckCircle, AlertTriangle, ImagePlus } from 'lucide-react';
 import { checkBlacklistPublic } from '@/lib/disciplineService';
+import { extractRoomNumber, formatRoomDisplay } from '@/lib/facilityCapacity';
 import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR } from '@/lib/cccdQrDecoder';
 
 interface RegistrationForm {
@@ -42,13 +43,56 @@ const INITIAL_FORM: RegistrationForm = {
 };
 
 const PROVINCES = [
-  'An Giang','Bạc Liêu','Bến Tre','Bình Dương','Bình Phước','Bình Thuận',
-  'Cà Mau','Cần Thơ','Đà Nẵng','Đắk Lắk','Đồng Nai','Đồng Tháp',
-  'Gia Lai','Hải Phòng','Hậu Giang','Khánh Hòa','Kiên Giang','Lâm Đồng',
-  'Lạng Sơn','Long An','Nghệ An','Quảng Nam','Quảng Ngãi','Quảng Trị',
-  'Sóc Trăng','Tây Ninh','Tiền Giang','TP Hồ Chí Minh','Trà Vinh',
-  'Vĩnh Long','Thanh Hóa','Thừa Thiên Huế','Bình Định','Ninh Bình',
+  'An Giang', 'Bà Rịa - Vũng Tàu', 'Bắc Giang', 'Bắc Kạn', 'Bạc Liêu',
+  'Bắc Ninh', 'Bến Tre', 'Bình Định', 'Bình Dương', 'Bình Phước',
+  'Bình Thuận', 'Cà Mau', 'Cần Thơ', 'Cao Bằng', 'Đà Nẵng',
+  'Đắk Lắk', 'Đắk Nông', 'Điện Biên', 'Đồng Nai', 'Đồng Tháp',
+  'Gia Lai', 'Hà Giang', 'Hà Nam', 'Hà Nội', 'Hà Tĩnh',
+  'Hải Dương', 'Hải Phòng', 'Hậu Giang', 'Hòa Bình', 'Hưng Yên',
+  'Khánh Hòa', 'Kiên Giang', 'Kon Tum', 'Lai Châu', 'Lâm Đồng',
+  'Lạng Sơn', 'Lào Cai', 'Long An', 'Nam Định', 'Nghệ An',
+  'Ninh Bình', 'Ninh Thuận', 'Phú Thọ', 'Phú Yên', 'Quảng Bình',
+  'Quảng Nam', 'Quảng Ngãi', 'Quảng Ninh', 'Quảng Trị', 'Sóc Trăng',
+  'Sơn La', 'Tây Ninh', 'Thái Bình', 'Thái Nguyên', 'Thanh Hóa',
+  'Thừa Thiên Huế', 'Tiền Giang', 'TP Hồ Chí Minh', 'Trà Vinh', 'Tuyên Quang',
+  'Vĩnh Long', 'Vĩnh Phúc', 'Yên Bái',
 ];
+
+const RECENT_REG_STORAGE_KEY = 'ktx_recent_reg_cccd_v1';
+const RECENT_REG_TTL_MS = 12 * 60 * 60 * 1000;
+
+function hasLocalRecentRegistration(cccd: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const clean = cccd.replace(/\s+/g, '');
+    if (!clean) return false;
+    const raw = window.localStorage.getItem(RECENT_REG_STORAGE_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const ts = map[clean];
+    return typeof ts === 'number' && Date.now() - ts < RECENT_REG_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function recordLocalRecentRegistration(cccd: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = cccd.replace(/\s+/g, '');
+    if (!clean) return;
+    const raw = window.localStorage.getItem(RECENT_REG_STORAGE_KEY);
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+    const now = Date.now();
+    Object.keys(map).forEach(k => {
+      if (now - map[k] >= RECENT_REG_TTL_MS) delete map[k];
+    });
+    map[clean] = now;
+    window.localStorage.setItem(RECENT_REG_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface CCCDData {
   cccd: string;
@@ -75,243 +119,10 @@ function parseCCCDQR(raw: string): CCCDData | null {
   return { cccd, hoVaTen, ngaySinh, gioiTinh, hoKhauTinh };
 }
 
-function extractOCRFromText(text: string): Partial<CCCDData> {
-  const result: Partial<CCCDData> = {};
-  const cccdMatch = text.match(/\b(\d{12})\b/);
-  if (cccdMatch) result.cccd = cccdMatch[1];
-  const dobMatch = text.match(/\b(\d{2})[\/\-](\d{2})[\/\-](\d{4})\b/);
-  if (dobMatch) result.ngaySinh = `${dobMatch[1]}/${dobMatch[2]}/${dobMatch[3]}`;
-  if (/\bNam\b/i.test(text)) result.gioiTinh = 'Nam';
-  else if (/\bN[uư][̃]?\b/i.test(text) || /\bFemale\b/i.test(text)) result.gioiTinh = 'Nữ';
-  const nameMatch = text.match(/([A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]{2,}\s+){1,3}[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]{2,}/);
-  if (nameMatch) result.hoVaTen = nameMatch[0].trim();
-  for (const p of PROVINCES) {
-    if (text.includes(p)) { result.hoKhauTinh = p; break; }
-  }
-  return result;
-}
-
-/** OCR Scanner for register page */
-function CCCDOCRScanner({ onConfirm, onClose }: {
-  onConfirm: (data: Partial<CCCDData>) => void;
-  onClose: () => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const [status, setStatus] = useState<'starting' | 'ready' | 'capturing' | 'confirming' | 'error'>('starting');
-  const [errorMsg, setErrorMsg] = useState('');
-  const [editData, setEditData] = useState<Partial<CCCDData>>({});
-
-  useEffect(() => {
-    let active = true;
-    async function start() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
-        });
-        if (!active) { stream.getTracks().forEach(t => t.stop()); return; }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-          setStatus('ready');
-        }
-      } catch (e: any) {
-        setStatus('error');
-        setErrorMsg(e?.message || 'Không thể truy cập camera');
-      }
-    }
-    start();
-    return () => { active = false; streamRef.current?.getTracks().forEach(t => t.stop()); };
-  }, []);
-
-  const handleCapture = async () => {
-    if (!videoRef.current || !canvasRef.current) return;
-    setStatus('capturing');
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    let extracted: Partial<CCCDData> = {};
-    try {
-      // @ts-ignore
-      if (window.Tesseract) {
-        // @ts-ignore
-        const result = await window.Tesseract.recognize(canvas, 'vie');
-        extracted = extractOCRFromText(result.data.text);
-      }
-    } catch {}
-    setEditData(extracted);
-    setStatus('confirming');
-    streamRef.current?.getTracks().forEach(t => t.stop());
-  };
-
-  const handleRetake = () => {
-    setEditData({});
-    setStatus('starting');
-    navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
-    }).then(stream => {
-      streamRef.current = stream;
-      if (videoRef.current) { videoRef.current.srcObject = stream; videoRef.current.play(); setStatus('ready'); }
-    }).catch(e => { setStatus('error'); setErrorMsg(e?.message || 'Lỗi camera'); });
-  };
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4" suppressHydrationWarning>
-      <div className="bg-surf rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden max-h-[90vh] flex flex-col" suppressHydrationWarning>
-        <div className="flex items-center justify-between px-4 py-3 border-b border-bdr flex-shrink-0" suppressHydrationWarning>
-          <div className="flex items-center gap-2" suppressHydrationWarning>
-            <Camera size={16} className="text-wn" />
-            <span className="text-sm font-semibold text-tx">Chụp mặt trước CCCD (OCR)</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act transition-colors"
-            suppressHydrationWarning
-          >
-            <X size={16} />
-          </button>
-        </div>
-        {status !== 'confirming' && (
-          <div className="relative bg-black aspect-video flex-shrink-0" suppressHydrationWarning>
-            <video ref={videoRef} className="w-full h-full object-cover" playsInline muted />
-            <canvas ref={canvasRef} className="hidden" />
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none" suppressHydrationWarning>
-              <div className="w-[85%] h-[55%] border-2 border-wn/80 rounded-xl relative" suppressHydrationWarning>
-                <div className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-wn rounded-tl-lg" />
-                <div className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-wn rounded-tr-lg" />
-                <div className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-wn rounded-bl-lg" />
-                <div className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-wn rounded-br-lg" />
-              </div>
-            </div>
-          </div>
-        )}
-        <div className="px-4 py-3 flex-1 overflow-y-auto" suppressHydrationWarning>
-          {status === 'starting' && <p className="text-xs text-mu flex items-center justify-center gap-1.5 py-2"><Loader2 size={12} className="animate-spin" />Đang khởi động camera...</p>}
-          {status === 'ready' && (
-            <div className="space-y-2" suppressHydrationWarning>
-              <p className="text-xs text-mu text-center">Đặt mặt trước CCCD vào khung, giữ thẳng và rõ nét</p>
-              <div className="flex items-start gap-2 p-2.5 bg-okbg border border-wn rounded-lg" suppressHydrationWarning>
-                <AlertTriangle size={13} className="text-wn mt-0.5 flex-shrink-0" />
-                <p className="text-xs text-wn">Dữ liệu bóc tách cần xác nhận trước khi lưu.</p>
-              </div>
-              <button
-                type="button"
-                onClick={handleCapture}
-                className="w-full py-2.5 bg-wn hover:bg-wn text-white rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2"
-                suppressHydrationWarning
-              >
-                <Camera size={15} />Chụp ảnh CCCD
-              </button>
-            </div>
-          )}
-          {status === 'capturing' && <p className="text-xs text-mu flex items-center justify-center gap-1.5 py-2"><Loader2 size={12} className="animate-spin" />Đang bóc tách dữ liệu...</p>}
-          {status === 'error' && <p className="text-xs text-dgr text-center py-2">{errorMsg}</p>}
-          {status === 'confirming' && (
-            <div className="space-y-3" suppressHydrationWarning>
-              <div className="flex items-start gap-2 p-2.5 tint-info border border-bdr2 rounded-lg" suppressHydrationWarning>
-                <AlertTriangle size={13} className="text-pri2 mt-0.5 flex-shrink-0" />
-                <p className="text-xs text-lnk font-medium">Kiểm tra và chỉnh sửa dữ liệu. Bắt buộc nhấn &quot;Xác nhận đúng&quot; để áp dụng.</p>
-              </div>
-              <div className="space-y-2" suppressHydrationWarning>
-                <div>
-                  <label className="text-xs text-mu mb-1 block">Họ và tên</label>
-                  <input
-                    type="text"
-                    value={editData.hoVaTen || ''}
-                    onChange={e => setEditData(d => ({ ...d, hoVaTen: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-bdr rounded-lg focus:outline-none focus:ring-2 focus:ring-pri2/50"
-                    placeholder="Nhập họ tên"
-                    suppressHydrationWarning
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-mu mb-1 block">Số CCCD</label>
-                  <input
-                    type="text"
-                    value={editData.cccd || ''}
-                    onChange={e => setEditData(d => ({ ...d, cccd: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-bdr rounded-lg focus:outline-none focus:ring-2 focus:ring-pri2/50 font-mono"
-                    placeholder="12 chữ số"
-                    maxLength={12}
-                    suppressHydrationWarning
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2" suppressHydrationWarning>
-                  <div>
-                    <label className="text-xs text-mu mb-1 block">Ngày sinh</label>
-                    <input
-                      type="text"
-                      value={editData.ngaySinh || ''}
-                      onChange={e => setEditData(d => ({ ...d, ngaySinh: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm border border-bdr rounded-lg focus:outline-none focus:ring-2 focus:ring-pri2/50"
-                      placeholder="DD/MM/YYYY"
-                      suppressHydrationWarning
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-mu mb-1 block">Giới tính</label>
-                    <select
-                      value={editData.gioiTinh || ''}
-                      onChange={e => setEditData(d => ({ ...d, gioiTinh: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm border border-bdr rounded-lg focus:outline-none focus:ring-2 focus:ring-pri2/50"
-                      suppressHydrationWarning
-                    >
-                      <option value="">Chọn</option>
-                      <option value="Nam">Nam</option>
-                      <option value="Nữ">Nữ</option>
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="text-xs text-mu mb-1 block">Địa chỉ thường trú / Hộ khẩu</label>
-                  <input
-                    type="text"
-                    value={editData.hoKhauTinh || ''}
-                    onChange={e => setEditData(d => ({ ...d, hoKhauTinh: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-bdr rounded-lg focus:outline-none focus:ring-2 focus:ring-pri2/50"
-                    placeholder="VD: 123 Đường ABC, Phường XYZ, Quận 1, TP Hồ Chí Minh"
-                    suppressHydrationWarning
-                  />
-                </div>
-              </div>
-              <div className="flex gap-2 pt-1" suppressHydrationWarning>
-                <button
-                  type="button"
-                  onClick={handleRetake}
-                  className="flex-1 py-2 border border-bdr rounded-xl text-sm font-medium text-tx hover:bg-act transition-colors flex items-center justify-center gap-1.5"
-                  suppressHydrationWarning
-                >
-                  <RefreshCw size={13} />Chụp lại
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onConfirm(editData)}
-                  className="flex-1 py-2 bg-ok2 hover:opacity-90 text-ok2-fg rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-1.5"
-                  suppressHydrationWarning
-                >
-                  <Check size={13} />Xác nhận đúng
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /** QR Scanner for register page */
-function CCCDQRScanner({ onScanned, onClose, onSwitchOCR }: {
+function CCCDQRScanner({ onScanned, onClose }: {
   onScanned: (data: CCCDData | null) => void;
   onClose: () => void;
-  onSwitchOCR: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -452,15 +263,9 @@ function CCCDQRScanner({ onScanned, onClose, onSwitchOCR }: {
             <span>{galleryBusy ? 'Đang giải mã QR từ ảnh...' : 'Chọn ảnh CCCD từ điện thoại'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onSwitchOCR}
-            className="w-full py-2 border border-wn bg-okbg hover:bg-act text-wn rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
-            suppressHydrationWarning
-          >
-            <Camera size={12} />
-            Mã QR bị hỏng? Chuyển sang chụp mặt trước (OCR)
-          </button>
+          <p className="text-[11px] text-mu text-center pt-0.5">
+            Nếu mã QR trên thẻ CCCD bị mờ, bạn có thể đóng khung quét để nhập tay nhanh bên dưới.
+          </p>
         </div>
       </div>
     </div>
@@ -472,23 +277,7 @@ function CCCDScanner({ onScanned, onClose }: {
   onScanned: (data: CCCDData | null) => void;
   onClose: () => void;
 }) {
-  const [mode, setMode] = useState<'qr' | 'ocr'>('qr');
-
-  const handleOCRConfirm = (data: Partial<CCCDData>) => {
-    onScanned({
-      cccd: data.cccd || '',
-      hoVaTen: data.hoVaTen || '',
-      ngaySinh: data.ngaySinh || '',
-      gioiTinh: data.gioiTinh || 'Nam',
-      hoKhauTinh: data.hoKhauTinh || '',
-    });
-  };
-
-  if (mode === 'ocr') {
-    return <CCCDOCRScanner onConfirm={handleOCRConfirm} onClose={onClose} />;
-  }
-
-  return <CCCDQRScanner onScanned={onScanned} onClose={onClose} onSwitchOCR={() => setMode('ocr')} />;
+  return <CCCDQRScanner onScanned={onScanned} onClose={onClose} />;
 }
 
 const inputCls = 'w-full px-3 py-2.5 text-sm border border-border rounded-xl bg-background focus:outline-none focus:ring-2 focus:ring-primary/30';
@@ -539,6 +328,25 @@ export default function RegisterPage() {
 
   useEffect(() => {
     setIsMounted(true);
+    if (typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const prefillKtx = normalizeKtxLabel((params.get('ktx') || '').trim());
+        const prefillDay = normalizeDayLabel((params.get('day') || '').trim());
+        const rawPhong = (params.get('phong') || params.get('room') || '').trim();
+        const prefillPhong = rawPhong ? (extractRoomNumber(rawPhong) || rawPhong) : '';
+        if (prefillKtx || prefillDay || prefillPhong) {
+          setForm(prev => ({
+            ...prev,
+            ...(prefillKtx ? { ktx: prefillKtx } : {}),
+            ...(prefillDay ? { day: prefillDay } : {}),
+            ...(prefillPhong ? { phong_so: prefillPhong } : {}),
+          }));
+        }
+      } catch {
+        // ignore malformed query params
+      }
+    }
     let active = true;
     fetchWorkerHierarchy(true).then(data => {
       if (!active) return;
@@ -583,8 +391,9 @@ export default function RegisterPage() {
     const set = new Set<string>();
     (hierarchy.ktxList || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
     (ktxNames || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
+    if (form.ktx?.trim() && !isCustomKtx) set.add(form.ktx.trim());
     return Array.from(set).sort(naturalCompare);
-  }, [hierarchy.ktxList, ktxNames]);
+  }, [hierarchy.ktxList, ktxNames, form.ktx, isCustomKtx]);
 
   const availableDayList = useMemo(() => {
     const currentKtx = (form.ktx || '').trim();
@@ -601,9 +410,10 @@ export default function RegisterPage() {
         group.days.forEach(d => { if (d?.trim()) set.add(d.trim()); });
       }
     }
+    if (form.day?.trim() && !isCustomDay) set.add(form.day.trim());
 
     return Array.from(set).sort(naturalCompare);
-  }, [form.ktx, hierarchy.daysByKtx, ktxGroups]);
+  }, [form.ktx, form.day, isCustomDay, hierarchy.daysByKtx, ktxGroups]);
 
   const availableRoomList = useMemo(() => {
     const currentKtx = (form.ktx || '').trim();
@@ -612,8 +422,10 @@ export default function RegisterPage() {
 
     const kdKey = `${currentKtx}__${currentDay}`;
     const rooms = hierarchy.roomsByKtxDay[kdKey] || [];
-    return Array.from(new Set(rooms.filter(Boolean))).sort(naturalCompare);
-  }, [form.ktx, form.day, hierarchy.roomsByKtxDay]);
+    const set = new Set(rooms.filter(Boolean));
+    if (form.phong_so?.trim() && !isCustomPhong) set.add(form.phong_so.trim());
+    return Array.from(set).sort(naturalCompare);
+  }, [form.ktx, form.day, form.phong_so, isCustomPhong, hierarchy.roomsByKtxDay]);
 
   const handleField = (k: keyof RegistrationForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     setForm(f => ({ ...f, [k]: e.target.value }));
@@ -749,8 +561,10 @@ export default function RegisterPage() {
     setSubmitting(true);
     setError(null);
     try {
-      // Blacklist Guard (SECURITY DEFINER RPC — returns only ban status & reason, zero PII)
-      const banCheck = await checkBlacklistPublic(form.so_cccd.trim());
+      const cleanCccd = form.so_cccd.trim().replace(/\s+/g, '');
+
+      // 1. Blacklist Guard (SECURITY DEFINER RPC — returns only ban status & reason, zero PII)
+      const banCheck = await checkBlacklistPublic(cleanCccd);
       if (banCheck.isBanned) {
         const reasonDetail = banCheck.reason ? ` Lý do: ${banCheck.reason}.` : '';
         setError(
@@ -760,10 +574,72 @@ export default function RegisterPage() {
         return;
       }
 
+      // 2. Duplicate Active Resident Guard (via existing SECURITY DEFINER RPC lookup_worker_qr)
+      try {
+        const { data: existingResidents, error: residentErr } = await supabase.rpc('lookup_worker_qr', {
+          p_code: cleanCccd,
+        });
+        if (!residentErr && Array.isArray(existingResidents) && existingResidents.length > 0) {
+          const r = existingResidents[0];
+          const loc = [
+            r.ktx,
+            r.day,
+            r.phong_so ? formatRoomDisplay(r.phong_so) : '',
+          ].filter(Boolean).join(' · ');
+          setError(
+            `Số CCCD ${cleanCccd} hiện đã có trong danh sách đang cư trú tại KTX${loc ? ` (${loc})` : ''}. Nếu bạn cần đổi phòng hoặc cập nhật thông tin, vui lòng liên hệ trực tiếp Ban Quản Lý.`
+          );
+          setSubmitting(false);
+          return;
+        }
+      } catch {
+        // non-blocking fallback
+      }
+
+      // 3. Duplicate Pending Registration Guard (DB RPC + local browser safeguard)
+      let checkedRemotePending = false;
+      try {
+        const { data: pendingData, error: pendingErr } = await supabase.rpc(
+          'check_pending_registration_public',
+          { p_cccd: cleanCccd }
+        );
+        if (!pendingErr && pendingData && typeof pendingData === 'object') {
+          checkedRemotePending = true;
+          const payload = pendingData as {
+            has_pending?: boolean;
+            ktx?: string;
+            day?: string;
+            phong_so?: string;
+          };
+          if (payload.has_pending) {
+            const loc = [
+              payload.ktx,
+              payload.day,
+              payload.phong_so ? formatRoomDisplay(payload.phong_so) : '',
+            ].filter(Boolean).join(' · ');
+            setError(
+              `Số CCCD ${cleanCccd} đã có hồ sơ đăng ký đang chờ xét duyệt${loc ? ` (${loc})` : ''}. Vui lòng chờ Ban Quản Lý phê duyệt, không cần gửi lại.`
+            );
+            setSubmitting(false);
+            return;
+          }
+        }
+      } catch {
+        // fallback to local check below
+      }
+
+      if (!checkedRemotePending && hasLocalRecentRegistration(cleanCccd)) {
+        setError(
+          `Hồ sơ với số CCCD ${cleanCccd} vừa được gửi từ thiết bị này và đang chờ Ban Quản Lý xét duyệt. Vui lòng không gửi trùng lặp.`
+        );
+        setSubmitting(false);
+        return;
+      }
+
       const { error: insertErr } = await supabase.from('worker_registrations').insert({
         ma_nv: form.ma_nv.trim(),
         ho_va_ten: form.ho_va_ten.trim(),
-        so_cccd: form.so_cccd.trim(),
+        so_cccd: cleanCccd,
         so_dien_thoai: form.so_dien_thoai.trim(),
         gioi_tinh: form.gioi_tinh.trim(),
         ngay_sinh: form.ngay_sinh.trim(),
@@ -782,6 +658,7 @@ export default function RegisterPage() {
         status: 'pending',
       });
       if (insertErr) throw new Error(insertErr.message);
+      recordLocalRecentRegistration(cleanCccd);
       setSubmitted(true);
     } catch (err: any) {
       setError(`Lỗi gửi đăng ký: ${err.message}`);
@@ -987,15 +864,21 @@ export default function RegisterPage() {
               </div>
 
               <div>
-                <label className={labelCls}>Địa chỉ thường trú / Hộ khẩu <span className="text-dgr">*</span></label>
+                <label className={labelCls}>Địa chỉ thường trú / Hộ khẩu (đủ 63 tỉnh thành) <span className="text-dgr">*</span></label>
                 <input
                   type="text"
+                  list="vn-provinces-list"
                   value={form.ho_khau_tinh}
                   onChange={handleField('ho_khau_tinh')}
-                  placeholder="VD: 123 Đường ABC, Phường XYZ, Quận 1, TP Hồ Chí Minh"
+                  placeholder="Gõ chọn tỉnh/thành hoặc nhập đầy đủ địa chỉ thường trú"
                   className={inputCls}
                   suppressHydrationWarning
                 />
+                <datalist id="vn-provinces-list">
+                  {PROVINCES.map(p => (
+                    <option key={p} value={p} />
+                  ))}
+                </datalist>
               </div>
             </div>
 
