@@ -479,6 +479,39 @@ export function buildVinconsCampusScene(
   const diningDbNodes = allDbFunctional.filter(f =>
     /nha\s*an|nhà\s*ăn|bep|bếp/i.test(f.name)
   );
+  // Deterministic binding: slot 0 -> Nhà ăn 1 (Phía Bắc), slot 1 -> Nhà ăn 2 (Phía Nam)
+  const diningSlotNodes: [FunctionalAreaNode | undefined, FunctionalAreaNode | undefined] = [
+    undefined,
+    undefined,
+  ];
+  const unmatchedDiningNodes: FunctionalAreaNode[] = [];
+  diningDbNodes.forEach(node => {
+    const label = `${node.name || ''}`.trim();
+    if (/(?:nhà\s*ăn|nha\s*an|bếp|bep)[^0-9]*1\b|\b1\b|phía\s*bắc|phia\s*bac/i.test(label) && !diningSlotNodes[0]) {
+      diningSlotNodes[0] = node;
+    } else if (/(?:nhà\s*ăn|nha\s*an|bếp|bep)[^0-9]*2\b|\b2\b|phía\s*nam|phia\s*nam/i.test(label) && !diningSlotNodes[1]) {
+      diningSlotNodes[1] = node;
+    } else {
+      unmatchedDiningNodes.push(node);
+    }
+  });
+  unmatchedDiningNodes.forEach(node => {
+    if (!diningSlotNodes[0]) diningSlotNodes[0] = node;
+    else if (!diningSlotNodes[1]) diningSlotNodes[1] = node;
+  });
+
+  const formatDiningEquipLine = (fac?: FunctionalAreaNode['facility'] | null): string | null => {
+    if (!fac) return null;
+    const parts: string[] = [];
+    if (Number(fac.ban_an) > 0) parts.push(`${fac.ban_an} bàn ăn`);
+    if (Number(fac.ghe_an) > 0) parts.push(`${fac.ghe_an} ghế`);
+    if (Number(fac.quat) > 0) parts.push(`${fac.quat} quạt`);
+    if (Number(fac.bong_tuyp) > 0) parts.push(`${fac.bong_tuyp} bóng`);
+    if (Number(fac.o_cam_dien) > 0 && parts.length < 4) parts.push(`${fac.o_cam_dien} ổ cắm`);
+    if (Number(fac.dieu_hoa) > 0 && parts.length < 4) parts.push(`${fac.dieu_hoa} ĐH`);
+    return parts.length > 0 ? parts.join(' · ') : 'Đã đồng bộ CSVC · Chưa nhập bàn ghế';
+  };
+
   const canteenDbNodes = allDbFunctional.filter(f =>
     /can\s*tin|căn\s*tin|căng\s*teen|cang\s*teen/i.test(f.name)
   );
@@ -1679,28 +1712,30 @@ export function buildVinconsCampusScene(
     const eastKitchenX = hallCenterX + DINING_HALL_W / 2 + KITCHEN_W / 2 + 0.14;
     const baseY = PLINTH_H + 0.02;
 
-    const dbFunc = diningDbNodes[idx];
+    const dbFunc = diningSlotNodes[idx];
     const funcKey = dbFunc ? dbFunc.key : `vincons-dining-${idx + 1}`;
+    const liveEquipSubtext = formatDiningEquipLine(dbFunc?.facility);
     const funcNode: FunctionalAreaNode = dbFunc || {
       key: funcKey,
       ktx: 'KTX Phước Vĩnh Tây',
-      day: 'Khu trung tâm',
-      name: `Nhà ăn ${idx + 1} + Sinh hoạt cộng đồng (3) & 2 Gian soạn đồ ăn (4)`,
-      ghiChu: 'Hạng mục (3) Nhà ăn + Sinh hoạt cộng đồng kèm 2 đầu (4) Gian soạn đồ ăn theo VHM.PVT.CTT.KTX-00',
+      day: 'Khu Nhà ăn',
+      name: `Nhà ăn ${idx + 1} (SHCĐ)`,
+      ghiChu: 'Chưa khai báo trong Cơ sở vật chất — hãy bấm "Bổ sung 2 Nhà ăn (3D)" tại trang Cơ sở vật chất để đồng bộ bàn ghế.',
       facility: {
         ktx: 'KTX Phước Vĩnh Tây',
-        day: 'Khu trung tâm',
-        phong_khu_vuc: `Nhà ăn ${idx + 1}`,
+        day: 'Khu Nhà ăn',
+        phong_khu_vuc: `Nhà ăn ${idx + 1} (SHCĐ)`,
         room_type: 'functional',
+        so_bo_giuong: 0,
         giuong: 0,
         dieu_hoa: 0,
         tu: 0,
-        quat: 24,
-        o_cam: 12,
+        quat: 0,
+        o_cam_dien: 0,
         remote: 0,
-        bong_tuyp: 40,
-        ban_an: 64,
-        ghe_an: 384,
+        bong_tuyp: 0,
+        ban_an: 0,
+        ghe_an: 0,
       },
     };
     functionalLookup.set(funcKey, funcNode);
@@ -1812,7 +1847,7 @@ export function buildVinconsCampusScene(
     const dSignTex = createPlaqueTexture(
       dbFunc ? dbFunc.name.toUpperCase() : `NHÀ ĂN ${idx + 1} · SHCĐ (3)`,
       {
-        subtext: 'Nhà ăn + Sinh hoạt cộng đồng · 2 Gian soạn đồ ăn (4)',
+        subtext: liveEquipSubtext || 'Chưa khai báo CSVC · 2 Gian soạn đồ ăn (4)',
         bg: '#172554',
         border: '#f59e0b',
         width: 390,
@@ -1880,7 +1915,7 @@ export function buildVinconsCampusScene(
     const dBoardW = dBoardH * (1024 / 144);
     const dRoofSignTex = createFacilityRoofSignTexture(
       dbFunc ? dbFunc.name.toUpperCase() : `NHÀ ĂN ${idx + 1} · SHCĐ (3)`,
-      'Khu ăn ca & Sinh hoạt cộng đồng · 2 Gian soạn đồ ăn (4)',
+      liveEquipSubtext || 'Chưa khai báo CSVC · 2 Gian soạn đồ ăn (4)',
       '#f59e0b',
       maxAnisotropy,
       plaqueTexCache
@@ -2668,21 +2703,24 @@ export function buildVinconsCampusScene(
   );
 
   DINING_SLOT_ZS.forEach((dz, idx) => {
-    const dbFunc = diningDbNodes[idx];
+    const dbFunc = diningSlotNodes[idx];
+    const equipSummary = formatDiningEquipLine(dbFunc?.facility);
     registerInfrastructureLandmark(
       {
         id: `dining-${idx + 1}`,
         code: '(3)(4)',
-        name: dbFunc ? dbFunc.name : `Nhà ăn ${idx + 1} + SHCĐ & 2 Gian soạn đồ ăn`,
+        name: dbFunc ? dbFunc.name : `Nhà ăn ${idx + 1} (SHCĐ) & 2 Gian soạn đồ ăn`,
         category: 'dining',
         zone: idx === 0 ? 'Trục trung tâm · Phía Bắc' : 'Trục trung tâm · Phía Nam',
         summary:
           dbFunc?.ghiChu ||
           'Nhà ăn tập thể kết hợp không gian sinh hoạt cộng đồng công nhân, kèm 2 Gian soạn đồ ăn khép kín ở hai đầu Đông – Tây.',
         specs: [
+          equipSummary
+            ? `Đồng bộ CSVC: ${equipSummary}`
+            : 'Trạng thái CSVC: Chưa khai báo trong danh mục',
           'Hạng mục (3) Nhà ăn khung thép tiền chế mái thoáng',
           'Hạng mục (4) 2 Gian soạn đồ ăn ở hai đầu Đông & Tây',
-          'Thông gió nóc kết hợp quả cầu hút nhiệt Inox',
           'Phục vụ phân luồng ăn ca cho 6 Dãy KTX',
         ],
         facility: dbFunc?.facility || null,

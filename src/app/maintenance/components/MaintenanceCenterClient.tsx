@@ -64,6 +64,7 @@ import {
 } from '@/lib/maintenanceTickets';
 import {
   FacilityItem,
+  extractRoomNumber,
   fetchFacilitiesList,
   formatRoomDisplay,
   invalidateFacilitiesCache,
@@ -373,14 +374,17 @@ export default function MaintenanceCenterClient() {
 
   const getRoomsForKtxDay = useCallback(
     (selectedKtx: string, selectedDay: string) => {
-      const set = new Set<string>();
+      const byNorm = new Map<string, string>();
       facilities
         .filter(f => (!selectedKtx || f.ktx === selectedKtx) && (!selectedDay || f.day === selectedDay))
         .forEach(f => {
           const norm = normalizeRoomLabel(f.phong_khu_vuc);
-          if (norm) set.add(norm);
+          const displayKey = extractRoomNumber(f.phong_khu_vuc);
+          if (norm && displayKey && !byNorm.has(norm)) {
+            byNorm.set(norm, displayKey);
+          }
         });
-      return Array.from(set).sort(naturalSortCompare);
+      return Array.from(byNorm.values()).sort(naturalSortCompare);
     },
     [facilities]
   );

@@ -318,6 +318,7 @@ export default function Ktx3DTestClient() {
   const viewportRef = useRef<Ktx3DViewportHandle | null>(null);
   const pendingFocusWorkerIdRef = useRef<string | null>(null);
   const pendingFocusBedNumRef = useRef<number | null>(null);
+  const pendingFocusLandmarkIdRef = useRef<string | null>(null);
   const deepLinkAppliedRef = useRef(false);
   const roomBedsCacheRef = useRef<Map<string, { rows: RawBedRow[]; fetchedAt: number }>>(new Map());
 
@@ -1458,14 +1459,54 @@ export default function Ktx3DTestClient() {
 
   const handleLandmarksReady = useCallback((landmarks: SiteLandmarkNode[]) => {
     setAvailableLandmarks(prev => {
-      if (
+      const same =
         prev.length === landmarks.length &&
-        prev.every((p, i) => p.id === landmarks[i]?.id)
-      ) {
-        return prev;
-      }
-      return landmarks;
+        prev.every((p, i) => {
+          const n = landmarks[i];
+          if (!n || p.id !== n.id || p.name !== n.name || p.summary !== n.summary) return false;
+          const pf = p.facility;
+          const nf = n.facility;
+          if (Boolean(pf) !== Boolean(nf)) return false;
+          if (!pf || !nf) return true;
+          return (
+            pf.id === nf.id &&
+            Number(pf.ban_an) === Number(nf.ban_an) &&
+            Number(pf.ghe_an) === Number(nf.ghe_an) &&
+            Number(pf.quat) === Number(nf.quat) &&
+            Number(pf.bong_tuyp) === Number(nf.bong_tuyp) &&
+            Number(pf.o_cam_dien) === Number(nf.o_cam_dien) &&
+            Number(pf.dieu_hoa) === Number(nf.dieu_hoa) &&
+            Number(pf.tu) === Number(nf.tu) &&
+            Number(pf.remote) === Number(nf.remote) &&
+            (pf.ghi_chu || '') === (nf.ghi_chu || '')
+          );
+        });
+      return same ? prev : landmarks;
     });
+
+    // Keep open inspector card synced with latest live DB facility counts
+    setSelectedLandmark(prev => {
+      if (!prev) return prev;
+      const fresh = landmarks.find(l => l.id === prev.id);
+      return fresh || prev;
+    });
+
+    // Apply pending ?landmark= deep-link once campus landmarks are mounted
+    const pendingId = pendingFocusLandmarkIdRef.current;
+    if (pendingId) {
+      const target = landmarks.find(l => l.id === pendingId);
+      if (target) {
+        pendingFocusLandmarkIdRef.current = null;
+        setFocusedRoomKey(null);
+        setFocusedBuildingKey(null);
+        setCampusEquipmentRoomKey(null);
+        setSearchOpen(false);
+        setSelectedLandmark(target);
+        window.setTimeout(() => {
+          setFocusLandmarkReq(prev => ({ landmarkId: target.id, seq: (prev?.seq || 0) + 1 }));
+        }, 120);
+      }
+    }
   }, []);
 
   const handleSelectLandmarkOnCampus = useCallback((landmark: SiteLandmarkNode) => {
@@ -1628,7 +1669,7 @@ export default function Ktx3DTestClient() {
     setHoverInfo(null);
   }, []);
 
-  // ── 2-Way Deep-Linking (?ktx=&day=&room=&worker=&bed=) ──
+  // ── 2-Way Deep-Linking (?ktx=&day=&room=&worker=&bed=&landmark=) ──
   useEffect(() => {
     if (deepLinkAppliedRef.current || workersLoading || metaLoading || allRoomsFlat.length === 0) {
       return;
@@ -1638,13 +1679,31 @@ export default function Ktx3DTestClient() {
     const qDay = (searchParams.get('day') || '').trim();
     const qRoom = (searchParams.get('room') || '').trim();
     const qBed = (searchParams.get('bed') || '').trim();
+    const qLandmark = (searchParams.get('landmark') || '').trim();
 
-    if (!qWorker && !qKtx && !qDay && !qRoom && !qBed) {
+    if (!qWorker && !qKtx && !qDay && !qRoom && !qBed && !qLandmark) {
       deepLinkAppliedRef.current = true;
       return;
     }
 
     deepLinkAppliedRef.current = true;
+
+    if (qLandmark) {
+      if (qKtx) {
+        const tKtx = normalizeKtxCompact(qKtx);
+        const matchedKtx = allKtxNodes.find(k => normalizeKtxCompact(k.ktx) === tKtx);
+        if (matchedKtx) {
+          setSelectedKtxFilter(matchedKtx.ktx);
+        }
+      }
+      const existingLm = availableLandmarks.find(l => l.id === qLandmark);
+      if (existingLm) {
+        handleJumpToLandmark(existingLm.id);
+      } else {
+        pendingFocusLandmarkIdRef.current = qLandmark;
+      }
+      return;
+    }
 
     if (qWorker) {
       const targetWorker = (workers || []).find(w => w.id === qWorker);
@@ -1704,7 +1763,17 @@ export default function Ktx3DTestClient() {
         }
       }
     }
-  }, [searchParams, workersLoading, metaLoading, allRoomsFlat, allKtxNodes, workers, handleEnterRoom]);
+  }, [
+    searchParams,
+    workersLoading,
+    metaLoading,
+    allRoomsFlat,
+    allKtxNodes,
+    workers,
+    availableLandmarks,
+    handleEnterRoom,
+    handleJumpToLandmark,
+  ]);
 
   const handleToggleFullscreen = useCallback(async () => {
     if (typeof document === 'undefined') return;
@@ -1735,6 +1804,11 @@ export default function Ktx3DTestClient() {
       url.searchParams.set('ktx', focusedRoom.ktx);
       url.searchParams.set('day', focusedRoom.day);
       url.searchParams.set('room', focusedRoom.roomRaw);
+    } else if (selectedLandmark) {
+      if (selectedKtxFilter !== 'all') {
+        url.searchParams.set('ktx', selectedKtxFilter);
+      }
+      url.searchParams.set('landmark', selectedLandmark.id);
     } else if (selectedKtxFilter !== 'all') {
       url.searchParams.set('ktx', selectedKtxFilter);
     }
@@ -1745,7 +1819,7 @@ export default function Ktx3DTestClient() {
     } catch {
       toast.error('Không thể sao chép liên kết vào bộ nhớ tạm');
     }
-  }, [viewLevel, activeRoom, selectedBed, focusedRoom, selectedKtxFilter]);
+  }, [viewLevel, activeRoom, selectedBed, focusedRoom, selectedLandmark, selectedKtxFilter]);
 
   const handleSaveBlueprint = useCallback(async () => {
     if (!isAdmin || savingBlueprint) return;
@@ -3996,30 +4070,67 @@ export default function Ktx3DTestClient() {
                 ))}
               </div>
 
-              {selectedLandmark.facility && (
-                <div className={`pt-2 border-t text-[11px] font-tabular flex flex-wrap gap-x-3 gap-y-1 ${hudDivider} ${hudMuted}`}>
-                  <span className="font-semibold text-sky-500">Thiết bị đồng bộ CSDL:</span>
-                  {[
-                    Number(selectedLandmark.facility.dieu_hoa) > 0
-                      ? `${selectedLandmark.facility.dieu_hoa} ĐH`
-                      : null,
-                    Number(selectedLandmark.facility.quat) > 0
-                      ? `${selectedLandmark.facility.quat} quạt`
-                      : null,
-                    Number(selectedLandmark.facility.bong_tuyp) > 0
-                      ? `${selectedLandmark.facility.bong_tuyp} bóng đèn`
-                      : null,
-                    Number(selectedLandmark.facility.ban_an) > 0
-                      ? `${selectedLandmark.facility.ban_an} bàn ăn`
-                      : null,
-                    Number(selectedLandmark.facility.ghe_an) > 0
-                      ? `${selectedLandmark.facility.ghe_an} ghế ăn`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ') || 'Chưa khai báo thiết bị chi tiết'}
+              {selectedLandmark.facility ? (
+                <div className={`pt-2 border-t space-y-2 ${hudDivider}`}>
+                  <div className={`text-[11px] font-tabular flex flex-wrap gap-x-2.5 gap-y-1 ${hudMuted}`}>
+                    <span className="font-semibold text-sky-500">Thiết bị đồng bộ CSDL:</span>
+                    {[
+                      Number(selectedLandmark.facility.ban_an) > 0
+                        ? `${selectedLandmark.facility.ban_an} bàn ăn`
+                        : null,
+                      Number(selectedLandmark.facility.ghe_an) > 0
+                        ? `${selectedLandmark.facility.ghe_an} ghế ăn`
+                        : null,
+                      Number(selectedLandmark.facility.quat) > 0
+                        ? `${selectedLandmark.facility.quat} quạt`
+                        : null,
+                      Number(selectedLandmark.facility.bong_tuyp) > 0
+                        ? `${selectedLandmark.facility.bong_tuyp} bóng tuýp`
+                        : null,
+                      Number(selectedLandmark.facility.o_cam_dien) > 0
+                        ? `${selectedLandmark.facility.o_cam_dien} ổ cắm`
+                        : null,
+                      Number(selectedLandmark.facility.dieu_hoa) > 0
+                        ? `${selectedLandmark.facility.dieu_hoa} ĐH`
+                        : null,
+                      Number(selectedLandmark.facility.tu) > 0
+                        ? `${selectedLandmark.facility.tu} tủ`
+                        : null,
+                      Number(selectedLandmark.facility.remote) > 0
+                        ? `${selectedLandmark.facility.remote} remote`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Đã liên kết — Chưa nhập số lượng thiết bị'}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className={`text-[10px] ${hudMuted}`}>
+                      Nhóm: <strong>{selectedLandmark.facility.day || 'Khu Nhà ăn'}</strong>
+                    </span>
+                    <Link
+                      href={`/facilities?ktx=${encodeURIComponent(selectedLandmark.facility.ktx || '')}&day=${encodeURIComponent(selectedLandmark.facility.day || '')}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-500 hover:bg-sky-500/25 text-[11px] font-bold transition-colors"
+                    >
+                      <span>Cập nhật CSVC</span>
+                      <ExternalLink size={11} />
+                    </Link>
+                  </div>
                 </div>
-              )}
+              ) : selectedLandmark.category === 'dining' ? (
+                <div className={`pt-2 border-t flex items-center justify-between gap-2 flex-wrap ${hudDivider}`}>
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-500">
+                    <AlertTriangle size={12} />
+                    <span>Chưa khai báo trong Cơ sở vật chất</span>
+                  </span>
+                  <Link
+                    href="/facilities?addDining=1"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-500 hover:bg-amber-500/25 text-[11px] font-bold transition-colors"
+                  >
+                    <span>Bổ sung Nhà ăn ngay</span>
+                    <ExternalLink size={11} />
+                  </Link>
+                </div>
+              ) : null}
             </div>
           )}
 
@@ -4429,6 +4540,28 @@ export default function Ktx3DTestClient() {
                 </span>
               </div>
               <p className={`text-[11px] ${hudMuted}`}>{hoverInfo.landmark.zone}</p>
+              {hoverInfo.landmark.category === 'dining' && (
+                <p className="text-[11px] font-tabular text-amber-500 font-semibold">
+                  {hoverInfo.landmark.facility
+                    ? [
+                        Number(hoverInfo.landmark.facility.ban_an) > 0
+                          ? `${hoverInfo.landmark.facility.ban_an} bàn ăn`
+                          : null,
+                        Number(hoverInfo.landmark.facility.ghe_an) > 0
+                          ? `${hoverInfo.landmark.facility.ghe_an} ghế`
+                          : null,
+                        Number(hoverInfo.landmark.facility.quat) > 0
+                          ? `${hoverInfo.landmark.facility.quat} quạt`
+                          : null,
+                        Number(hoverInfo.landmark.facility.bong_tuyp) > 0
+                          ? `${hoverInfo.landmark.facility.bong_tuyp} bóng`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || 'Đã đồng bộ CSVC (0 thiết bị)'
+                    : 'Chưa khai báo trong Cơ sở vật chất'}
+                </p>
+              )}
               <p className="text-[10px] text-sky-500 font-semibold">
                 Bấm để bay camera &amp; xem thông số công trình →
               </p>

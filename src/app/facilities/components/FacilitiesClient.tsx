@@ -19,6 +19,11 @@ import Sync3DBlueprintModal from './Sync3DBlueprintModal';
 import BulkEquipmentModal, { EquipmentNumericField } from './BulkEquipmentModal';
 import RenumberRoomsModal, { ALL_DAYS_SCOPE } from './RenumberRoomsModal';
 import CopyTemplateModal from './CopyTemplateModal';
+import AddDiningHallsModal, {
+  OFFICIAL_DINING_DAY,
+  detectDiningHallSlot,
+  getMissingDiningHalls,
+} from './AddDiningHallsModal';
 import { cascadeRenameRooms, type RoomRenameOp } from '@/lib/roomRenameSync';
 import * as XLSX from 'xlsx';
 import {
@@ -864,8 +869,10 @@ export default function FacilitiesClient() {
     recommendedMode: LegacyBedInterpretation;
   } | null>(null);
   const [showSync3DModal, setShowSync3DModal] = useState(false);
+  const [showAddDiningModal, setShowAddDiningModal] = useState(false);
   const [showBulkEquipmentModal, setShowBulkEquipmentModal] = useState(false);
   const [copyTemplateRow, setCopyTemplateRow] = useState<FacilityRow | null>(null);
+  const initialQueryAppliedRef = useRef(false);
   const [showRenumberModal, setShowRenumberModal] = useState(false);
   const [renumberInitDay, setRenumberInitDay] = useState<string | undefined>(undefined);
   const [renumberAutoPreview, setRenumberAutoPreview] = useState(false);
@@ -1025,11 +1032,45 @@ export default function FacilitiesClient() {
     }
   }, [allKtxTabs, activeKtx]);
 
+  // Apply initial ?ktx=&day= deep-link once KTX tabs load (e.g. clicking "Cập nhật CSVC" from 3D Dining Hall drawer)
+  useEffect(() => {
+    if (initialQueryAppliedRef.current || allKtxTabs.length === 0 || typeof window === 'undefined') return;
+    initialQueryAppliedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const qKtx = (params.get('ktx') || '').trim();
+    const qDay = (params.get('day') || '').trim();
+    const qOpenDining = params.get('addDining') === '1';
+
+    if (qKtx) {
+      const matched = allKtxTabs.find(t => t.toLowerCase() === qKtx.toLowerCase());
+      if (matched) setActiveKtx(matched);
+    }
+    if (qDay) {
+      setFilterDay(qDay);
+    }
+    if (qOpenDining) {
+      setShowAddDiningModal(true);
+    }
+  }, [allKtxTabs]);
+
   // ─── Derived filter options scoped to active KTX tab ─────────────────────
   const ktxScopedRows = rows.filter(r => r.ktx === activeKtx);
   const allDayOptions = Array.from(new Set(
     ktxScopedRows.map(r => r.day).filter(Boolean)
   )).sort(naturalSortCompare);
+
+  const missingDiningHalls = useMemo(
+    () => (activeKtx && ktxScopedRows.length > 0 ? getMissingDiningHalls(ktxScopedRows) : []),
+    [activeKtx, ktxScopedRows]
+  );
+
+  const getRow3DMapHref = useCallback((row: FacilityRow) => {
+    const diningSlot = detectDiningHallSlot(row);
+    if (diningSlot) {
+      return `/ktx-3d?ktx=${encodeURIComponent(row.ktx)}&landmark=dining-${diningSlot}`;
+    }
+    return `/ktx-3d?ktx=${encodeURIComponent(row.ktx)}&day=${encodeURIComponent(row.day)}&room=${encodeURIComponent(normalizeRoomLabel(row.phong_khu_vuc))}`;
+  }, []);
 
   const issueCountInKtx = ktxScopedRows.filter(r => hasFacilityIssue(r.ghi_chu)).length;
   const functionalCountInKtx = ktxScopedRows.filter(r => r.room_type === 'functional').length;
@@ -3052,6 +3093,36 @@ export default function FacilitiesClient() {
         />
       )}
 
+      {showAddDiningModal && activeKtx && missingDiningHalls.length > 0 && (
+        <AddDiningHallsModal
+          ktxName={activeKtx}
+          missingHalls={missingDiningHalls}
+          onBeforeWrite={() => {
+            suppressRealtimeUntilRef.current = Date.now() + 2500;
+          }}
+          onAuditLog={details => {
+            try {
+              addLog(currentUser?.email || 'system', 'FACILITY_UPDATE', details);
+            } catch {}
+          }}
+          onCompleted={async createdNames => {
+            setShowAddDiningModal(false);
+            await fetchFacilities({ silent: true });
+            setFilterDay(OFFICIAL_DINING_DAY);
+            setFilterRoomType('all');
+            setSearchPhong('');
+            toast.success(
+              `Đã bổ sung ${createdNames.join(' & ')} vào ${OFFICIAL_DINING_DAY} và đồng bộ 2 chiều với Bản đồ 3D!`
+            );
+            setBulkActionSuccess(
+              `✓ Đã thêm ${createdNames.join(', ')} (${OFFICIAL_DINING_DAY}) — Bàn ăn, Ghế ăn và thiết bị sẽ đồng bộ trực tiếp lên Bản đồ 3D.`
+            );
+            setTimeout(() => setBulkActionSuccess(null), 8000);
+          }}
+          onClose={() => setShowAddDiningModal(false)}
+        />
+      )}
+
       {showBulkEquipmentModal && (
         <BulkEquipmentModal
           allRows={rows}
@@ -3417,6 +3488,38 @@ export default function FacilitiesClient() {
           <span className="flex-1 font-medium">{bulkActionSuccess}</span>
           <button onClick={() => setBulkActionSuccess(null)} className="opacity-60 hover:opacity-100">
             <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {/* 3D Dining Halls Sync Suggestion Banner (Option A — non-destructive) */}
+      {!loading && activeKtx && missingDiningHalls.length > 0 && canWriteFacility(activeKtx, OFFICIAL_DINING_DAY) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-500/40 bg-amber-500/[0.06] text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500 shrink-0">
+              <UtensilsCrossed size={15} />
+            </div>
+            <div className="min-w-0">
+              <span className="font-bold text-tx">
+                Sơ đồ 3D có {missingDiningHalls.length} khu Nhà ăn chưa khai báo CSVC:{' '}
+                <span className="text-amber-500">
+                  {missingDiningHalls.map(h => h.phong_khu_vuc).join(', ')}
+                </span>
+              </span>
+              <p className="text-[11px] text-mu mt-0.5">
+                Bổ sung nhanh vào nhóm <strong>{OFFICIAL_DINING_DAY}</strong> (Loại: Chức năng · 0 giường) để thống kê Bàn ăn, Ghế ăn, Quạt, Đèn và đồng bộ 2 chiều lên Bản đồ 3D — không ảnh hưởng các phòng ở.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAddDiningModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow-sm transition-colors cursor-pointer shrink-0"
+          >
+            <Plus size={14} />
+            <span>
+              Bổ sung {missingDiningHalls.length === 2 ? '2 Nhà ăn (3D)' : missingDiningHalls[0].phong_khu_vuc}
+            </span>
           </button>
         </div>
       )}
@@ -3963,7 +4066,7 @@ export default function FacilitiesClient() {
                         {/* Card Footer Actions */}
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-bdr">
                           <Link
-                            href={`/ktx-3d?ktx=${encodeURIComponent(row.ktx)}&day=${encodeURIComponent(row.day)}&room=${encodeURIComponent(normalizeRoomLabel(row.phong_khu_vuc))}`}
+                            href={getRow3DMapHref(row)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-lnk bg-bdg/60 hover:bg-bdg transition-colors"
                           >
                             <Box size={13} />
@@ -4554,9 +4657,9 @@ export default function FacilitiesClient() {
                           >
                             <div className="flex items-center justify-end gap-1">
                               <Link
-                                href={`/ktx-3d?ktx=${encodeURIComponent(row.ktx)}&day=${encodeURIComponent(row.day)}&room=${encodeURIComponent(normalizeRoomLabel(row.phong_khu_vuc))}`}
+                                href={getRow3DMapHref(row)}
                                 className="p-1.5 rounded-lg text-lnk hover:bg-bdg transition-colors"
-                                title="Mở phòng này trên Bản đồ 3D"
+                                title={detectDiningHallSlot(row) ? 'Mở khu Nhà ăn này trên Bản đồ 3D' : 'Mở phòng này trên Bản đồ 3D'}
                               >
                                 <Box size={14} />
                               </Link>

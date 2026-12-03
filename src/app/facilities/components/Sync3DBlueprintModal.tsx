@@ -22,6 +22,10 @@ import {
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { normalizeDayKey } from '@/lib/bedSync';
 import { toast } from 'sonner';
+import {
+  OFFICIAL_DINING_HALLS,
+  detectDiningHallSlot,
+} from './AddDiningHallsModal';
 
 export interface ExistingFacilitySnapshot {
   id: string;
@@ -131,6 +135,7 @@ export default function Sync3DBlueprintModal({
 
   const [fallbackEquip, setFallbackEquip] = useState<EquipmentProfile>(detectedDefaults);
   const [preservePerRoomEquip, setPreservePerRoomEquip] = useState(true);
+  const [includeDiningHalls, setIncludeDiningHalls] = useState(true);
   const [cleanOldLabelsAndBeds, setCleanOldLabelsAndBeds] = useState(true);
   const [acknowledgeWorkers, setAcknowledgeWorkers] = useState(false);
 
@@ -165,6 +170,26 @@ export default function Sync3DBlueprintModal({
           ghe_an: Number(r.ghe_an) || 0,
         });
       }
+    }
+    return map;
+  }, [existingRows]);
+
+  const existingDiningBySlot = useMemo(() => {
+    const map = new Map<1 | 2, EquipmentProfile & { ghi_chu: string }>();
+    for (const r of existingRows) {
+      const slot = detectDiningHallSlot(r);
+      if (!slot || map.has(slot)) continue;
+      map.set(slot, {
+        dieu_hoa: Number(r.dieu_hoa) || 0,
+        tu: Number(r.tu) || 0,
+        quat: Number(r.quat) || 0,
+        o_cam_dien: Number(r.o_cam_dien) || 0,
+        remote: Number(r.remote) || 0,
+        bong_tuyp: Number(r.bong_tuyp) || 0,
+        ban_an: Number(r.ban_an) || 0,
+        ghe_an: Number(r.ghe_an) || 0,
+        ghi_chu: String(r.ghi_chu || ''),
+      });
     }
     return map;
   }, [existingRows]);
@@ -293,6 +318,30 @@ export default function Sync3DBlueprintModal({
         }
       }
 
+      if (includeDiningHalls) {
+        OFFICIAL_DINING_HALLS.forEach(hall => {
+          const prevDining = preservePerRoomEquip ? existingDiningBySlot.get(hall.slot) : undefined;
+          newFacilities.push({
+            ktx: OFFICIAL_KTX_NAME,
+            day: hall.day,
+            phong_khu_vuc: hall.phong_khu_vuc,
+            so_bo_giuong: 0,
+            giuong: 0,
+            dieu_hoa: prevDining?.dieu_hoa ?? 0,
+            tu: prevDining?.tu ?? 0,
+            quat: prevDining?.quat ?? 0,
+            o_cam_dien: prevDining?.o_cam_dien ?? 0,
+            remote: prevDining?.remote ?? 0,
+            bong_tuyp: prevDining?.bong_tuyp ?? 0,
+            ban_an: prevDining?.ban_an ?? 0,
+            ghe_an: prevDining?.ghe_an ?? 0,
+            ghi_chu: prevDining?.ghi_chu ?? '',
+            room_type: 'functional',
+            is_visible: true,
+          });
+        });
+      }
+
       let { error: insFacErr } = await supabase.from('facilities').insert(newFacilities);
       if (insFacErr && isMissingBunkColumnError(insFacErr)) {
         const stripped = newFacilities.map(({ so_bo_giuong: _omit, ...rest }) => rest);
@@ -376,7 +425,7 @@ export default function Sync3DBlueprintModal({
       }
 
       onAuditLog(
-        `Khởi tạo đồng bộ chuẩn 3D: ${OFFICIAL_KTX_NAME} (${OFFICIAL_DAY_COUNT} Dãy × ${OFFICIAL_ROOMS_PER_DAY} Phòng = ${OFFICIAL_TOTAL_ROOMS} phòng, ${OFFICIAL_BEDS_PER_ROOM} giường/phòng = ${OFFICIAL_TOTAL_BEDS.toLocaleString('vi-VN')} chỗ)`
+        `Khởi tạo đồng bộ chuẩn 3D: ${OFFICIAL_KTX_NAME} (${OFFICIAL_DAY_COUNT} Dãy × ${OFFICIAL_ROOMS_PER_DAY} Phòng = ${OFFICIAL_TOTAL_ROOMS} phòng${includeDiningHalls ? ' + 2 Nhà ăn (SHCĐ)' : ''}, ${OFFICIAL_BEDS_PER_ROOM} giường/phòng = ${OFFICIAL_TOTAL_BEDS.toLocaleString('vi-VN')} chỗ)`
       );
 
       setProgressPct(100);
@@ -456,7 +505,7 @@ export default function Sync3DBlueprintModal({
             </div>
             <p className="text-[11px] text-mu leading-relaxed">
               Đánh số chuẩn: <strong>Dãy 1 → Dãy 6</strong> (3 dãy phía Bắc + 3 dãy phía Nam khu Nhà ăn), mỗi dãy 1 hàng liền nhau từ{' '}
-              <strong>Phòng 1 → Phòng 15</strong> (1 tầng). Chưa thêm khu chức năng (sẽ bổ sung sau khi cần).
+              <strong>Phòng 1 → Phòng 15</strong> (1 tầng). Có thể kèm sẵn <strong>2 Nhà ăn (SHCĐ)</strong> ở nhóm <strong>Khu Nhà ăn</strong> để đồng bộ bàn ghế 2 chiều với Bản đồ 3D.
             </p>
           </div>
 
@@ -548,6 +597,21 @@ export default function Sync3DBlueprintModal({
             </div>
           </div>
 
+          {/* Include 2 Dining Halls Checkbox */}
+          <label className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/[0.04] p-3 text-xs text-tx cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeDiningHalls}
+              onChange={e => setIncludeDiningHalls(e.target.checked)}
+              disabled={running}
+              className="mt-0.5 rounded accent-amber-500"
+            />
+            <span>
+              <strong>Kèm 2 Nhà ăn (SHCĐ) đồng bộ Bản đồ 3D</strong>{' '}
+              — Tự khởi tạo <strong>Nhà ăn 1 (SHCĐ)</strong> &amp; <strong>Nhà ăn 2 (SHCĐ)</strong> trong nhóm <strong>Khu Nhà ăn</strong> (Loại: Chức năng · 0 giường, giữ nguyên bàn ghế đã khai báo nếu có).
+            </span>
+          </label>
+
           {/* Cleanup Checkbox */}
           <label className="flex items-start gap-2.5 rounded-xl border border-bdr p-3 text-xs text-tx cursor-pointer">
             <input
@@ -607,7 +671,13 @@ export default function Sync3DBlueprintModal({
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl btn-glow-primary text-xs font-bold disabled:opacity-50 cursor-pointer"
           >
             {running ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-            <span>{running ? 'Đang đồng bộ...' : 'Xác nhận khởi tạo 90 phòng (1.800 chỗ)'}</span>
+            <span>
+              {running
+                ? 'Đang đồng bộ...'
+                : includeDiningHalls
+                  ? 'Khởi tạo 90 phòng + 2 Nhà ăn'
+                  : 'Xác nhận khởi tạo 90 phòng (1.800 chỗ)'}
+            </span>
           </button>
         </div>
       </div>
