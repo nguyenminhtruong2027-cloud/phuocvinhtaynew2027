@@ -5,8 +5,10 @@ import { useRouter } from 'next/navigation';
 import { useAuth, UserRole } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { createClient, getSupabaseConfig } from '@/lib/supabase/client';
-import { UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, AlertCircle, CheckCircle, Building2, Search, Database, Check, Copy, KeyRound, UserCog, Wrench, HardDriveDownload, FileSpreadsheet, FileJson, RotateCcw } from 'lucide-react';
+import { UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, AlertCircle, CheckCircle, Building2, Search, Database, Check, Copy, KeyRound, UserCog, Wrench, HardDriveDownload, FileSpreadsheet, FileJson, RotateCcw, UtensilsCrossed } from 'lucide-react';
 import { useKtxStructure, KtxBlockGroup } from '@/lib/ktxStructure';
+import { fetchFacilitiesList } from '@/lib/facilityCapacity';
+import { naturalSortCompare } from '@/data/workers';
 import { matchesAssignedBlock, splitAssignedBlockEntry } from '@/lib/blockScope';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
@@ -97,6 +99,91 @@ export default function UserManagementClient() {
   const router = useRouter();
   const supabase = createClient();
   const { ktxGroups, reload: reloadKtxStructure } = useKtxStructure();
+  const [functionalDaysByKtx, setFunctionalDaysByKtx] = useState<Record<string, string[]>>({});
+
+  const loadFunctionalDays = useCallback(async (force = false) => {
+    try {
+      const list = await fetchFacilitiesList(force);
+      const map: Record<string, Set<string>> = {};
+      list.forEach(item => {
+        if (!item || item.room_type !== 'functional' || item.is_visible === false) return;
+        const ktx = (item.ktx || '').trim();
+        const day = (item.day || '').trim();
+        if (!ktx || !day) return;
+        if (!map[ktx]) map[ktx] = new Set<string>();
+        map[ktx].add(day);
+      });
+      const out: Record<string, string[]> = {};
+      Object.entries(map).forEach(([ktx, set]) => {
+        out[ktx] = Array.from(set).sort(naturalSortCompare);
+      });
+      setFunctionalDaysByKtx(out);
+    } catch {
+      // non-blocking
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadFunctionalDays(false);
+    const onFacUpdated = () => {
+      void loadFunctionalDays(true);
+    };
+    window.addEventListener('ktx_facilities_updated', onFacUpdated);
+    return () => window.removeEventListener('ktx_facilities_updated', onFacUpdated);
+  }, [loadFunctionalDays]);
+
+  const permissionKtxGroups = useMemo(() => {
+    const groups: Array<
+      KtxBlockGroup & {
+        accommodationBlocks: string[];
+        functionalBlocks: string[];
+      }
+    > = [];
+    const seenKtx = new Set<string>();
+
+    ktxGroups.forEach(group => {
+      seenKtx.add(group.ktx);
+      const accDaySet = new Set(group.days.map(d => d.trim().toLowerCase()));
+      const funcDays = (functionalDaysByKtx[group.ktx] || []).filter(
+        d => !accDaySet.has(d.trim().toLowerCase())
+      );
+      const funcBlocks = funcDays.map(d => `${group.ktx} - ${d}`);
+      groups.push({
+        ...group,
+        accommodationBlocks: group.blocks,
+        functionalBlocks: funcBlocks,
+        days: [...group.days, ...funcDays],
+        blocks: [...group.blocks, ...funcBlocks],
+      });
+    });
+
+    // Edge case: a KTX only has functional facilities so far
+    Object.entries(functionalDaysByKtx).forEach(([ktx, funcDays], idx) => {
+      if (seenKtx.has(ktx) || funcDays.length === 0) return;
+      const funcBlocks = funcDays.map(d => `${ktx} - ${d}`);
+      groups.push({
+        ktx,
+        days: funcDays,
+        blocks: funcBlocks,
+        accommodationBlocks: [],
+        functionalBlocks: funcBlocks,
+        color: idx % 2 === 0 ? 'blue' : 'orange',
+      });
+    });
+
+    return groups;
+  }, [ktxGroups, functionalDaysByKtx]);
+
+  const allFunctionalDayLabels = useMemo(() => {
+    const set = new Set<string>();
+    permissionKtxGroups.forEach(g => {
+      g.functionalBlocks.forEach(b => {
+        const { day } = splitAssignedBlockEntry(b);
+        if (day) set.add(day.trim().toLowerCase());
+      });
+    });
+    return set;
+  }, [permissionKtxGroups]);
 
   const [profiles, setProfiles] = useState<ProfileRecord[]>(() => getLocalProfiles());
   const [loading, setLoading] = useState(false);
@@ -415,9 +502,9 @@ export default function UserManagementClient() {
     }
     const rawAssigned = profile.assigned_blocks ?? [];
     let normalizedAssigned = rawAssigned;
-    if (ktxGroups.length > 0 && rawAssigned.length > 0) {
+    if (permissionKtxGroups.length > 0 && rawAssigned.length > 0) {
       const canonical = new Set<string>();
-      ktxGroups.forEach(group => {
+      permissionKtxGroups.forEach(group => {
         group.blocks.forEach(block => {
           const { ktx, day } = splitAssignedBlockEntry(block);
           if (matchesAssignedBlock(rawAssigned, day, ktx)) {
@@ -910,14 +997,23 @@ export default function UserManagementClient() {
               <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${styling.headerBg} ${styling.headerText} border ${styling.border}`}>
                 {ktx}:
               </span>
-              {days.map(d => (
-                <span
-                  key={d}
-                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${styling.badgeBg} ${styling.badgeText}`}
-                >
-                  {d}
-                </span>
-              ))}
+              {days.map(d => {
+                const isFunc =
+                  allFunctionalDayLabels.has(d.trim().toLowerCase()) ||
+                  /nhà\s*ăn|nha\s*an|chức\s*năng/i.test(d);
+                return (
+                  <span
+                    key={d}
+                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                      isFunc
+                        ? 'bg-amber-500/15 text-amber-500 border-amber-500/35'
+                        : `${styling.badgeBg} ${styling.badgeText}`
+                    }`}
+                  >
+                    {d}
+                  </span>
+                );
+              })}
             </div>
           );
         })}
@@ -943,6 +1039,7 @@ export default function UserManagementClient() {
             onClick={() => {
               loadProfiles();
               reloadKtxStructure();
+              void loadFunctionalDays(true);
             }}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surf border border-bdr2 text-tx text-xs sm:text-sm font-semibold hover:bg-act shadow-sm cursor-pointer transition-colors"
@@ -1612,15 +1709,18 @@ export default function UserManagementClient() {
                     </span>
                   </div>
 
-                  {/* Container for All KTX Groups */}
-                  {ktxGroups.length === 0 ? (
+                  {/* Container for All KTX Groups (Residential Days + Functional Areas like Khu Nhà ăn) */}
+                  {permissionKtxGroups.length === 0 ? (
                     <div className="p-4 rounded-xl border border-dashed tint-wn border-wn text-center space-y-2">
                       <p className="text-xs text-wn font-medium">
                         Chưa có dữ liệu KTX/Dãy, hãy nhập phòng trước
                       </p>
                       <button
                         type="button"
-                        onClick={() => reloadKtxStructure(true)}
+                        onClick={() => {
+                          reloadKtxStructure(true);
+                          void loadFunctionalDays(true);
+                        }}
                         className="btn-secondary text-xs px-3 py-1.5 inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <RefreshCw size={13} />
@@ -1629,7 +1729,7 @@ export default function UserManagementClient() {
                     </div>
                   ) : (
                     <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
-                      {ktxGroups.map((group) => {
+                      {permissionKtxGroups.map((group) => {
                         const styling = getColorClasses(group.color);
                         const checkedCount = group.blocks.filter(b => (form.assigned_blocks ?? []).includes(b)).length;
                         const allChecked = group.blocks.length > 0 && checkedCount === group.blocks.length;
@@ -1656,40 +1756,78 @@ export default function UserManagementClient() {
                                 {group.ktx}
                               </span>
                               <span className="text-xs text-muted-foreground ml-auto font-medium">
-                                {group.blocks.length === 0 ? 'Chưa có dãy' : `${checkedCount}/${group.blocks.length} dãy được chọn`}
+                                {group.blocks.length === 0 ? 'Chưa có dãy' : `${checkedCount}/${group.blocks.length} khu/dãy được chọn`}
                               </span>
                             </div>
 
-                            {/* Individual Day Checkboxes Grid or Empty Notice */}
+                            {/* Individual Day & Functional Area Checkboxes */}
                             {group.blocks.length === 0 ? (
                               <div className="p-3 bg-muted/10 text-xs text-muted-foreground italic font-medium">
                                 KTX này chưa có dãy, hãy cập nhật dữ liệu
                               </div>
                             ) : (
-                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 p-3 bg-muted/10">
-                                {group.blocks.map(block => {
-                                  const checked = (form.assigned_blocks ?? []).includes(block);
-                                  const dayLabel = block.replace(`${group.ktx} - `, '');
+                              <div className="p-3 bg-muted/10 space-y-2.5">
+                                {group.accommodationBlocks.length > 0 && (
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                    {group.accommodationBlocks.map(block => {
+                                      const checked = (form.assigned_blocks ?? []).includes(block);
+                                      const dayLabel = block.replace(`${group.ktx} - `, '');
 
-                                  return (
-                                    <label
-                                      key={block}
-                                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all text-xs select-none ${
-                                        checked
-                                          ? styling.itemChecked
-                                          : 'bg-background border-border text-muted-foreground hover:border-primary/40'
-                                      }`}
-                                    >
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={() => toggleBlock(block)}
-                                        className="accent-primary w-3.5 h-3.5 cursor-pointer"
-                                      />
-                                      <span className="font-medium">{dayLabel}</span>
-                                    </label>
-                                  );
-                                })}
+                                      return (
+                                        <label
+                                          key={block}
+                                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all text-xs select-none ${
+                                            checked
+                                              ? styling.itemChecked
+                                              : 'bg-background border-border text-muted-foreground hover:border-primary/40'
+                                          }`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            onChange={() => toggleBlock(block)}
+                                            className="accent-primary w-3.5 h-3.5 cursor-pointer"
+                                          />
+                                          <span className="font-medium">{dayLabel}</span>
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {group.functionalBlocks.length > 0 && (
+                                  <div className="pt-2 border-t border-border/60 space-y-1.5">
+                                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-500">
+                                      <UtensilsCrossed size={12} />
+                                      <span>Khu chức năng / Dùng chung (CSVC &amp; Bảo trì)</span>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                      {group.functionalBlocks.map(block => {
+                                        const checked = (form.assigned_blocks ?? []).includes(block);
+                                        const dayLabel = block.replace(`${group.ktx} - `, '');
+
+                                        return (
+                                          <label
+                                            key={block}
+                                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all text-xs select-none ${
+                                              checked
+                                                ? 'bg-amber-500/15 border-amber-500/50 text-amber-500 font-semibold'
+                                                : 'bg-background border-border text-muted-foreground hover:border-amber-500/40'
+                                            }`}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={checked}
+                                              onChange={() => toggleBlock(block)}
+                                              className="accent-amber-500 w-3.5 h-3.5 cursor-pointer"
+                                            />
+                                            <span className="font-medium">{dayLabel}</span>
+                                          </label>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>

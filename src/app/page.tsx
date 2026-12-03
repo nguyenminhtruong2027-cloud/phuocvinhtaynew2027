@@ -748,7 +748,7 @@ export default function OccupancyDashboardPage() {
     () => getCachedData<{ entered: number; left: number }>(CACHE_KEYS.DASHBOARD_TODAY_STATS) ?? { entered: 0, left: 0 }
   );
   const [blockAssignments, setBlockAssignments] = useState<BlockAssignment[]>([]);
-  const [specialists, setSpecialists] = useState<{ id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff'; assignedBlocks?: string[] }[]>([]);
+  const [specialists, setSpecialists] = useState<{ id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }[]>([]);
   const [dutyRoster, setDutyRoster] = useState<SpecialistWithDuty[]>([]);
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>({});
@@ -1257,16 +1257,21 @@ export default function OccupancyDashboardPage() {
       } catch {}
 
       const assignments: BlockAssignment[] = [];
-      const listById = new Map<string, { id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff'; assignedBlocks?: string[] }>();
+      const listById = new Map<string, { id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }>();
       rawProfiles.forEach((profile, idx) => {
         const rawRole = String(profile?.role || '').toLowerCase();
-        if (rawRole === 'technician') return;
         const id = String(profile?.id || `sp-${idx}`);
         const blocks: string[] = Array.isArray(profile?.assigned_blocks) ? profile.assigned_blocks : [];
-        const resolvedRole: 'super_admin' | 'admin' | 'staff' =
-          rawRole === 'super_admin' ? 'super_admin' : rawRole === 'admin' ? 'admin' : 'staff';
+        const resolvedRole: 'super_admin' | 'admin' | 'staff' | 'technician' =
+          rawRole === 'super_admin'
+            ? 'super_admin'
+            : rawRole === 'admin'
+              ? 'admin'
+              : rawRole === 'technician'
+                ? 'technician'
+                : 'staff';
         const displayName = String(
-          profile?.full_name || profile?.name || profile?.email?.split('@')[0] || `Chuyên viên ${idx + 1}`
+          profile?.full_name || profile?.name || profile?.email?.split('@')[0] || (resolvedRole === 'technician' ? `Kỹ thuật viên ${idx + 1}` : `Chuyên viên ${idx + 1}`)
         ).trim();
         if (!listById.has(id) && resolvedRole === 'staff') {
           blocks.forEach(block => {

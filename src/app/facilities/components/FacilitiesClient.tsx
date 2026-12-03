@@ -11,7 +11,7 @@ import {
   Zap, Tv, Lightbulb, UtensilsCrossed, ChevronDown, ChevronUp, Upload,
   AlertCircle, CheckCircle2, Download, Trash2, Filter, Snowflake, AlertTriangle, CheckSquare, Lock, Building2, Box, Eye, EyeOff, Layers,
   Users, FileSpreadsheet, Link2, Unlink, ListOrdered, GripVertical, ArrowUpToLine, RotateCcw,
-  Copy, Table2, Save, CornerDownLeft,
+  Copy, Table2, Save, CornerDownLeft, ArrowUpDown,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
@@ -24,6 +24,7 @@ import AddDiningHallsModal, {
   detectDiningHallSlot,
   getMissingDiningHalls,
 } from './AddDiningHallsModal';
+import DayOrderModal, { type DaySummaryItem } from './DayOrderModal';
 import { cascadeRenameRooms, type RoomRenameOp } from '@/lib/roomRenameSync';
 import * as XLSX from 'xlsx';
 import {
@@ -58,6 +59,14 @@ import {
   saveRoomOrderMap,
   type RoomOrderMap,
 } from '@/lib/roomOrder';
+import {
+  compareDaysInKtx,
+  fetchDayOrderMap,
+  loadLocalDayOrderMap,
+  resolveOrderedDaysForKtx,
+  saveKtxDayOrder,
+  type DayOrderMap,
+} from '@/lib/dayOrder';
 import {
   downloadFacilityTemplateExcel,
   exportFacilitiesToExcel,
@@ -878,6 +887,9 @@ export default function FacilitiesClient() {
   const [renumberAutoPreview, setRenumberAutoPreview] = useState(false);
   const [renumbering, setRenumbering] = useState(false);
   const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
+  const [dayOrderMap, setDayOrderMap] = useState<DayOrderMap>(() => loadLocalDayOrderMap());
+  const [showDayOrderModal, setShowDayOrderModal] = useState(false);
+  const [savingDayOrder, setSavingDayOrder] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [dragRowId, setDragRowId] = useState<string | null>(null);
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
@@ -989,6 +1001,29 @@ export default function FacilitiesClient() {
     };
   }, []);
 
+  // Load persisted per-KTX Day/Zone order (defaults to 3D campus order with Khu Nhà ăn between Dãy 3 & 4)
+  useEffect(() => {
+    let active = true;
+    fetchDayOrderMap()
+      .then(map => {
+        if (active) setDayOrderMap(map);
+      })
+      .catch(() => {});
+    const onDayOrderUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<DayOrderMap>).detail;
+      if (detail && typeof detail === 'object') {
+        setDayOrderMap(detail);
+      } else {
+        fetchDayOrderMap(true).then(m => setDayOrderMap(m)).catch(() => {});
+      }
+    };
+    window.addEventListener('ktx_day_order_updated', onDayOrderUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('ktx_day_order_updated', onDayOrderUpdated);
+    };
+  }, []);
+
   // Realtime: keep facilities list in sync across devices silently without unmounting table or jumping scroll
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1055,9 +1090,66 @@ export default function FacilitiesClient() {
 
   // ─── Derived filter options scoped to active KTX tab ─────────────────────
   const ktxScopedRows = rows.filter(r => r.ktx === activeKtx);
-  const allDayOptions = Array.from(new Set(
-    ktxScopedRows.map(r => r.day).filter(Boolean)
-  )).sort(naturalSortCompare);
+  const allDayOptions = useMemo(() => {
+    const rawDays = Array.from(new Set(ktxScopedRows.map(r => r.day).filter(Boolean)));
+    return resolveOrderedDaysForKtx(activeKtx, rawDays, dayOrderMap);
+  }, [ktxScopedRows, activeKtx, dayOrderMap]);
+
+  const daySummaryItems = useMemo<DaySummaryItem[]>(() => {
+    const byDay = new Map<string, DaySummaryItem>();
+    for (const r of ktxScopedRows) {
+      if (!r.day) continue;
+      const cur = byDay.get(r.day) || {
+        day: r.day,
+        totalRooms: 0,
+        functionalCount: 0,
+        accommodationCount: 0,
+      };
+      cur.totalRooms += 1;
+      if (r.room_type === 'functional') cur.functionalCount += 1;
+      else cur.accommodationCount += 1;
+      byDay.set(r.day, cur);
+    }
+    return allDayOptions.map(
+      day =>
+        byDay.get(day) || {
+          day,
+          totalRooms: 0,
+          functionalCount: 0,
+          accommodationCount: 0,
+        }
+    );
+  }, [ktxScopedRows, allDayOptions]);
+
+  const handleSaveDayOrder = useCallback(
+    async (orderedDays: string[]) => {
+      if (!activeKtx || savingDayOrder) return;
+      setSavingDayOrder(true);
+      try {
+        const res = await saveKtxDayOrder(activeKtx, orderedDays, dayOrderMap);
+        setDayOrderMap(res.map);
+        setShowDayOrderModal(false);
+        try {
+          addLog(
+            currentUser?.email || 'system',
+            'FACILITY_UPDATE',
+            `Cập nhật thứ tự hiển thị các Dãy/Khu vực tại ${activeKtx}: ${orderedDays.join(' → ')}`
+          );
+        } catch {}
+        toast.success(
+          res.savedRemote
+            ? `Đã lưu thứ tự Dãy (${activeKtx}) và đồng bộ tới mọi thiết bị`
+            : `Đã lưu thứ tự Dãy (${activeKtx}) trên trình duyệt này`
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Lỗi không xác định';
+        toast.error(`Không thể lưu thứ tự Dãy: ${msg}`);
+      } finally {
+        setSavingDayOrder(false);
+      }
+    },
+    [activeKtx, savingDayOrder, dayOrderMap, addLog, currentUser?.email]
+  );
 
   const missingDiningHalls = useMemo(
     () => (activeKtx && ktxScopedRows.length > 0 ? getMissingDiningHalls(ktxScopedRows) : []),
@@ -1137,8 +1229,8 @@ export default function FacilitiesClient() {
   const sortedRows = [...filteredRows].sort((a, b) => {
     if (sortField === 'day') {
       const dayDiff = sortAsc
-        ? naturalSortCompare(a.day || '', b.day || '')
-        : naturalSortCompare(b.day || '', a.day || '');
+        ? compareDaysInKtx(a.ktx, a.day || '', b.day || '', dayOrderMap, allDayOptions)
+        : compareDaysInKtx(b.ktx, b.day || '', a.day || '', dayOrderMap, allDayOptions);
       if (dayDiff !== 0) return dayDiff;
       return compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap);
     }
@@ -1158,7 +1250,7 @@ export default function FacilitiesClient() {
     }
     if (diff !== 0) return diff;
     return (
-      naturalSortCompare(a.day || '', b.day || '') ||
+      compareDaysInKtx(a.ktx, a.day || '', b.day || '', dayOrderMap, allDayOptions) ||
       compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap)
     );
   });
@@ -3123,6 +3215,16 @@ export default function FacilitiesClient() {
         />
       )}
 
+      {showDayOrderModal && activeKtx && daySummaryItems.length > 0 && (
+        <DayOrderModal
+          ktxName={activeKtx}
+          initialOrderedDays={daySummaryItems}
+          saving={savingDayOrder}
+          onSave={handleSaveDayOrder}
+          onClose={() => setShowDayOrderModal(false)}
+        />
+      )}
+
       {showBulkEquipmentModal && (
         <BulkEquipmentModal
           allRows={rows}
@@ -3676,6 +3778,18 @@ export default function FacilitiesClient() {
                 )}
                 {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
                   <>
+                    {isAdmin && allDayOptions.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={savingDayOrder}
+                        onClick={() => setShowDayOrderModal(true)}
+                        className="flex items-center gap-1.5 px-2.5 py-1 text-xs border border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-md font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                        title="Kéo thả sắp xếp thứ tự các Dãy & Khu vực (VD: Khu Nhà ăn nằm giữa Dãy 3 và Dãy 4 như Bản đồ 3D)"
+                      >
+                        <ArrowUpDown size={13} />
+                        <span>Sắp xếp thứ tự Dãy</span>
+                      </button>
+                    )}
                     {functionalCountInKtx > 0 && (
                       <button
                         type="button"

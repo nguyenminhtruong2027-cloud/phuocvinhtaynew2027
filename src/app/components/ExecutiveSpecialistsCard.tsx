@@ -22,12 +22,22 @@ import {
 } from '@/lib/dutyRoster';
 import { useKtxStructure } from '@/lib/ktxStructure';
 
+type DutyProfileRole = 'super_admin' | 'admin' | 'staff' | 'technician';
+
+function normalizeDutyRole(raw: unknown): DutyProfileRole {
+  const role = String(raw || '').toLowerCase();
+  if (role === 'super_admin') return 'super_admin';
+  if (role === 'admin') return 'admin';
+  if (role === 'technician') return 'technician';
+  return 'staff';
+}
+
 interface SpecialistItem {
   id: string;
   name: string;
   email?: string;
   phone?: string;
-  role: 'super_admin' | 'admin' | 'staff';
+  role: DutyProfileRole;
   assignedBlocks?: string[];
 }
 
@@ -146,9 +156,9 @@ export default function ExecutiveSpecialistsCard({
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.map((p, idx) => ({
             id: p.id || `sp-${idx}`,
-            name: p.full_name || p.name || p.email?.split('@')[0] || `Chuyên viên ${idx + 1}`,
+            name: p.full_name || p.name || p.email?.split('@')[0] || `Nhân sự ${idx + 1}`,
             email: p.email,
-            role: (p.role === 'super_admin' ? 'super_admin' : p.role === 'admin' ? 'admin' : 'staff') as 'super_admin' | 'admin' | 'staff',
+            role: normalizeDutyRole(p.role),
             assignedBlocks: p.assigned_blocks || [],
           }));
         }
@@ -189,9 +199,9 @@ export default function ExecutiveSpecialistsCard({
         if (Array.isArray(parsed) && parsed.length > 0) {
           localFormatted = parsed.map((p, idx) => ({
             id: p.id || `sp-${idx}`,
-            name: p.full_name || p.name || p.email?.split('@')[0] || `Chuyên viên ${idx + 1}`,
+            name: p.full_name || p.name || p.email?.split('@')[0] || `Nhân sự ${idx + 1}`,
             email: p.email,
-            role: (p.role === 'super_admin' ? 'super_admin' : p.role === 'admin' ? 'admin' : 'staff') as 'super_admin' | 'admin' | 'staff',
+            role: normalizeDutyRole(p.role),
             assignedBlocks: p.assigned_blocks || [],
           }));
         }
@@ -215,9 +225,9 @@ export default function ExecutiveSpecialistsCard({
       if (!error && data && Array.isArray(data) && data.length > 0) {
         const dbList: SpecialistItem[] = data.map((p, idx) => ({
           id: p.id,
-          name: p.full_name || p.email?.split('@')[0] || `Chuyên viên ${idx + 1}`,
+          name: p.full_name || p.email?.split('@')[0] || `Nhân sự ${idx + 1}`,
           email: p.email || undefined,
-          role: (p.role === 'super_admin' ? 'super_admin' : p.role === 'admin' ? 'admin' : 'staff') as 'super_admin' | 'admin' | 'staff',
+          role: normalizeDutyRole(p.role),
           assignedBlocks: Array.isArray(p.assigned_blocks) ? p.assigned_blocks : [],
         }));
         setInternalProfiles(dbList);
@@ -477,7 +487,16 @@ export default function ExecutiveSpecialistsCard({
         const matchName = sp.name.toLowerCase().includes(q);
         const matchEmail = sp.email?.toLowerCase().includes(q);
         const matchDuty = sp.dutyKtx.toLowerCase().includes(q);
-        if (!matchName && !matchEmail && !matchDuty) return false;
+        const roleText =
+          sp.role === 'super_admin'
+            ? 'quản trị tối cao chủ ht'
+            : sp.role === 'admin'
+              ? 'quản trị viên admin'
+              : sp.role === 'technician'
+                ? 'kỹ thuật viên technician bảo trì'
+                : 'chuyên viên staff';
+        const matchRole = roleText.includes(q);
+        if (!matchName && !matchEmail && !matchDuty && !matchRole) return false;
       }
 
       return true;
@@ -527,6 +546,7 @@ export default function ExecutiveSpecialistsCard({
   const renderSpecialistItem = (sp: SpecialistWithDuty, showFullContact = true) => {
     const isSuperAdminUser = sp.role === 'super_admin';
     const isAdminUser = sp.role === 'super_admin' || sp.role === 'admin';
+    const isTechnicianUser = sp.role === 'technician';
     const isOnDuty = sp.status === 'on_duty' && sp.dutyKtx !== 'Nghỉ';
     const theme = isOnDuty ? getKtxTheme(sp.dutyKtx) : null;
 
@@ -545,6 +565,8 @@ export default function ExecutiveSpecialistsCard({
             <div className={`w-10 h-10 rounded-xl border font-bold text-sm flex items-center justify-center shadow-inner ${
               isSuperAdminUser
                 ? 'tint-wn border-wn text-wn'
+                : isTechnicianUser
+                ? 'bg-okbg border-ok/40 text-ok'
                 : isAdminUser
                 ? 'bg-pri/30 border-bdr2 text-lnk'
                 : isOnDuty
@@ -566,9 +588,17 @@ export default function ExecutiveSpecialistsCard({
               <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
                 isSuperAdminUser
                   ? 'tint-wn text-wn border-wn'
+                  : isTechnicianUser
+                  ? 'bg-okbg text-ok border-ok/40'
                   : 'bg-bdg text-lnk border-bdr2'
               }`}>
-                {isSuperAdminUser ? 'Quản trị tối cao' : isAdminUser ? 'Quản trị viên' : 'Chuyên viên'}
+                {isSuperAdminUser
+                  ? 'Quản trị tối cao'
+                  : isAdminUser
+                    ? 'Quản trị viên'
+                    : isTechnicianUser
+                      ? 'Kỹ thuật viên'
+                      : 'Chuyên viên'}
               </span>
 
               {/* ── HIGH VISIBILITY PROMINENT KTX DUTY BADGE ── */}
@@ -603,15 +633,23 @@ export default function ExecutiveSpecialistsCard({
               </div>
             )}
 
-            {/* Staff Assigned Regular Blocks */}
-            {!isAdminUser && sp.assignedBlocks && sp.assignedBlocks.length > 0 && (
+            {/* Staff / Technician Assigned Blocks */}
+            {!isAdminUser && (isTechnicianUser || (sp.assignedBlocks && sp.assignedBlocks.length > 0)) && (
               <div className="flex items-center gap-1 text-[11px] text-mu flex-wrap pt-0.5">
-                <span className="font-semibold text-mu">Phụ trách dãy:</span>
-                {sp.assignedBlocks.map(b => (
-                  <span key={b} className="px-1.5 py-0.5 rounded bg-act text-mu border border-bdr2 text-[10px] font-semibold">
-                    {b}
+                <span className="font-semibold text-mu">
+                  {isTechnicianUser ? 'Phụ trách kỹ thuật:' : 'Phụ trách dãy:'}
+                </span>
+                {sp.assignedBlocks && sp.assignedBlocks.length > 0 ? (
+                  sp.assignedBlocks.map(b => (
+                    <span key={b} className="px-1.5 py-0.5 rounded bg-act text-mu border border-bdr2 text-[10px] font-semibold">
+                      {b}
+                    </span>
+                  ))
+                ) : (
+                  <span className="px-1.5 py-0.5 rounded bg-okbg text-ok border border-ok/30 text-[10px] font-semibold">
+                    Toàn khu KTX
                   </span>
-                ))}
+                )}
               </div>
             )}
           </div>
@@ -854,9 +892,16 @@ export default function ExecutiveSpecialistsCard({
               {cardFilteredList.slice(0, 9).map((sp) => {
                 const isSuperAdminUser = sp.role === 'super_admin';
                 const isAdminUser = sp.role === 'super_admin' || sp.role === 'admin';
+                const isTechnicianUser = sp.role === 'technician';
                 const isOnDuty = sp.status === 'on_duty' && sp.dutyKtx !== 'Nghỉ';
                 const theme = isOnDuty ? getKtxTheme(sp.dutyKtx) : null;
-                const roleLabel = isSuperAdminUser ? 'Chủ HT' : isAdminUser ? 'Admin' : 'Chuyên viên';
+                const roleLabel = isSuperAdminUser
+                  ? 'Chủ HT'
+                  : isAdminUser
+                    ? 'Admin'
+                    : isTechnicianUser
+                      ? 'Kỹ thuật viên'
+                      : 'Chuyên viên';
 
                 return (
                   <div
@@ -873,6 +918,8 @@ export default function ExecutiveSpecialistsCard({
                         className={`w-9 h-9 rounded-lg border text-xs font-bold flex items-center justify-center shrink-0 ${
                           isSuperAdminUser
                             ? 'tint-wn border-wn text-wn'
+                            : isTechnicianUser
+                            ? 'bg-okbg border-ok/40 text-ok'
                             : isOnDuty
                             ? `${theme?.badgeBg}`
                             : 'bg-bdg border-bdr2 text-lnk'
@@ -886,7 +933,11 @@ export default function ExecutiveSpecialistsCard({
                           {sp.name}
                         </p>
                         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-mu min-w-0">
-                          <span className={`font-semibold shrink-0 ${isSuperAdminUser ? 'text-wn' : 'text-lnk'}`}>
+                          <span
+                            className={`font-semibold shrink-0 ${
+                              isSuperAdminUser ? 'text-wn' : isTechnicianUser ? 'text-ok' : 'text-lnk'
+                            }`}
+                          >
                             {roleLabel}
                           </span>
                           <span aria-hidden="true" className="shrink-0">·</span>
