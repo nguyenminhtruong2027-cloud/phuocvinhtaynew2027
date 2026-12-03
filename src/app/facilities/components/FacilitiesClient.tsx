@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
@@ -11,12 +11,14 @@ import {
   Zap, Tv, Lightbulb, UtensilsCrossed, ChevronDown, ChevronUp, Upload,
   AlertCircle, CheckCircle2, Download, Trash2, Filter, Snowflake, AlertTriangle, CheckSquare, Lock, Building2, Box, Eye, EyeOff, Layers,
   Users, FileSpreadsheet, Link2, Unlink, ListOrdered, GripVertical, ArrowUpToLine, RotateCcw,
+  Copy, Table2, Save, CornerDownLeft,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import Sync3DBlueprintModal from './Sync3DBlueprintModal';
 import BulkEquipmentModal, { EquipmentNumericField } from './BulkEquipmentModal';
 import RenumberRoomsModal, { ALL_DAYS_SCOPE } from './RenumberRoomsModal';
+import CopyTemplateModal from './CopyTemplateModal';
 import { cascadeRenameRooms, type RoomRenameOp } from '@/lib/roomRenameSync';
 import * as XLSX from 'xlsx';
 import {
@@ -99,6 +101,21 @@ interface EditingRow {
   ghi_chu: string;
   room_type: 'accommodation' | 'functional';
   is_visible: boolean;
+}
+
+interface QuickRowDraft {
+  so_bo_giuong: number;
+  giuong: number;
+  dieu_hoa: number;
+  tu: number;
+  quat: number;
+  o_cam_dien: number;
+  remote: number;
+  bong_tuyp: number;
+  ban_an: number;
+  ghe_an: number;
+  ghi_chu: string;
+  autoLinkCap: boolean;
 }
 
 interface MetricCard {
@@ -848,6 +865,7 @@ export default function FacilitiesClient() {
   } | null>(null);
   const [showSync3DModal, setShowSync3DModal] = useState(false);
   const [showBulkEquipmentModal, setShowBulkEquipmentModal] = useState(false);
+  const [copyTemplateRow, setCopyTemplateRow] = useState<FacilityRow | null>(null);
   const [showRenumberModal, setShowRenumberModal] = useState(false);
   const [renumberInitDay, setRenumberInitDay] = useState<string | undefined>(undefined);
   const [renumberAutoPreview, setRenumberAutoPreview] = useState(false);
@@ -858,6 +876,14 @@ export default function FacilitiesClient() {
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Excel-style multi-row quick edit mode & Realtime self-echo suppression
+  const [quickEditMode, setQuickEditMode] = useState(false);
+  const [quickDrafts, setQuickDrafts] = useState<Record<string, QuickRowDraft>>({});
+  const [savingQuickAll, setSavingQuickAll] = useState(false);
+  const suppressRealtimeUntilRef = useRef<number>(0);
+  const isEditingAnyRef = useRef<boolean>(false);
+  isEditingAnyRef.current = Boolean(editingId) || quickEditMode;
+
   const supabase = createClient();
 
   const canWriteFacility = useCallback(
@@ -866,8 +892,9 @@ export default function FacilitiesClient() {
     [isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]
   );
 
-  const fetchFacilities = useCallback(async () => {
-    setLoading(true);
+  const fetchFacilities = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) setLoading(true);
     try {
       const overridesPromise = fetchBunkOverridesMap();
       const PAGE_SIZE = 1000;
@@ -926,7 +953,7 @@ export default function FacilitiesClient() {
     } catch (e: any) {
       console.error('Fetch error:', e.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [supabase]);
 
@@ -955,15 +982,23 @@ export default function FacilitiesClient() {
     };
   }, []);
 
-  // Realtime: keep facilities list in sync across devices.
+  // Realtime: keep facilities list in sync across devices silently without unmounting table or jumping scroll
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const channel = supabase
       .channel('facilities_realtime_list')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'facilities' }, () => {
-        fetchFacilities();
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          // Bỏ qua phản hồi lặp từ chính thao tác vừa lưu và không làm gián đoạn khi đang nhập liệu
+          if (Date.now() < suppressRealtimeUntilRef.current) return;
+          if (isEditingAnyRef.current) return;
+          fetchFacilities({ silent: true });
+        }, 650);
       })
       .subscribe();
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
   }, [fetchFacilities, supabase]);
@@ -1113,11 +1148,36 @@ export default function FacilitiesClient() {
     return Array.isArray(roomOrderMap[key]) && roomOrderMap[key].length > 0;
   });
 
-  // Metrics calculated from filtered rows
+  // Metrics calculated from filtered rows — split Operational (visible accommodation) vs Total Assets
   const totals = filteredRows.reduce((acc, r) => {
     METRIC_CARDS.forEach(m => { acc[m.key] = (acc[m.key] || 0) + (r[m.key] || 0); });
     return acc;
   }, {} as Record<string, number>);
+
+  const operationalMetrics = useMemo(() => {
+    let opBunks = 0;
+    let opCapacity = 0;
+    let opRoomsWithBeds = 0;
+    let opUninstalledRooms = 0;
+    let nonOpBunks = 0;
+    let nonOpCapacity = 0;
+
+    for (const r of filteredRows) {
+      const isOperational = (r.room_type || 'accommodation') === 'accommodation' && r.is_visible !== false;
+      const bunks = Number(r.so_bo_giuong) || 0;
+      const cap = Number(r.giuong) || 0;
+      if (isOperational) {
+        opBunks += bunks;
+        opCapacity += cap;
+        if (cap > 0) opRoomsWithBeds++;
+        else opUninstalledRooms++;
+      } else {
+        nonOpBunks += bunks;
+        nonOpCapacity += cap;
+      }
+    }
+    return { opBunks, opCapacity, opRoomsWithBeds, opUninstalledRooms, nonOpBunks, nonOpCapacity };
+  }, [filteredRows]);
 
   // ─── Execute Import (shared by direct new-format import & legacy modal confirm) ──
   const executeFacilityImport = useCallback(
@@ -1508,7 +1568,7 @@ export default function FacilitiesClient() {
     [workers]
   );
 
-  const saveEdit = async () => {
+  const saveEdit = async (options?: { editNext?: boolean }) => {
     if (!editingRow) return;
     const targetRow = rows.find(r => r.id === editingRow.id);
     if (targetRow && !canWriteFacility(targetRow.ktx, targetRow.day)) {
@@ -1557,9 +1617,23 @@ export default function FacilitiesClient() {
         toast.error(msg);
         return;
       }
+      if (editingRow.is_visible === false && targetRow.is_visible !== false && occupantCount > 0) {
+        const msg = `Phòng ${targetRow.phong_khu_vuc} đang có ${occupantCount} công nhân lưu trú. Vui lòng chuyển công nhân ra trước khi ẩn phòng khỏi sơ đồ.`;
+        setSaveError(msg);
+        toast.error(msg);
+        return;
+      }
     }
+
+    const currentSortedIdx = sortedRows.findIndex(r => r.id === editingRow.id);
+    const nextEditableRow =
+      options?.editNext && currentSortedIdx >= 0
+        ? sortedRows.slice(currentSortedIdx + 1).find(r => canWriteFacility(r.ktx, r.day)) || null
+        : null;
+
     setSaving(true);
     setSaveError(null);
+    suppressRealtimeUntilRef.current = Date.now() + 3500;
     try {
       let renameSummary: { updatedWorkers: number; updatedBeds: number } | null = null;
       if (targetRow && roomNameChanged) {
@@ -1613,12 +1687,38 @@ export default function FacilitiesClient() {
           ]);
         }
         const updatedRow = targetRow ? ({ ...targetRow, ...updatePayload } as FacilityRow) : null;
-        if (updatedRow) {
+        const bedSyncNeeded = Boolean(
+          updatedRow &&
+            targetRow &&
+            (targetRow.giuong !== updatePayload['giuong'] ||
+              targetRow.room_type !== editingRow.room_type ||
+              targetRow.is_visible !== editingRow.is_visible ||
+              roomNameChanged)
+        );
+        if (updatedRow && bedSyncNeeded) {
           await syncBedsForFacilityRoom(supabase, updatedRow);
         }
         setRows(prev => prev.map(r => r.id === editingRow.id ? { ...r, ...updatePayload } as FacilityRow : r));
-        setEditingId(null);
-        setEditingRow(null);
+
+        if (nextEditableRow) {
+          startEdit(nextEditableRow);
+          if (typeof window !== 'undefined') {
+            requestAnimationFrame(() => {
+              const el = document.querySelector<HTMLInputElement>(
+                `[data-single-edit-id="${nextEditableRow.id}"][data-single-edit-field="so_bo_giuong"]`
+              );
+              if (el) {
+                el.focus();
+                el.select();
+                el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+              }
+            });
+          }
+        } else {
+          setEditingId(null);
+          setEditingRow(null);
+        }
+
         try {
           const roomLabel = targetRow
             ? roomNameChanged
@@ -1641,7 +1741,11 @@ export default function FacilitiesClient() {
             }`
           );
         } else {
-          toast.success('Đã cập nhật trang thiết bị và đồng bộ giường');
+          toast.success(
+            nextEditableRow
+              ? `Đã lưu ${targetRow?.phong_khu_vuc || ''} → chuyển sang ${nextEditableRow.phong_khu_vuc}`
+              : `Đã lưu ${targetRow?.phong_khu_vuc || 'phòng'}${bedSyncNeeded ? ' và đồng bộ giường' : ''}`
+          );
         }
         invalidateFacilitiesCache();
         invalidateKtxStructureCache();
@@ -1657,6 +1761,315 @@ export default function FacilitiesClient() {
       setSaving(false);
     }
   };
+
+  const handleSingleEditKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLSelectElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (!saving) void saveEdit({ editNext: true });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      cancelEdit();
+    }
+  };
+
+  // ─── Excel-style Multi-Row Quick Edit Mode ────────────────────────────────
+  const buildBaseQuickDraft = useCallback((row: FacilityRow): QuickRowDraft => {
+    const bunks = Number(row.so_bo_giuong ?? deriveBunkBedSets(row.giuong, row.room_type)) || 0;
+    const cap = Number(row.giuong) || 0;
+    return {
+      so_bo_giuong: bunks,
+      giuong: cap,
+      dieu_hoa: Number(row.dieu_hoa) || 0,
+      tu: Number(row.tu) || 0,
+      quat: Number(row.quat) || 0,
+      o_cam_dien: Number(row.o_cam_dien) || 0,
+      remote: Number(row.remote) || 0,
+      bong_tuyp: Number(row.bong_tuyp) || 0,
+      ban_an: Number(row.ban_an) || 0,
+      ghe_an: Number(row.ghe_an) || 0,
+      ghi_chu: row.ghi_chu || '',
+      autoLinkCap: cap === bunks * 2,
+    };
+  }, []);
+
+  const isQuickRowDirty = useCallback(
+    (row: FacilityRow): boolean => {
+      const draft = quickDrafts[row.id];
+      if (!draft) return false;
+      const base = buildBaseQuickDraft(row);
+      return (
+        draft.so_bo_giuong !== base.so_bo_giuong ||
+        draft.giuong !== base.giuong ||
+        draft.dieu_hoa !== base.dieu_hoa ||
+        draft.tu !== base.tu ||
+        draft.quat !== base.quat ||
+        draft.o_cam_dien !== base.o_cam_dien ||
+        draft.remote !== base.remote ||
+        draft.bong_tuyp !== base.bong_tuyp ||
+        draft.ban_an !== base.ban_an ||
+        draft.ghe_an !== base.ghe_an ||
+        draft.ghi_chu !== base.ghi_chu
+      );
+    },
+    [quickDrafts, buildBaseQuickDraft]
+  );
+
+  const quickDirtyRows = useMemo(
+    () => rows.filter(r => isQuickRowDirty(r)),
+    [rows, isQuickRowDirty]
+  );
+
+  const toggleQuickEditMode = useCallback(() => {
+    setQuickEditMode(prev => {
+      if (!prev) {
+        setEditingId(null);
+        setEditingRow(null);
+        setSaveError(null);
+        setQuickDrafts({});
+        return true;
+      }
+      setQuickDrafts({});
+      return false;
+    });
+  }, []);
+
+  const updateQuickDraftNumeric = useCallback(
+    (row: FacilityRow, field: keyof EditingRow, rawValue: number) => {
+      const val = Math.max(0, Math.floor(Number.isFinite(rawValue) ? rawValue : 0));
+      setQuickDrafts(prev => {
+        const cur = prev[row.id] ?? buildBaseQuickDraft(row);
+        if (field === 'so_bo_giuong') {
+          return {
+            ...prev,
+            [row.id]: {
+              ...cur,
+              so_bo_giuong: val,
+              ...(cur.autoLinkCap ? { giuong: val * 2 } : {}),
+            },
+          };
+        }
+        if (field === 'giuong') {
+          return {
+            ...prev,
+            [row.id]: {
+              ...cur,
+              giuong: val,
+              autoLinkCap: false,
+            },
+          };
+        }
+        return {
+          ...prev,
+          [row.id]: {
+            ...cur,
+            [field]: val,
+          },
+        };
+      });
+    },
+    [buildBaseQuickDraft]
+  );
+
+  const updateQuickDraftNote = useCallback(
+    (row: FacilityRow, noteVal: string) => {
+      setQuickDrafts(prev => {
+        const cur = prev[row.id] ?? buildBaseQuickDraft(row);
+        return {
+          ...prev,
+          [row.id]: {
+            ...cur,
+            ghi_chu: noteVal,
+          },
+        };
+      });
+    },
+    [buildBaseQuickDraft]
+  );
+
+  const handleQuickGridKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number, colIdx: number) => {
+      if (e.key === 'ArrowDown' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        for (let nextR = rowIdx + 1; nextR < sortedRows.length; nextR++) {
+          const nextEl = document.querySelector<HTMLInputElement>(
+            `[data-qe-row="${nextR}"][data-qe-col="${colIdx}"]`
+          );
+          if (nextEl) {
+            nextEl.focus();
+            nextEl.select();
+            nextEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            return;
+          }
+        }
+      } else if (e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey)) {
+        e.preventDefault();
+        for (let prevR = rowIdx - 1; prevR >= 0; prevR--) {
+          const prevEl = document.querySelector<HTMLInputElement>(
+            `[data-qe-row="${prevR}"][data-qe-col="${colIdx}"]`
+          );
+          if (prevEl) {
+            prevEl.focus();
+            prevEl.select();
+            prevEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            return;
+          }
+        }
+      } else if (e.key === 'Escape') {
+        e.currentTarget.blur();
+      }
+    },
+    [sortedRows.length]
+  );
+
+  const handleSaveQuickEditAll = useCallback(async () => {
+    const dirtyTargets = quickDirtyRows.filter(r => canWriteFacility(r.ktx, r.day));
+    if (dirtyTargets.length === 0) {
+      toast.info('Chưa có thay đổi nào để lưu.');
+      return;
+    }
+
+    // Safety guard: prevent capacity reduction below live occupant count
+    const violated = dirtyTargets
+      .filter(r => (r.room_type || 'accommodation') === 'accommodation')
+      .map(r => {
+        const d = quickDrafts[r.id];
+        const occ = getRoomOccupantCount(r.ktx, r.day, r.phong_khu_vuc);
+        return { row: r, nextCap: d ? d.giuong : r.giuong, occ };
+      })
+      .filter(x => x.nextCap < x.occ);
+
+    if (violated.length > 0) {
+      const preview = violated
+        .slice(0, 3)
+        .map(v => `${v.row.day} · ${v.row.phong_khu_vuc} (đang ở ${v.occ} > sức chứa mới ${v.nextCap})`)
+        .join(', ');
+      toast.error(
+        `Không thể lưu vì ${violated.length} phòng có sức chứa nhỏ hơn số người đang ở: ${preview}${violated.length > 3 ? '...' : ''}.`
+      );
+      return;
+    }
+
+    setSavingQuickAll(true);
+    suppressRealtimeUntilRef.current = Date.now() + 5000;
+    try {
+      let usedFallback = false;
+      const updatedMap = new Map<string, Partial<FacilityRow>>();
+      const fallbackBunkItems: Array<{
+        ktx: string;
+        day: string;
+        phong_khu_vuc: string;
+        so_bo_giuong: number;
+        giuong: number;
+        room_type: 'accommodation' | 'functional';
+      }> = [];
+      const roomsNeedingBedSync: FacilityRow[] = [];
+
+      const CONCURRENCY = 8;
+      for (let i = 0; i < dirtyTargets.length; i += CONCURRENCY) {
+        const chunk = dirtyTargets.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          chunk.map(async row => {
+            const d = quickDrafts[row.id];
+            if (!d) return;
+            const payload: Record<string, any> = {
+              so_bo_giuong: d.so_bo_giuong,
+              giuong: d.giuong,
+              dieu_hoa: d.dieu_hoa,
+              tu: d.tu,
+              quat: d.quat,
+              o_cam_dien: d.o_cam_dien,
+              remote: d.remote,
+              bong_tuyp: d.bong_tuyp,
+              ban_an: d.ban_an,
+              ghe_an: d.ghe_an,
+              ghi_chu: d.ghi_chu,
+            };
+
+            const writePayload = usedFallback
+              ? (() => {
+                  const { so_bo_giuong: _omit, ...rest } = payload;
+                  return rest;
+                })()
+              : payload;
+
+            let { error } = await supabase.from('facilities').update(writePayload).eq('id', row.id);
+            if (error && !usedFallback && isMissingBunkColumnError(error)) {
+              usedFallback = true;
+              const { so_bo_giuong: _omit, ...rest } = payload;
+              const retry = await supabase.from('facilities').update(rest).eq('id', row.id);
+              error = retry.error;
+            }
+            if (error) throw error;
+
+            if (usedFallback) {
+              fallbackBunkItems.push({
+                ktx: row.ktx,
+                day: row.day,
+                phong_khu_vuc: row.phong_khu_vuc,
+                so_bo_giuong: d.so_bo_giuong,
+                giuong: d.giuong,
+                room_type: row.room_type,
+              });
+            }
+            updatedMap.set(row.id, payload as Partial<FacilityRow>);
+            if (row.giuong !== d.giuong) {
+              roomsNeedingBedSync.push({ ...row, ...payload } as FacilityRow);
+            }
+          })
+        );
+      }
+
+      if (fallbackBunkItems.length > 0) {
+        await saveBunkOverridesBatch(fallbackBunkItems);
+      }
+      for (const room of roomsNeedingBedSync) {
+        await syncBedsForFacilityRoom(supabase, room);
+      }
+
+      setRows(prev =>
+        prev.map(r => (updatedMap.has(r.id) ? ({ ...r, ...updatedMap.get(r.id) } as FacilityRow) : r))
+      );
+      setQuickDrafts({});
+
+      try {
+        const sampleRooms = dirtyTargets
+          .slice(0, 4)
+          .map(r => `${r.day}·${r.phong_khu_vuc}`)
+          .join(', ');
+        addLog(
+          currentUser?.email || 'system',
+          'FACILITY_UPDATE',
+          `Nhập nhanh hàng loạt ${dirtyTargets.length} phòng (${activeKtx}): ${sampleRooms}${dirtyTargets.length > 4 ? '...' : ''}`
+        );
+      } catch {}
+
+      invalidateFacilitiesCache();
+      invalidateKtxStructureCache();
+      reloadKtxStructure(true);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('ktx_facilities_updated'));
+      }
+
+      const msg = `Đã lưu nhanh thành công ${dirtyTargets.length} phòng${roomsNeedingBedSync.length > 0 ? ` & đồng bộ giường cho ${roomsNeedingBedSync.length} phòng` : ''}!`;
+      setBulkActionSuccess(msg);
+      setTimeout(() => setBulkActionSuccess(null), 6000);
+      toast.success(msg);
+    } catch (err: any) {
+      toast.error(err?.message || 'Lỗi khi lưu hàng loạt dữ liệu phòng');
+    } finally {
+      setSavingQuickAll(false);
+    }
+  }, [
+    quickDirtyRows,
+    quickDrafts,
+    canWriteFacility,
+    getRoomOccupantCount,
+    supabase,
+    addLog,
+    currentUser,
+    activeKtx,
+    reloadKtxStructure,
+  ]);
 
   // ─── Batch Rename & Renumber Rooms (per Dãy) ──────────────────────────────
   const handleBatchRenameRooms = useCallback(
@@ -1885,6 +2298,7 @@ export default function FacilitiesClient() {
   // ─── Toggle is_visible directly ───────────────────────────────────────────
   const executeToggleVisibility = async (row: FacilityRow, nextVisible: boolean) => {
     setRows(prev => prev.map(r => r.id === row.id ? { ...r, is_visible: nextVisible } : r));
+    suppressRealtimeUntilRef.current = Date.now() + 2500;
     try {
       const { error } = await supabase
         .from('facilities')
@@ -1950,6 +2364,7 @@ export default function FacilitiesClient() {
       }
     }
     setRows(prev => prev.map(r => r.id === row.id ? { ...r, room_type: nextType } : r));
+    suppressRealtimeUntilRef.current = Date.now() + 2500;
     try {
       const { error } = await supabase
         .from('facilities')
@@ -2268,7 +2683,8 @@ export default function FacilitiesClient() {
   const handleBulkApplyEquipment = useCallback(
     async (
       targetIds: string[],
-      patch: Partial<Record<EquipmentNumericField, number>>
+      patch: Partial<Record<EquipmentNumericField, number>>,
+      noteOverride?: string
     ) => {
       const targetRows = rows.filter(
         r => targetIds.includes(r.id) && canWriteFacility(r.ktx, r.day)
@@ -2277,7 +2693,32 @@ export default function FacilitiesClient() {
         toast.error('Bạn không có quyền cập nhật thiết bị cho các phòng đã chọn.');
         return;
       }
+
+      // Safety guard: prevent bulk capacity reduction below current live occupant count
+      if (typeof patch.giuong === 'number') {
+        const violated = targetRows
+          .filter(r => (r.room_type || 'accommodation') === 'accommodation')
+          .map(r => ({ row: r, occ: getRoomOccupantCount(r.ktx, r.day, r.phong_khu_vuc) }))
+          .filter(x => x.occ > patch.giuong!);
+        if (violated.length > 0) {
+          const preview = violated
+            .slice(0, 3)
+            .map(v => `${v.row.day} · ${v.row.phong_khu_vuc} (${v.occ} người)`)
+            .join(', ');
+          toast.error(
+            `Không thể giảm sức chứa xuống ${patch.giuong} chỗ vì ${violated.length} phòng đang có nhiều người hơn: ${preview}${violated.length > 3 ? '...' : ''}.`
+          );
+          return;
+        }
+      }
+
+      const fullPatch: Record<string, any> = { ...patch };
+      if (noteOverride !== undefined) {
+        fullPatch.ghi_chu = noteOverride;
+      }
+
       setBulkUpdating(true);
+      suppressRealtimeUntilRef.current = Date.now() + 4000;
       try {
         const ids = targetRows.map(r => r.id);
         const BATCH = 50;
@@ -2286,10 +2727,10 @@ export default function FacilitiesClient() {
           const chunk = ids.slice(i, i + BATCH);
           const payload = usedFallback
             ? (() => {
-                const { so_bo_giuong: _omit, ...rest } = patch;
+                const { so_bo_giuong: _omit, ...rest } = fullPatch;
                 return rest;
               })()
-            : patch;
+            : fullPatch;
           if (Object.keys(payload).length === 0) continue;
           let { error } = await supabase
             .from('facilities')
@@ -2297,7 +2738,7 @@ export default function FacilitiesClient() {
             .in('id', chunk);
           if (error && !usedFallback && isMissingBunkColumnError(error)) {
             usedFallback = true;
-            const { so_bo_giuong: _omit, ...rest } = patch;
+            const { so_bo_giuong: _omit, ...rest } = fullPatch;
             if (Object.keys(rest).length > 0) {
               const retry = await supabase.from('facilities').update(rest).in('id', chunk);
               error = retry.error;
@@ -2334,10 +2775,10 @@ export default function FacilitiesClient() {
         }
 
         setRows(prev =>
-          prev.map(r => (ids.includes(r.id) ? { ...r, ...patch } : r))
+          prev.map(r => (ids.includes(r.id) ? ({ ...r, ...fullPatch } as FacilityRow) : r))
         );
 
-        const changedLabels = Object.entries(patch)
+        const changedLabels = Object.entries(fullPatch)
           .map(([k, v]) => `${k}=${v}`)
           .join(', ');
         try {
@@ -2355,6 +2796,7 @@ export default function FacilitiesClient() {
         }
 
         setShowBulkEquipmentModal(false);
+        setCopyTemplateRow(null);
         setSelectedIds(new Set());
         const msg = `Đã áp định mức thiết bị cho ${targetRows.length} phòng thành công.`;
         setBulkActionSuccess(msg);
@@ -2368,7 +2810,7 @@ export default function FacilitiesClient() {
         setBulkUpdating(false);
       }
     },
-    [rows, canWriteFacility, supabase, addLog, currentUser, activeKtx]
+    [rows, canWriteFacility, getRoomOccupantCount, supabase, addLog, currentUser, activeKtx]
   );
 
   // Request deletion of all rooms in active view/tab (Super Admin only)
@@ -2618,6 +3060,18 @@ export default function FacilitiesClient() {
           applying={bulkUpdating}
           onApply={handleBulkApplyEquipment}
           onClose={() => setShowBulkEquipmentModal(false)}
+        />
+      )}
+      {copyTemplateRow && (
+        <CopyTemplateModal
+          sourceRow={copyTemplateRow}
+          allRows={rows}
+          filteredRows={sortedRows}
+          selectedIds={selectedIds}
+          canWriteRow={canWriteFacility}
+          applying={bulkUpdating}
+          onApply={handleBulkApplyEquipment}
+          onClose={() => setCopyTemplateRow(null)}
         />
       )}
       {showRenumberModal && (
@@ -2908,16 +3362,51 @@ export default function FacilitiesClient() {
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
-          {METRIC_CARDS.map(m => (
-            <div key={m.key} className="bg-card border border-border rounded-xl p-3 flex flex-col gap-1.5">
-              <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${m.color}`}>{m.icon}</div>
-              <p className="text-[11px] text-muted-foreground leading-tight">{m.shortLabel || m.label}</p>
-              <p className="text-base sm:text-lg font-bold text-foreground font-tabular leading-none">
-                {(totals[m.key] || 0).toLocaleString()}
-                {m.unit && <span className="text-[11px] font-medium text-muted-foreground ml-1">{m.unit}</span>}
-              </p>
-            </div>
-          ))}
+          {METRIC_CARDS.map(m => {
+            const isBunkCard = m.key === 'so_bo_giuong';
+            const isCapCard = m.key === 'giuong';
+            const primaryVal = isBunkCard
+              ? operationalMetrics.opBunks
+              : isCapCard
+                ? operationalMetrics.opCapacity
+                : (totals[m.key] || 0);
+            const totalAssetVal = totals[m.key] || 0;
+            const hasNonOpDiff = (isBunkCard || isCapCard) && totalAssetVal !== primaryVal;
+
+            return (
+              <div
+                key={m.key}
+                className="bg-card border border-border rounded-xl p-3 flex flex-col gap-1.5"
+                title={
+                  isCapCard
+                    ? `Sức chứa vận hành (phòng ở đang hiện): ${operationalMetrics.opCapacity} chỗ · Tổng tài sản toàn khu (gồm chức năng/ẩn): ${totalAssetVal} chỗ`
+                    : isBunkCard
+                      ? `Bộ giường vận hành (phòng ở đang hiện): ${operationalMetrics.opBunks} bộ · Tổng tài sản toàn khu: ${totalAssetVal} bộ`
+                      : undefined
+                }
+              >
+                <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${m.color}`}>{m.icon}</div>
+                <p className="text-[11px] text-muted-foreground leading-tight">
+                  {isCapCard ? 'Sức chứa vận hành' : isBunkCard ? 'Bộ giường vận hành' : (m.shortLabel || m.label)}
+                </p>
+                <p className="text-base sm:text-lg font-bold text-foreground font-tabular leading-none">
+                  {primaryVal.toLocaleString()}
+                  {m.unit && <span className="text-[11px] font-medium text-muted-foreground ml-1">{m.unit}</span>}
+                </p>
+                {hasNonOpDiff && (
+                  <p className="text-[10px] text-muted-foreground font-tabular leading-tight">
+                    Tài sản: <strong className="text-foreground/80">{totalAssetVal.toLocaleString()}</strong>
+                    <span className="ml-1 opacity-80">(+{Math.max(0, totalAssetVal - primaryVal)} CN/ẩn)</span>
+                  </p>
+                )}
+                {isCapCard && operationalMetrics.opUninstalledRooms > 0 && (
+                  <p className="text-[10px] text-amber-500/90 font-tabular leading-tight">
+                    {operationalMetrics.opUninstalledRooms} phòng 0 giường
+                  </p>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -3066,6 +3555,22 @@ export default function FacilitiesClient() {
             {saveError && <span className="text-xs text-dgr">{saveError}</span>}
             {sortedRows.length > 0 && (
               <>
+                {sortedRows.some(r => canWriteFacility(r.ktx, r.day)) && (
+                  <button
+                    type="button"
+                    disabled={savingQuickAll || bulkUpdating}
+                    onClick={toggleQuickEditMode}
+                    className={`hidden lg:inline-flex items-center gap-1.5 px-3 py-1 text-xs rounded-md font-bold transition-all cursor-pointer border ${
+                      quickEditMode
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500 shadow-sm'
+                        : 'border-emerald-500/40 bg-emerald-500/10 text-ok hover:bg-emerald-500/20'
+                    }`}
+                    title="Bật chế độ nhập liệu nhanh nhiều dòng như Excel (dùng Tab / ↑ ↓ / Enter rồi Lưu tất cả 1 lần)"
+                  >
+                    <Table2 size={13} />
+                    <span>{quickEditMode ? 'Đang nhập nhanh (Excel)' : 'Nhập nhanh nhiều dòng'}</span>
+                  </button>
+                )}
                 {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
                   <>
                     {functionalCountInKtx > 0 && (
@@ -3143,6 +3648,58 @@ export default function FacilitiesClient() {
             )}
           </div>
         </div>
+
+        {/* Excel-style Batch Quick Edit Action Ribbon */}
+        {quickEditMode && (
+          <div className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 bg-emerald-500/10 border-b border-emerald-500/30 flex-wrap">
+            <div className="flex items-center gap-2.5 text-xs flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-bold">
+                <Table2 size={12} />
+                Chế độ nhập nhanh kiểu Excel
+              </span>
+              <span className="text-muted-foreground">
+                Phím <strong className="text-foreground">Tab</strong> chuyển cột ·{' '}
+                <strong className="text-foreground">↑ ↓ / Enter</strong> chuyển dòng · Tự tính <strong className="text-ok">Sức chứa = Bộ GT × 2</strong>
+              </span>
+              {quickDirtyRows.length > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-wnbg text-wn border border-wn/40 font-bold font-tabular">
+                  Đang sửa {quickDirtyRows.length} phòng chưa lưu
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {quickDirtyRows.length > 0 && (
+                <button
+                  type="button"
+                  disabled={savingQuickAll}
+                  onClick={() => setQuickDrafts({})}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-background text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <RotateCcw size={12} />
+                  <span>Hoàn tác ({quickDirtyRows.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingQuickAll || quickDirtyRows.length === 0}
+                onClick={handleSaveQuickEditAll}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-45 cursor-pointer"
+              >
+                {savingQuickAll ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                <span>Lưu tất cả ({quickDirtyRows.length} phòng)</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingQuickAll}
+                onClick={toggleQuickEditMode}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-surf text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <X size={13} />
+                <span>Thoát</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {loading ? (
           <div className="flex items-center justify-center py-16"><Loader2 size={24} className="animate-spin text-primary" /></div>
@@ -3338,7 +3895,7 @@ export default function FacilitiesClient() {
                           placeholder="Ghi chú CSVC / sự cố..."
                           className="w-full px-2.5 py-1.5 text-xs border border-border rounded-lg bg-background text-foreground"
                         />
-                        <div className="flex items-center justify-end gap-2 pt-1">
+                        <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
                           <button
                             type="button"
                             onClick={cancelEdit}
@@ -3348,7 +3905,16 @@ export default function FacilitiesClient() {
                           </button>
                           <button
                             type="button"
-                            onClick={saveEdit}
+                            onClick={() => saveEdit({ editNext: true })}
+                            disabled={saving}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-pri/15 text-pri border border-pri/40 text-xs font-bold disabled:opacity-50"
+                          >
+                            {saving ? <Loader2 size={13} className="animate-spin" /> : <CornerDownLeft size={13} />}
+                            <span>Lưu &amp; Tiếp</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveEdit()}
                             disabled={saving}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-okbg text-ok text-xs font-bold disabled:opacity-50"
                           >
@@ -3447,6 +4013,15 @@ export default function FacilitiesClient() {
                               })()}
                               <button
                                 type="button"
+                                onClick={() => setCopyTemplateRow(row)}
+                                title="Chép cấu hình phòng mẫu này cho các phòng khác"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-pri hover:bg-act text-xs font-medium"
+                              >
+                                <Copy size={12} />
+                                <span>Chép mẫu</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => startEdit(row)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-tx hover:bg-act text-xs font-medium"
                               >
@@ -3478,10 +4053,10 @@ export default function FacilitiesClient() {
 
             {/* Desktop Table View (lg+) */}
             <div className="hidden lg:block overflow-x-auto scrollbar-thin">
-            <table className="w-full min-w-[1120px]">
-              <thead className="bg-act border-b border-bdr2 sticky top-0 z-10">
+            <table className="w-full min-w-[1160px] border-separate border-spacing-0">
+              <thead className="bg-act border-b border-bdr2 sticky top-0 z-20">
                 <tr>
-                  <th className="px-3 py-2.5 w-10 text-center">
+                  <th className="px-3 py-2.5 w-10 text-center bg-act border-b border-bdr2">
                     <input
                       type="checkbox"
                       checked={isAllSelected}
@@ -3493,39 +4068,51 @@ export default function FacilitiesClient() {
                       title={isAllSelected ? "Bỏ chọn tất cả" : "Chọn tất cả phòng hiển thị"}
                     />
                   </th>
-                  <th className="px-2 py-2.5 text-left text-xs font-semibold text-muted-foreground whitespace-nowrap" title="Kéo thả hoặc bấm mũi tên để sắp xếp vị trí phòng trong Dãy (đồng bộ sang Bản đồ 3D)">
+                  <th className="px-2 py-2.5 text-left text-xs font-semibold text-muted-foreground whitespace-nowrap bg-act border-b border-bdr2" title="Kéo thả hoặc bấm mũi tên để sắp xếp vị trí phòng trong Dãy (đồng bộ sang Bản đồ 3D)">
                     Vị trí
                   </th>
-                  <th className={thClass} onClick={() => handleSort('ktx')}>KTX <SortIcon field="ktx" /></th>
-                  <th className={thClass} onClick={() => handleSort('day')}>Dãy <SortIcon field="day" /></th>
-                  <th className={thClass} onClick={() => handleSort('phong_khu_vuc')}>Phòng/Khu vực <SortIcon field="phong_khu_vuc" /></th>
-                  <th className={thClass} onClick={() => handleSort('room_type')}>Loại phòng <SortIcon field="room_type" /></th>
-                  <th className={thClass} onClick={() => handleSort('is_visible')}>Hiển thị <SortIcon field="is_visible" /></th>
-                  <th className={`${thClass} text-center`} onClick={() => handleSort('so_bo_giuong')} title="Số bộ giường tầng vật lý (1 bộ = 2 chỗ)">
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('ktx')}>KTX <SortIcon field="ktx" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('day')}>Dãy <SortIcon field="day" /></th>
+                  <th
+                    className={`${thClass} sticky left-0 z-30 bg-act border-b border-bdr2 border-r border-r-bdr shadow-[3px_0_8px_-3px_rgba(0,0,0,0.3)]`}
+                    onClick={() => handleSort('phong_khu_vuc')}
+                  >
+                    Phòng/Khu vực <SortIcon field="phong_khu_vuc" />
+                  </th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('room_type')}>Loại phòng <SortIcon field="room_type" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('is_visible')}>Hiển thị <SortIcon field="is_visible" /></th>
+                  <th className={`${thClass} text-center bg-act border-b border-bdr2`} onClick={() => handleSort('so_bo_giuong')} title="Số bộ giường tầng vật lý (1 bộ = 2 chỗ)">
                     Giường tầng (bộ) <SortIcon field="so_bo_giuong" />
                   </th>
-                  <th className={`${thClass} text-center`} onClick={() => handleSort('giuong')} title="Tổng sức chứa thực tế (chỗ nằm)">
+                  <th className={`${thClass} text-center bg-act border-b border-bdr2`} onClick={() => handleSort('giuong')} title="Tổng sức chứa thực tế (chỗ nằm)">
                     Sức chứa (chỗ) <SortIcon field="giuong" />
                   </th>
-                  <th className={thClass} onClick={() => handleSort('dieu_hoa')}>Điều hòa <SortIcon field="dieu_hoa" /></th>
-                  <th className={thClass} onClick={() => handleSort('tu')}>Tủ <SortIcon field="tu" /></th>
-                  <th className={thClass} onClick={() => handleSort('quat')}>Quạt <SortIcon field="quat" /></th>
-                  <th className={thClass} onClick={() => handleSort('o_cam_dien')}>Ổ cắm <SortIcon field="o_cam_dien" /></th>
-                  <th className={thClass} onClick={() => handleSort('remote')}>Remote <SortIcon field="remote" /></th>
-                  <th className={thClass} onClick={() => handleSort('bong_tuyp')}>Bóng tuýp <SortIcon field="bong_tuyp" /></th>
-                  <th className={thClass} onClick={() => handleSort('ban_an')}>Bàn ăn <SortIcon field="ban_an" /></th>
-                  <th className={thClass} onClick={() => handleSort('ghe_an')}>Ghế ăn <SortIcon field="ghe_an" /></th>
-                  <th className={thClass}>Ghi chú</th>
-                  <th className={`${thClass} text-right`}>Thao tác</th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('dieu_hoa')}>Điều hòa <SortIcon field="dieu_hoa" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('tu')}>Tủ <SortIcon field="tu" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('quat')}>Quạt <SortIcon field="quat" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('o_cam_dien')}>Ổ cắm <SortIcon field="o_cam_dien" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('remote')}>Remote <SortIcon field="remote" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('bong_tuyp')}>Bóng tuýp <SortIcon field="bong_tuyp" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('ban_an')}>Bàn ăn <SortIcon field="ban_an" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`} onClick={() => handleSort('ghe_an')}>Ghế ăn <SortIcon field="ghe_an" /></th>
+                  <th className={`${thClass} bg-act border-b border-bdr2`}>Ghi chú</th>
+                  <th className={`${thClass} text-right sticky right-0 z-30 bg-act border-b border-bdr2 border-l border-l-bdr shadow-[-3px_0_8px_-3px_rgba(0,0,0,0.3)]`}>
+                    Thao tác
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {sortedRows.map(row => {
-                  const isEditing = editingId === row.id;
+                {sortedRows.map((row, rowIdx) => {
+                  const isEditing = !quickEditMode && editingId === row.id;
                   const isSelected = selectedIds.has(row.id);
                   const isHiddenRow = row.is_visible === false;
                   const writableRow = canWriteFacility(row.ktx, row.day);
-                  const rowDragEnabled = canDragReorder && writableRow && !isEditing;
+                  const isQuickRowEditable = quickEditMode && writableRow;
+                  const quickDraft = isQuickRowEditable
+                    ? (quickDrafts[row.id] ?? buildBaseQuickDraft(row))
+                    : null;
+                  const isQuickDirty = isQuickRowEditable && isQuickRowDirty(row);
+                  const rowDragEnabled = canDragReorder && writableRow && !isEditing && !quickEditMode;
                   const siblings = buildingOrderedRowsMap.get(makeBuildingOrderKey(row.ktx, row.day)) || [];
                   const slotIdx = siblings.findIndex(s => s.id === row.id);
                   const isFirstInDay = slotIdx <= 0;
@@ -3536,6 +4123,15 @@ export default function FacilitiesClient() {
                     dragRowId !== row.id &&
                     draggingRow?.ktx === row.ktx &&
                     draggingRow?.day === row.day;
+
+                  const stickyCellBg = isEditing
+                    ? 'bg-card'
+                    : isQuickDirty
+                      ? 'bg-card'
+                      : isSelected
+                        ? 'bg-card'
+                        : 'bg-surf';
+
                   return (
                     <tr
                       key={row.id}
@@ -3573,16 +4169,18 @@ export default function FacilitiesClient() {
                           ? 'bg-primary/15 ring-2 ring-inset ring-primary/60'
                           : dragRowId === row.id
                             ? 'opacity-45 bg-primary/10'
-                            : isEditing
-                              ? 'bg-primary/5'
-                              : isSelected
+                            : isQuickDirty
+                              ? 'bg-emerald-500/10'
+                              : isEditing
                                 ? 'bg-primary/10'
-                                : isHiddenRow
-                                  ? 'bg-muted/25 opacity-70 hover:opacity-100'
-                                  : 'hover:bg-muted/30'
+                                : isSelected
+                                  ? 'bg-primary/10'
+                                  : isHiddenRow
+                                    ? 'bg-muted/25 opacity-70 hover:opacity-100'
+                                    : 'hover:bg-muted/30'
                       }`}
                     >
-                      <td className="px-3 py-2 w-10 text-center" onClick={e => e.stopPropagation()}>
+                      <td className="px-3 py-2 w-10 text-center border-b border-bdr/60" onClick={e => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -3591,7 +4189,7 @@ export default function FacilitiesClient() {
                           title={`Chọn phòng ${row.phong_khu_vuc}`}
                         />
                       </td>
-                      <td className="px-2 py-2 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                      <td className="px-2 py-2 whitespace-nowrap border-b border-bdr/60" onClick={e => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1">
                           {rowDragEnabled ? (
                             <span
@@ -3606,7 +4204,7 @@ export default function FacilitiesClient() {
                           <span className="text-[11px] font-bold font-tabular text-muted-foreground w-6 text-center">
                             #{slotIdx >= 0 ? slotIdx + 1 : '—'}
                           </span>
-                          {writableRow && !isEditing && (
+                          {writableRow && !isEditing && !quickEditMode && (
                             <div className="inline-flex items-center gap-0.5">
                               <button
                                 type="button"
@@ -3643,28 +4241,43 @@ export default function FacilitiesClient() {
                           )}
                         </div>
                       </td>
-                      <td className={tdClass}><span className="text-xs bg-muted px-1.5 py-0.5 rounded font-medium">{row.ktx}</span></td>
-                      <td className={tdClass}><span className="font-medium">{row.day}</span></td>
-                      <td className={tdClass}>
+                      <td className={`${tdClass} border-b border-bdr/60`}><span className="text-xs bg-muted px-1.5 py-0.5 rounded font-medium">{row.ktx}</span></td>
+                      <td className={`${tdClass} border-b border-bdr/60`}><span className="font-medium">{row.day}</span></td>
+                      <td
+                        className={`${tdClass} sticky left-0 z-10 ${stickyCellBg} border-b border-bdr/60 border-r border-r-bdr shadow-[3px_0_8px_-3px_rgba(0,0,0,0.28)]`}
+                      >
                         {isEditing && editingRow ? (
                           <input
                             type="text"
                             value={editingRow.phong_khu_vuc}
                             onChange={e => setEditingRow(r => r ? { ...r, phong_khu_vuc: e.target.value } : r)}
+                            onKeyDown={handleSingleEditKeyDown}
                             placeholder="VD: BQL, Phòng 1..."
                             className="w-32 px-2 py-1 text-xs font-bold border border-primary/60 rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                           />
                         ) : (
-                          row.phong_khu_vuc
+                          <div className="flex items-center gap-1.5">
+                            {isQuickDirty && (
+                              <span
+                                className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                                title="Dòng này đã có thay đổi chưa lưu"
+                              />
+                            )}
+                            <div className="leading-tight">
+                              <span className="font-semibold text-foreground block">{row.phong_khu_vuc}</span>
+                              <span className="text-[10px] text-muted-foreground font-normal block">{row.day}</span>
+                            </div>
+                          </div>
                         )}
                       </td>
 
                       {/* Loại phòng — 1-click toggle */}
-                      <td className={tdClass}>
+                      <td className={`${tdClass} border-b border-bdr/60`}>
                         {isEditing && editingRow ? (
                           <select
                             value={editingRow.room_type}
                             onChange={e => handleEditRoomTypeChange(e.target.value as 'accommodation' | 'functional')}
+                            onKeyDown={handleSingleEditKeyDown}
                             className="px-2 py-1 text-xs border border-border rounded bg-background text-foreground"
                           >
                             <option value="accommodation">Phòng ở</option>
@@ -3691,7 +4304,7 @@ export default function FacilitiesClient() {
                       </td>
 
                       {/* Hiển thị */}
-                      <td className={tdClass}>
+                      <td className={`${tdClass} border-b border-bdr/60`}>
                         {isEditing && editingRow ? (
                           <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs">
                             <input
@@ -3719,22 +4332,125 @@ export default function FacilitiesClient() {
                         )}
                       </td>
 
-                      {isEditing && editingRow ? (
+                      {isQuickRowEditable && quickDraft ? (
                         <>
-                          {NUMERIC_FIELDS.map(f => (
-                            <td key={f as string} className="px-2 py-1.5 text-center">
+                          {NUMERIC_FIELDS.map((f, colIdx) => (
+                            <td key={f as string} className="px-1.5 py-1.5 text-center border-b border-bdr/60">
                               <div className="inline-flex flex-col items-center gap-0.5">
                                 <input
                                   type="number"
                                   min={0}
+                                  data-qe-row={rowIdx}
+                                  data-qe-col={colIdx}
+                                  value={(quickDraft as any)[f as string]}
+                                  onFocus={e => e.currentTarget.select()}
+                                  onChange={e => updateQuickDraftNumeric(row, f, Number(e.target.value))}
+                                  onKeyDown={e => handleQuickGridKeyDown(e, rowIdx, colIdx)}
+                                  className={`${inputClass} ${
+                                    (quickDraft as any)[f as string] !== (row as any)[f as string]
+                                      ? 'border-emerald-500 ring-1 ring-emerald-500/40 font-bold'
+                                      : ''
+                                  }`}
+                                />
+                                {f === 'giuong' && (
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={() => {
+                                      setQuickDrafts(prev => {
+                                        const cur = prev[row.id] ?? buildBaseQuickDraft(row);
+                                        const nextAuto = !cur.autoLinkCap;
+                                        return {
+                                          ...prev,
+                                          [row.id]: {
+                                            ...cur,
+                                            autoLinkCap: nextAuto,
+                                            ...(nextAuto ? { giuong: cur.so_bo_giuong * 2 } : {}),
+                                          },
+                                        };
+                                      });
+                                    }}
+                                    title={quickDraft.autoLinkCap ? 'Tự động = Bộ GT × 2 (bấm để chỉnh tay)' : 'Đang chỉnh tay (bấm để khóa lại ×2)'}
+                                    className={`inline-flex items-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                                      quickDraft.autoLinkCap ? 'text-ok' : 'text-wn'
+                                    }`}
+                                  >
+                                    {quickDraft.autoLinkCap ? <Link2 size={9} /> : <Unlink size={9} />}
+                                    <span>{quickDraft.autoLinkCap ? '×2' : 'tay'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          ))}
+                          <td className="px-1.5 py-1.5 border-b border-bdr/60">
+                            <input
+                              type="text"
+                              data-qe-row={rowIdx}
+                              data-qe-col={NUMERIC_FIELDS.length}
+                              value={quickDraft.ghi_chu}
+                              onChange={e => updateQuickDraftNote(row, e.target.value)}
+                              onKeyDown={e => handleQuickGridKeyDown(e, rowIdx, NUMERIC_FIELDS.length)}
+                              placeholder="Ghi chú..."
+                              className={`w-28 px-1.5 py-0.5 text-xs border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary ${
+                                quickDraft.ghi_chu !== (row.ghi_chu || '')
+                                  ? 'border-emerald-500 ring-1 ring-emerald-500/40'
+                                  : 'border-border'
+                              }`}
+                            />
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right sticky right-0 z-10 ${stickyCellBg} border-b border-bdr/60 border-l border-l-bdr shadow-[-3px_0_8px_-3px_rgba(0,0,0,0.28)]`}
+                          >
+                            <div className="flex items-center justify-end gap-1">
+                              {isQuickDirty ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setQuickDrafts(prev => {
+                                      const next = { ...prev };
+                                      delete next[row.id];
+                                      return next;
+                                    })
+                                  }
+                                  title="Hoàn tác thay đổi của phòng này"
+                                  className="p-1.5 rounded-lg bg-wnbg text-wn hover:opacity-90 transition-colors cursor-pointer"
+                                >
+                                  <RotateCcw size={13} />
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-muted-foreground/70 pr-1">Sẵn sàng</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setCopyTemplateRow(row)}
+                                title="Chép cấu hình phòng mẫu này cho các phòng khác"
+                                className="p-1.5 rounded-lg text-pri hover:bg-pri/15 transition-colors cursor-pointer"
+                              >
+                                <Copy size={13} />
+                              </button>
+                            </div>
+                          </td>
+                        </>
+                      ) : isEditing && editingRow ? (
+                        <>
+                          {NUMERIC_FIELDS.map(f => (
+                            <td key={f as string} className="px-2 py-1.5 text-center border-b border-bdr/60">
+                              <div className="inline-flex flex-col items-center gap-0.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  data-single-edit-id={row.id}
+                                  data-single-edit-field={f as string}
                                   value={(editingRow as any)[f as string]}
                                   onFocus={e => e.currentTarget.select()}
                                   onChange={e => handleEditNumericChange(f, Number(e.target.value))}
+                                  onKeyDown={handleSingleEditKeyDown}
                                   className={inputClass}
                                 />
                                 {f === 'giuong' && (
                                   <button
                                     type="button"
+                                    tabIndex={-1}
                                     onClick={() => {
                                       const next = !editAutoLinkCap;
                                       setEditAutoLinkCap(next);
@@ -3754,18 +4470,44 @@ export default function FacilitiesClient() {
                               </div>
                             </td>
                           ))}
-                          <td className="px-2 py-1.5">
-                            <input type="text" value={editingRow.ghi_chu}
+                          <td className="px-2 py-1.5 border-b border-bdr/60">
+                            <input
+                              type="text"
+                              value={editingRow.ghi_chu}
                               onChange={e => setEditingRow(r => r ? { ...r, ghi_chu: e.target.value } : r)}
-                              className="w-28 px-1.5 py-0.5 text-sm border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary" />
+                              onKeyDown={handleSingleEditKeyDown}
+                              className="w-28 px-1.5 py-0.5 text-sm border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                            />
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td
+                            className={`px-3 py-2 text-right sticky right-0 z-10 ${stickyCellBg} border-b border-bdr/60 border-l border-l-bdr shadow-[-3px_0_8px_-3px_rgba(0,0,0,0.28)]`}
+                          >
                             <div className="flex items-center justify-end gap-1">
-                              <button onClick={saveEdit} disabled={saving}
-                                className="p-1.5 rounded-lg bg-okbg text-ok hover:opacity-90 transition-colors disabled:opacity-50">
+                              <button
+                                type="button"
+                                onClick={() => saveEdit({ editNext: true })}
+                                disabled={saving}
+                                title="Lưu & tự mở sửa phòng kế tiếp (Enter)"
+                                className="inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg bg-pri text-white hover:opacity-90 transition-opacity disabled:opacity-50 text-[11px] font-bold cursor-pointer"
+                              >
+                                {saving ? <Loader2 size={13} className="animate-spin" /> : <CornerDownLeft size={13} />}
+                                <span>Tiếp</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => saveEdit()}
+                                disabled={saving}
+                                title="Lưu & đóng"
+                                className="p-1.5 rounded-lg bg-okbg text-ok hover:opacity-90 transition-colors disabled:opacity-50 cursor-pointer"
+                              >
                                 {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
                               </button>
-                              <button onClick={cancelEdit} className="p-1.5 rounded-lg bg-muted text-muted-foreground hover:bg-muted/80 transition-colors">
+                              <button
+                                type="button"
+                                onClick={cancelEdit}
+                                title="Hủy (Esc)"
+                                className="p-1.5 rounded-lg bg-muted text-muted-foreground hover:bg-muted/80 transition-colors cursor-pointer"
+                              >
                                 <X size={14} />
                               </button>
                             </div>
@@ -3773,10 +4515,10 @@ export default function FacilitiesClient() {
                         </>
                       ) : (
                         <>
-                          <td className={`${tdClass} text-center font-tabular font-semibold text-lnk`}>
+                          <td className={`${tdClass} text-center font-tabular font-semibold text-lnk border-b border-bdr/60`}>
                             {row.so_bo_giuong}
                           </td>
-                          <td className={`${tdClass} text-center font-tabular`}>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>
                             <div className="inline-flex flex-col items-center leading-tight">
                               <span className="font-bold text-ok">{row.giuong}</span>
                               {isCustomCapacity(row.so_bo_giuong, row.giuong, row.room_type) && (
@@ -3789,15 +4531,15 @@ export default function FacilitiesClient() {
                               )}
                             </div>
                           </td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.dieu_hoa}</td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.tu}</td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.quat}</td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.o_cam_dien}</td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.remote}</td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.bong_tuyp}</td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.ban_an}</td>
-                          <td className={`${tdClass} text-center font-tabular`}>{row.ghe_an}</td>
-                          <td className={`${tdClass} max-w-[160px]`} title={row.ghi_chu || ''}>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.dieu_hoa}</td>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.tu}</td>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.quat}</td>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.o_cam_dien}</td>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.remote}</td>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.bong_tuyp}</td>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.ban_an}</td>
+                          <td className={`${tdClass} text-center font-tabular border-b border-bdr/60`}>{row.ghe_an}</td>
+                          <td className={`${tdClass} max-w-[160px] border-b border-bdr/60`} title={row.ghi_chu || ''}>
                             {hasFacilityIssue(row.ghi_chu) ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold tint-wn text-wn border border-wn max-w-full truncate">
                                 <AlertTriangle size={11} className="shrink-0" />
@@ -3807,7 +4549,9 @@ export default function FacilitiesClient() {
                               <span className="text-muted-foreground truncate block">{row.ghi_chu || '—'}</span>
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td
+                            className={`px-3 py-2 text-right sticky right-0 z-10 ${stickyCellBg} border-b border-bdr/60 border-l border-l-bdr shadow-[-3px_0_8px_-3px_rgba(0,0,0,0.28)]`}
+                          >
                             <div className="flex items-center justify-end gap-1">
                               <Link
                                 href={`/ktx-3d?ktx=${encodeURIComponent(row.ktx)}&day=${encodeURIComponent(row.day)}&room=${encodeURIComponent(normalizeRoomLabel(row.phong_khu_vuc))}`}
@@ -3818,14 +4562,27 @@ export default function FacilitiesClient() {
                               </Link>
                               {canWriteFacility(row.ktx, row.day) ? (
                                 <>
-                                  <button onClick={() => startEdit(row)}
-                                    className="p-1.5 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors" title="Sửa">
+                                  <button
+                                    type="button"
+                                    onClick={() => setCopyTemplateRow(row)}
+                                    className="p-1.5 rounded-lg text-pri hover:bg-pri/15 transition-colors cursor-pointer"
+                                    title="Chép cấu hình phòng mẫu này cho các phòng khác / cả Dãy"
+                                  >
+                                    <Copy size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEdit(row)}
+                                    className="p-1.5 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer"
+                                    title="Sửa phòng này (bấm Enter để lưu & qua phòng kế tiếp)"
+                                  >
                                     <Edit2 size={14} />
                                   </button>
                                   <button
+                                    type="button"
                                     onClick={() => handleRequestDelete(row)}
                                     disabled={checkingDeleteId === row.id}
-                                    className="p-1.5 rounded-lg text-mu hover:bg-dgrbg hover:text-dgr transition-colors disabled:opacity-50"
+                                    className="p-1.5 rounded-lg text-mu hover:bg-dgrbg hover:text-dgr transition-colors disabled:opacity-50 cursor-pointer"
                                     title="Xóa phòng (Chỉ cho phép khi 0 công nhân)"
                                   >
                                     {checkingDeleteId === row.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
@@ -3865,6 +4622,36 @@ export default function FacilitiesClient() {
       <div className="text-xs text-muted-foreground bg-muted/40 border border-border rounded-lg px-3 py-2 leading-relaxed">
         <span className="font-semibold text-foreground">Form mẫu chuẩn 17 cột (Nhập &amp; Xuất Excel):</span> Bấm <strong>Tải file mẫu</strong> để lấy file <code className="bg-muted px-1 rounded">.xlsx</code> cài sẵn công thức <strong>Sức chứa (chỗ) = Giường tầng (bộ) × 2</strong> cùng Sheet hướng dẫn. Hỗ trợ các cột: <em>STT, Khu KTX, Dãy, Phòng / Khu vực, Loại phòng, Hiển thị sơ đồ, Giường tầng (bộ), Sức chứa (chỗ), Điều hòa, Tủ, Quạt, Ổ cắm điện, Remote, Bóng tuýp, Bàn ăn, Ghế ăn, Ghi chú</em> (và tương thích ngược với file cũ chỉ có 1 cột &quot;Giường&quot; qua hộp thoại xác nhận).
       </div>
+
+      {/* Floating Bottom Save Bar for Quick Edit Mode */}
+      {quickEditMode && quickDirtyRows.length > 0 && (
+        <div className="hidden lg:flex fixed bottom-5 right-6 z-40 items-center gap-3 px-4 py-2.5 rounded-2xl bg-card border-2 border-emerald-500/60 shadow-2xl animate-in fade-in">
+          <div className="text-xs">
+            <span className="font-bold text-foreground">
+              Đã chỉnh sửa <span className="text-ok font-tabular">{quickDirtyRows.length}</span> phòng
+            </span>
+            <span className="text-muted-foreground ml-1.5">chưa lưu</span>
+          </div>
+          <button
+            type="button"
+            disabled={savingQuickAll}
+            onClick={() => setQuickDrafts({})}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-surf text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <RotateCcw size={12} />
+            <span>Hoàn tác</span>
+          </button>
+          <button
+            type="button"
+            disabled={savingQuickAll}
+            onClick={handleSaveQuickEditAll}
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {savingQuickAll ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+            <span>Lưu tất cả ({quickDirtyRows.length} phòng)</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

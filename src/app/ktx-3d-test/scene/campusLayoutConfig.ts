@@ -9,7 +9,7 @@
  *   ngay trên giao diện trực quan, tự lưu bộ nhớ trình duyệt & đồng bộ lên Supabase.
  */
 
-import { createClient } from '@/lib/supabase/client';
+import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 
 export type CampusLandmarkType = 'gate' | 'parking' | 'courtyard' | 'canteen' | 'utility';
 
@@ -154,23 +154,15 @@ export function saveLocalBlueprintConfig(cfg: CampusBlueprintConfig): void {
 }
 
 /**
- * Loads authoritative 3D blueprint config from Supabase `room_units` sentinel record
- * (safely ignored by roomGender.ts which only parses 'nam' / 'nu'), falling back to localStorage.
+ * Loads authoritative 3D blueprint config from `public.system_settings` (key `campus_layout_v1`),
+ * transparently falling back to legacy `room_units` sentinel row and localStorage.
  */
 export async function fetchCampusBlueprintConfig(): Promise<CampusBlueprintConfig> {
   const local = loadLocalBlueprintConfig();
   try {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('room_units')
-      .select('room_label')
-      .eq('ktx', REMOTE_SENTINEL.ktx)
-      .eq('day_nha', REMOTE_SENTINEL.day_nha)
-      .eq('phong_so', REMOTE_SENTINEL.phong_so)
-      .maybeSingle();
-
-    if (!error && data && typeof data.room_label === 'string' && data.room_label.startsWith('{')) {
-      const parsed = sanitizeBlueprintConfig(JSON.parse(data.room_label));
+    const res = await fetchSystemSetting<CampusBlueprintConfig>('campus_layout_v1', REMOTE_SENTINEL);
+    if (res.found && res.value && typeof res.value === 'object') {
+      const parsed = sanitizeBlueprintConfig(res.value);
       saveLocalBlueprintConfig(parsed);
       return parsed;
     }
@@ -181,8 +173,8 @@ export async function fetchCampusBlueprintConfig(): Promise<CampusBlueprintConfi
 }
 
 /**
- * Saves 3D blueprint config locally and attempts remote persistence to Supabase `room_units`
- * so all managers see the updated floorplan layout immediately.
+ * Saves 3D blueprint config locally and persists remotely to `public.system_settings`
+ * (with automatic fallback to legacy `room_units` sentinel if `system_settings` is not yet migrated).
  */
 export async function saveCampusBlueprintConfig(
   cfg: CampusBlueprintConfig
@@ -190,33 +182,8 @@ export async function saveCampusBlueprintConfig(
   const clean = sanitizeBlueprintConfig(cfg);
   saveLocalBlueprintConfig(clean);
   try {
-    const supabase = createClient();
-    const payload = JSON.stringify(clean);
-    const { data: updated, error: updErr } = await supabase
-      .from('room_units')
-      .update({
-        room_label: payload,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('ktx', REMOTE_SENTINEL.ktx)
-      .eq('day_nha', REMOTE_SENTINEL.day_nha)
-      .eq('phong_so', REMOTE_SENTINEL.phong_so)
-      .select('ktx');
-
-    if (!updErr && updated && updated.length > 0) {
-      return { savedRemote: true };
-    }
-
-    const { error: upsertErr } = await supabase.from('room_units').upsert(
-      {
-        ktx: REMOTE_SENTINEL.ktx,
-        day_nha: REMOTE_SENTINEL.day_nha,
-        phong_so: REMOTE_SENTINEL.phong_so,
-        room_label: payload,
-      },
-      { onConflict: 'ktx,day_nha,phong_so' }
-    );
-    return { savedRemote: !upsertErr };
+    const res = await saveSystemSetting('campus_layout_v1', clean, REMOTE_SENTINEL);
+    return { savedRemote: res.saved };
   } catch {
     return { savedRemote: false };
   }

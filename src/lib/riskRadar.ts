@@ -6,6 +6,7 @@ import {
   FacilityItem,
   formatRoomDisplay,
   getRoomCapacity,
+  resolveRoomCapacity,
   normalizeRoomLabel,
   RoomCapacityMap,
 } from '@/lib/facilityCapacity';
@@ -195,8 +196,10 @@ export function computeOperationalRisks(input: {
 
   const allRoomKeys = new Set<string>(workersByRoom.keys());
   scopedFacilities.forEach(f => {
-    if (f.ktx && f.day && f.phong) {
-      allRoomKeys.add(`${f.ktx.trim()}||${f.day.trim()}||${normalizeRoomLabel(f.phong)}`);
+    if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) return;
+    const roomName = (f.phong_khu_vuc || '').trim();
+    if (f.ktx && f.day && roomName) {
+      allRoomKeys.add(`${f.ktx.trim()}||${f.day.trim()}||${normalizeRoomLabel(roomName)}`);
     }
   });
 
@@ -212,14 +215,17 @@ export function computeOperationalRisks(input: {
   allRoomKeys.forEach(key => {
     const [ktx, day, room] = key.split('||');
     const roomWorkers = workersByRoom.get(key) || [];
-    const cap = getRoomCapacity(capacities, ktx, day, room) || DEFAULT_ROOM_CAPACITY;
+    const cap = resolveRoomCapacity(capacities, ktx, day, room, DEFAULT_ROOM_CAPACITY);
+    // Skip uninstalled 0-bed rooms with 0 occupants so they never skew capacity or alerts
+    if (cap <= 0 && roomWorkers.length === 0) return;
+
     const adminLabel = normalizedGenderLabels.get(key);
     const adminStr = adminLabel === 'male' ? 'Nam' : adminLabel === 'female' ? 'Nữ' : null;
     const gInfo = getRoomGenderInfo(roomWorkers, adminStr);
 
     if (roomWorkers.length > cap) overloadedRoomsCount++;
     if (gInfo.gender === 'mixed') mixedGenderRoomsCount++;
-    if (roomWorkers.length > 0 && roomWorkers.length / Math.max(1, cap) <= 0.35) {
+    if (cap > 0 && roomWorkers.length > 0 && roomWorkers.length / cap <= 0.35) {
       sparseRoomsCount++;
     }
 

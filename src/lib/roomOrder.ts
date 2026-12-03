@@ -1,8 +1,8 @@
 'use client';
 
-import { createClient } from '@/lib/supabase/client';
 import { naturalSortCompare } from '@/data/workers';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
+import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 
 /**
  * Per-building custom room order map.
@@ -99,17 +99,9 @@ export async function fetchRoomOrderMap(forceRefresh = false): Promise<RoomOrder
   _inflight = (async () => {
     const local = loadLocalRoomOrderMap();
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('room_units')
-        .select('room_label')
-        .eq('ktx', REMOTE_SENTINEL.ktx)
-        .eq('day_nha', REMOTE_SENTINEL.day_nha)
-        .eq('phong_so', REMOTE_SENTINEL.phong_so)
-        .maybeSingle();
-
-      if (!error && data && typeof data.room_label === 'string' && data.room_label.startsWith('{')) {
-        const parsed = sanitizeRoomOrderMap(JSON.parse(data.room_label));
+      const res = await fetchSystemSetting<RoomOrderMap>('room_order_v1', REMOTE_SENTINEL);
+      if (res.found && res.value && typeof res.value === 'object') {
+        const parsed = sanitizeRoomOrderMap(res.value);
         saveLocalRoomOrderMap(parsed);
         _cachedOrder = parsed;
         _cachedAt = Date.now();
@@ -140,35 +132,8 @@ export async function saveRoomOrderMap(
   notifyRoomOrderUpdated(clean);
 
   try {
-    const supabase = createClient();
-    const payload = JSON.stringify(clean);
-
-    const { data: updated, error: updErr } = await supabase
-      .from('room_units')
-      .update({
-        room_label: payload,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('ktx', REMOTE_SENTINEL.ktx)
-      .eq('day_nha', REMOTE_SENTINEL.day_nha)
-      .eq('phong_so', REMOTE_SENTINEL.phong_so)
-      .select('ktx');
-
-    if (!updErr && updated && updated.length > 0) {
-      return { savedRemote: true, data: clean };
-    }
-
-    const { error: upsertErr } = await supabase.from('room_units').upsert(
-      {
-        ktx: REMOTE_SENTINEL.ktx,
-        day_nha: REMOTE_SENTINEL.day_nha,
-        phong_so: REMOTE_SENTINEL.phong_so,
-        room_label: payload,
-      },
-      { onConflict: 'ktx,day_nha,phong_so' }
-    );
-
-    return { savedRemote: !upsertErr, data: clean };
+    const res = await saveSystemSetting('room_order_v1', clean, REMOTE_SENTINEL);
+    return { savedRemote: res.saved, data: clean };
   } catch {
     return { savedRemote: false, data: clean };
   }

@@ -5,7 +5,7 @@ import {
   fetchRoomCapacities,
   fetchFacilitiesList,
   FacilityItem,
-  getRoomCapacity,
+  resolveRoomCapacity,
   RoomCapacityMap,
   formatRoomDisplay,
   normalizeRoomLabel,
@@ -56,6 +56,7 @@ interface RoomUnitAssignment {
 export default function RoomOccupancyGrid() {
   const { workers } = useWorkers();
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
+  const [rawFacilities, setRawFacilities] = useState<FacilityItem[]>([]);
   const [loadingFacilities, setLoadingFacilities] = useState(true);
   const [selectedKtx, setSelectedKtx] = useState<string | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<string | null>(null);
@@ -68,8 +69,10 @@ export default function RoomOccupancyGrid() {
   const loadFacilities = useCallback(async () => {
     try {
       const data = await fetchFacilitiesList();
+      const allRows = data || [];
+      setRawFacilities(allRows);
       // Only accommodation rooms and visible rooms
-      const activeAccommodations = (data || []).filter(
+      const activeAccommodations = allRows.filter(
         f => (f.room_type || 'accommodation') === 'accommodation' && f.is_visible !== false
       );
       setFacilities(activeAccommodations);
@@ -133,27 +136,38 @@ export default function RoomOccupancyGrid() {
     fetchCapacities();
 
     const supabase = createClient();
-    const channel = supabase
-      .channel('room_occupancy_grid_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'facilities' }, () => {
+    let facTimer: ReturnType<typeof setTimeout> | null = null;
+    let unitTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleFacReload = () => {
+      if (facTimer) clearTimeout(facTimer);
+      facTimer = setTimeout(() => {
         loadFacilities();
         fetchCapacities();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'room_units' }, () => {
+      }, 450);
+    };
+
+    const scheduleUnitReload = () => {
+      if (unitTimer) clearTimeout(unitTimer);
+      unitTimer = setTimeout(() => {
         fetchRoomUnitAssignments();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'beds' }, () => {
-        fetchRoomUnitAssignments();
-      })
+      }, 450);
+    };
+
+    const channel = supabase
+      .channel('room_occupancy_grid_realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'facilities' }, scheduleFacReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'room_units' }, scheduleUnitReload)
       .subscribe();
 
     const handleFacUpdate = () => {
-      loadFacilities();
-      fetchCapacities();
+      scheduleFacReload();
     };
     window.addEventListener('ktx_facilities_updated', handleFacUpdate);
 
     return () => {
+      if (facTimer) clearTimeout(facTimer);
+      if (unitTimer) clearTimeout(unitTimer);
       supabase.removeChannel(channel);
       window.removeEventListener('ktx_facilities_updated', handleFacUpdate);
     };
@@ -161,7 +175,7 @@ export default function RoomOccupancyGrid() {
 
   const hiddenOrFunctionalKeys = useMemo(() => {
     const set = new Set<string>();
-    (facilities || []).forEach(f => {
+    (rawFacilities || []).forEach(f => {
       if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) {
         const k = (f.ktx ?? '').trim();
         const b = (f.day ?? '').trim();
@@ -170,7 +184,7 @@ export default function RoomOccupancyGrid() {
       }
     });
     return set;
-  }, [facilities]);
+  }, [rawFacilities]);
 
   // Build unique KTX list from physical facilities merged with active workers
   const ktxList = useMemo(() => {
@@ -398,7 +412,7 @@ export default function RoomOccupancyGrid() {
                 return rooms.some(r => r === w.phongSo || normalizeRoomLabel(r) === normW);
               });
               const totalCapacity = rooms.reduce(
-                (sum, room) => sum + (getRoomCapacity(capacities, group.ktx, group.building, room) || DEFAULT_ROOM_CAPACITY),
+                (sum, room) => sum + resolveRoomCapacity(capacities, group.ktx, group.building, room, DEFAULT_ROOM_CAPACITY),
                 0
               );
               const occupancyPct = totalCapacity > 0 ? groupWorkers.length / totalCapacity : 0;
@@ -416,7 +430,11 @@ export default function RoomOccupancyGrid() {
                           </span>
                         )}
                       </div>
-                      <span className="text-xs text-muted-foreground font-tabular">{groupWorkers.length}/{totalCapacity} · {Math.round(occupancyPct * 100)}% đầy</span>
+                      <span className="text-xs text-muted-foreground font-tabular">
+                        {totalCapacity > 0
+                          ? `${groupWorkers.length}/${totalCapacity} · ${Math.round(occupancyPct * 100)}% đầy`
+                          : `${groupWorkers.length}/0 · Chưa lắp giường`}
+                      </span>
                     </div>
                     <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
                       <div
@@ -432,9 +450,9 @@ export default function RoomOccupancyGrid() {
                       const count = workers.filter(
                         w => w.ktx === group.ktx && w.day === group.building && (w.phongSo === room || normalizeRoomLabel(w.phongSo) === normR)
                       ).length;
-                      const roomCap = getRoomCapacity(capacities, group.ktx, group.building, room) || DEFAULT_ROOM_CAPACITY;
+                      const roomCap = resolveRoomCapacity(capacities, group.ktx, group.building, room, DEFAULT_ROOM_CAPACITY);
                       const pct = roomCap > 0 ? count / roomCap : 0;
-                      const roomClass = getRoomClass(pct);
+                      const roomClass = roomCap === 0 && count === 0 ? 'bg-muted/40 border-border' : getRoomClass(pct);
                       const barColor = getRoomBarColor(pct);
                       const unitLabel = getRoomUnitLabel(group.ktx, group.building, room);
                       const isAdminAssigned = roomUnitAssignments.some(
@@ -460,7 +478,9 @@ export default function RoomOccupancyGrid() {
                           </div>
                           <div className="mt-1.5 flex items-center gap-1">
                             <Users size={10} className="text-muted-foreground" />
-                            <span className="text-xs text-muted-foreground font-tabular">{Math.round(pct * 100)}% đầy</span>
+                            <span className="text-xs text-muted-foreground font-tabular">
+                              {roomCap === 0 ? (count > 0 ? 'Quá tải (0 giường)' : 'Chưa lắp giường') : `${Math.round(pct * 100)}% đầy`}
+                            </span>
                           </div>
                           {unitLabel && (
                             <div className="mt-1.5">

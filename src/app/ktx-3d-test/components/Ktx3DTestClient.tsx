@@ -71,7 +71,7 @@ import {
   buildRoomCapacityMapFromFacilities,
   fetchFacilitiesList,
   formatRoomDisplay,
-  getRoomCapacity,
+  resolveRoomCapacity,
   invalidateFacilitiesCache,
   isMissingBunkColumnError,
   normalizeRoomLabel,
@@ -754,7 +754,7 @@ export default function Ktx3DTestClient() {
           const cap =
             roomType === 'functional'
               ? 0
-              : getRoomCapacity(capacities, ktx, day, roomRaw) || DEFAULT_ROOM_CAPACITY;
+              : resolveRoomCapacity(capacities, ktx, day, roomRaw, DEFAULT_ROOM_CAPACITY);
           const occupied = rWorkers.length;
           const adminG =
             roomGenderMap[`${ktx}||${day}||${roomRaw}`] ||

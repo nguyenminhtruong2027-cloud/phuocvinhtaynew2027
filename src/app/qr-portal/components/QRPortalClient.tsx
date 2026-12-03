@@ -35,6 +35,8 @@ import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { toast } from 'sonner';
 import { syncBedForWorkerSave, normalizeBedLabel } from '@/lib/bedSync';
+import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bedReservations';
+import { removeAccents } from '@/data/workers';
 import {
   buildRoomKey,
   extractRoomNumber,
@@ -407,6 +409,15 @@ function DetailModal({
       return `Giường ${editForm.giuong.trim()} đã có công nhân đang ở. Vui lòng chọn giường trống.`;
     }
     return null;
+  }, [isPending, loadingBeds, bedAvail, editForm.giuong]);
+
+  const selectedBedReservationWarning = useMemo(() => {
+    if (!isPending || loadingBeds || !bedAvail || !bedAvail.reservedBeds?.length) return null;
+    const normBed = normalizeBedLabel(editForm.giuong);
+    if (!normBed) return null;
+    const match = bedAvail.reservedBeds.find(r => normalizeBedLabel(r.giuong) === normBed);
+    if (!match) return null;
+    return `Giường ${editForm.giuong.trim()} đang được giữ chỗ cho đoàn "${match.groupName}"${match.expectedDate ? ` (dự kiến ${match.expectedDate})` : ''}. Nếu đúng công nhân thuộc đoàn này, bấm Duyệt sẽ tự động hoàn tất giữ chỗ.`;
   }, [isPending, loadingBeds, bedAvail, editForm.giuong]);
 
   const handleApproveSubmit = () => {
@@ -805,6 +816,13 @@ function DetailModal({
                 </div>
               )}
 
+              {!selectedBedError && selectedBedReservationWarning && (
+                <div className="p-2.5 rounded border border-wn/50 bg-wnbg text-wn text-xs font-semibold flex items-start gap-2">
+                  <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                  <span>{selectedBedReservationWarning}</span>
+                </div>
+              )}
+
               {editForm.ktx && editForm.day && editForm.phong_so && (loadingBeds || (bedAvail && bedAvail.capacity > 0)) && (
                 <div className="rounded bg-page border border-bdr p-2.5 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -816,6 +834,11 @@ function DetailModal({
                     ) : bedAvail && bedAvail.emptyBeds.length > 0 ? (
                       <span className="text-ok font-semibold">
                         Còn {bedAvail.emptyBeds.length}/{bedAvail.capacity} giường trống
+                        {bedAvail.reservedBeds.length > 0 ? ` · ${bedAvail.reservedBeds.length} đang giữ chỗ` : ''}
+                      </span>
+                    ) : bedAvail && bedAvail.reservedBeds.length > 0 ? (
+                      <span className="text-wn font-semibold">
+                        Hết giường trống ({bedAvail.occupiedCount} ở · {bedAvail.reservedBeds.length} giữ chỗ/{bedAvail.capacity})
                       </span>
                     ) : (
                       <span className="text-dgr font-semibold">
@@ -849,6 +872,32 @@ function DetailModal({
                       })}
                       {bedAvail.emptyBeds.length > 14 && (
                         <span className="text-[11px] text-mu self-center">+{bedAvail.emptyBeds.length - 14}</span>
+                      )}
+                    </div>
+                  )}
+                  {!loadingBeds && bedAvail && bedAvail.reservedBeds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-bdr/70">
+                      <span className="text-[11px] text-wn font-semibold mr-0.5">Đang giữ chỗ:</span>
+                      {bedAvail.reservedBeds.slice(0, 10).map(r => {
+                        const selected = normalizeBedLabel(editForm.giuong) === normalizeBedLabel(r.giuong);
+                        return (
+                          <button
+                            key={r.giuong}
+                            type="button"
+                            title={`Đang giữ chỗ cho đoàn "${r.groupName}"${r.expectedDate ? ` · Dự kiến ${r.expectedDate}` : ''} — bấm để xếp công nhân thuộc đoàn này`}
+                            onClick={() => setEditForm(prev => ({ ...prev, giuong: r.giuong }))}
+                            className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-wn text-wn-fg border-wn'
+                                : 'bg-wnbg text-wn border-wn/40 hover:border-wn'
+                            }`}
+                          >
+                            G.{r.giuong} · {r.groupName}
+                          </button>
+                        );
+                      })}
+                      {bedAvail.reservedBeds.length > 10 && (
+                        <span className="text-[11px] text-mu self-center">+{bedAvail.reservedBeds.length - 10}</span>
                       )}
                     </div>
                   )}
@@ -1367,6 +1416,51 @@ export default function QRPortalClient({
         }
       }
 
+      // 0c. Facility room eligibility guard: block approving into functional, hidden, or 0-bed rooms
+      if (ktxVal && dayVal && roomVal) {
+        const targetRoomKey = buildRoomKey(ktxVal, dayVal, roomVal);
+        const matchedFac = (facilities || []).find(
+          f => buildRoomKey(f.ktx || '', f.day || '', f.phong_khu_vuc || '') === targetRoomKey
+        );
+        if (matchedFac) {
+          if ((matchedFac.room_type || 'accommodation') === 'functional') {
+            throw new Error(
+              `Phòng "${matchedFac.phong_khu_vuc}" (${ktxVal} · ${dayVal}) là Phòng chức năng, không thể xếp công nhân lưu trú.`
+            );
+          }
+          if (matchedFac.is_visible === false) {
+            throw new Error(
+              `Phòng "${matchedFac.phong_khu_vuc}" (${ktxVal} · ${dayVal}) đang ở trạng thái Ẩn, không thể duyệt công nhân vào.`
+            );
+          }
+          if (Number(matchedFac.giuong ?? 0) <= 0) {
+            throw new Error(
+              `Phòng "${matchedFac.phong_khu_vuc}" (${ktxVal} · ${dayVal}) hiện có 0 chỗ (chưa lắp giường). Vui lòng chọn phòng khác hoặc cập nhật giường trong Cơ Sở Vật Chất.`
+            );
+          }
+        }
+      }
+
+      // 0d. Active bed reservation collision guard
+      if (ktxVal && dayVal && roomVal && bedVal) {
+        const activeRes = await findActiveReservationForBed(
+          { ktx: ktxVal, day: dayVal, phong_so: roomVal, giuong: bedVal },
+          supabase
+        );
+        if (activeRes) {
+          const workerUnitNorm = removeAccents((regToApprove.don_vi || '').trim()).toLowerCase();
+          const resGroupNorm = removeAccents((activeRes.group_name || '').trim()).toLowerCase();
+          const isSameGroup =
+            Boolean(workerUnitNorm && resGroupNorm) &&
+            (resGroupNorm.includes(workerUnitNorm) || workerUnitNorm.includes(resGroupNorm));
+          if (!isSameGroup) {
+            throw new Error(
+              `Giường ${bedVal} (${ktxVal} · ${dayVal} · P.${roomVal}) đang được giữ chỗ cho đoàn "${activeRes.group_name}" (dự kiến ${activeRes.expected_date}). Vui lòng chọn giường khác hoặc hủy giữ chỗ tại Quản lý Giường.`
+            );
+          }
+        }
+      }
+
       // 1. Insert/upsert into `workers` FIRST using valid UUID so registration is not marked approved if insert fails
       const { error: insertErr } = await supabase.from('workers').upsert({
         id: workerId,
@@ -1495,6 +1589,15 @@ export default function QRPortalClient({
         khoaTraCuu: `${ktxVal}|${dayVal}|${roomVal}`,
         tamTruStatus,
       });
+
+      // 3b. Auto-fulfill any active bed reservation on this bed slot
+      if (ktxVal && dayVal && roomVal && bedVal) {
+        await fulfillReservationForBed(
+          { ktx: ktxVal, day: dayVal, phong_so: roomVal, giuong: bedVal },
+          workerId,
+          supabase
+        );
+      }
 
       try {
         addLog(

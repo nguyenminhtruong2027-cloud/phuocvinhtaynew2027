@@ -18,7 +18,7 @@ import { computeSystemMetrics, getActiveKtxList } from '@/lib/systemMetrics';
 import {
   buildRoomCapacityMapFromFacilities,
   fetchFacilitiesList,
-  getRoomCapacity,
+  resolveRoomCapacity,
   normalizeRoomLabel,
   FacilityItem,
   RoomCapacityMap,
@@ -586,7 +586,7 @@ export default function ReportDashboard() {
   }, [workers, filters]);
 
   const getRoomCap = useCallback(
-    (k: string, b: string, r: string) => getRoomCapacity(capacities, k, b, r) || DEFAULT_ROOM_CAPACITY,
+    (k: string, b: string, r: string) => resolveRoomCapacity(capacities, k, b, r, DEFAULT_ROOM_CAPACITY),
     [capacities]
   );
 

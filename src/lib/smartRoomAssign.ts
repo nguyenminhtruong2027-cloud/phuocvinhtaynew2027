@@ -161,7 +161,10 @@ export function suggestOptimalRooms(
     const normKey = `${ktx}||${day}||${normRoom}`;
     const rawKey = `${ktx}||${day}||${rawRoom}`;
 
-    const capacity = Number(fac.giuong) > 0 ? Number(fac.giuong) : DEFAULT_ROOM_CAPACITY;
+    const rawCap = Number(fac.giuong);
+    const capacity = Number.isFinite(rawCap) && rawCap >= 0 ? Math.floor(rawCap) : 0;
+    if (capacity <= 0) continue;
+
     const existing = workersByRoom.get(normKey) || [];
     const extraCount = extraOccupiedByRoom?.get(normKey) || 0;
     const currentCount = existing.length + extraCount;

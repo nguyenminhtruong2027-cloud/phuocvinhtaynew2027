@@ -18,7 +18,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { compareKtxNames, DEFAULT_ROOM_CAPACITY } from '@/data/workers';
-import { fetchRoomCapacities, fetchFacilitiesList, FacilityItem, getRoomCapacity, RoomCapacityMap, formatRoomDisplay, normalizeRoomLabel, extractRoomNumber, invalidateFacilitiesCache } from '@/lib/facilityCapacity';
+import { fetchRoomCapacities, fetchFacilitiesList, FacilityItem, resolveRoomCapacity, RoomCapacityMap, formatRoomDisplay, normalizeRoomLabel, extractRoomNumber, invalidateFacilitiesCache } from '@/lib/facilityCapacity';
 import { reconcileBedsWithWorkers, releaseBedsForWorkers, releaseBedByLocation, normalizeBedLabel, deduplicateBedRows } from '@/lib/bedSync';
 import { preserveDeletedWorkerEntries } from '@/lib/workerFluctuation';
 import { verifyWorkerDeletionIntegrity, invalidateDeletedTombstoneCache } from '@/lib/workerDeletionIntegrity';
@@ -27,6 +27,7 @@ import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { exportToExcel } from '@/lib/exportExcel';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative } from '@/lib/roomGender';
+import { compareRoomsInBuilding, fetchRoomOrderMap, loadLocalRoomOrderMap, RoomOrderMap } from '@/lib/roomOrder';
 import {
   BedReservation,
   BedReservationSlotInput,
@@ -34,6 +35,7 @@ import {
   cancelBedReservation,
   fetchActiveReservations,
   fulfillReservationForBed,
+  autoExpireOverdueReservations,
   isReservationOverdue,
 } from '@/lib/bedReservations';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
@@ -211,9 +213,30 @@ export default function BedManagementClient() {
   );
   const [capacities, setCapacities] = useState<RoomCapacityMap>(() => getCachedData<RoomCapacityMap>(CACHE_KEYS.BEDS_CAPACITIES) ?? {});
   const [facilitiesList, setFacilitiesList] = useState<FacilityItem[]>(() => getCachedData<FacilityItem[]>(CACHE_KEYS.BEDS_FACILITIES) ?? []);
+  const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
   const [loading, setLoading] = useState<boolean>(() => !cachedBedsOnMount);
   const [refreshing, setRefreshing] = useState(false);
   const [actionError, setActionError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetchRoomOrderMap().then(map => {
+      if (active) setRoomOrderMap(map);
+    }).catch(() => {});
+    const onOrderUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<RoomOrderMap>).detail;
+      if (detail && typeof detail === 'object') {
+        setRoomOrderMap(detail);
+      } else {
+        setRoomOrderMap(loadLocalRoomOrderMap());
+      }
+    };
+    window.addEventListener('ktx_room_order_updated', onOrderUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('ktx_room_order_updated', onOrderUpdated);
+    };
+  }, []);
 
   const initialView = ((): ViewMode => {
     const v = searchParams?.get('view');
@@ -414,10 +437,14 @@ export default function BedManagementClient() {
   }, []);
 
   const loadReservations = useCallback(async () => {
+    const expired = await autoExpireOverdueReservations(supabase, 1);
     const res = await fetchActiveReservations(supabase);
     setCachedData(CACHE_KEYS.BEDS_RESERVATIONS, res.data);
     setReservations(res.data);
     setReservationsMissingTable(res.missingTable);
+    if (expired.expiredCount > 0) {
+      toast.info(`Đã tự động giải phóng ${expired.expiredCount} suất giữ chỗ quá hạn quá 1 ngày.`);
+    }
   }, [supabase]);
 
   useEffect(() => {
@@ -537,7 +564,7 @@ export default function BedManagementClient() {
 
   const roomCap = useCallback(
     (ktx: string, day: string, phong: string) =>
-      getRoomCapacity(capacities, ktx, day, phong) || DEFAULT_ROOM_CAPACITY,
+      resolveRoomCapacity(capacities, ktx, day, phong, DEFAULT_ROOM_CAPACITY),
     [capacities]
   );
 
@@ -698,10 +725,10 @@ export default function BedManagementClient() {
       if (k !== 0) return k;
       const d = a.day.localeCompare(b.day, 'vi', { numeric: true });
       if (d !== 0) return d;
-      return a.room.localeCompare(b.room, 'vi', { numeric: true });
+      return compareRoomsInBuilding(a.ktx, a.day, a.room, b.room, roomOrderMap);
     });
     return list;
-  }, [bedsFiltered, roomCap, getWorkerForBed]);
+  }, [bedsFiltered, roomCap, getWorkerForBed, roomOrderMap]);
 
   const occupiedCount = useMemo(() => bedsFiltered.filter(b => b?.status === 'occupied').length, [bedsFiltered]);
   const reservedCount = useMemo(() => bedsFiltered.filter(b => Boolean(getReservationForBed(b))).length, [bedsFiltered, getReservationForBed]);

@@ -6,6 +6,7 @@ import {
   FacilityItem,
   formatRoomDisplay,
   getRoomCapacity,
+  resolveRoomCapacity,
   normalizeRoomLabel,
   RoomCapacityMap,
 } from '@/lib/facilityCapacity';
@@ -147,24 +148,30 @@ export function computeConsolidationPlan(
   // Group workers by room
   const roomMap = new Map<string, ConsolidationRoomBucket>();
 
-  // Seed rooms from facilities so capacity is exact
+  // Seed rooms from facilities so capacity is exact (only visible accommodation rooms)
   facilities.forEach(f => {
-    if (!f.ktx || !f.day || !f.phong) return;
+    if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) return;
+    const roomName = (f.phong_khu_vuc || '').trim();
+    if (!f.ktx || !f.day || !roomName) return;
     if (options.ktxFilter && options.ktxFilter !== 'all' && f.ktx.trim() !== options.ktxFilter.trim()) {
       return;
     }
     if (options.allowBlockFn && !options.allowBlockFn(f.day, f.ktx)) {
       return;
     }
-    const normRoom = normalizeRoomLabel(f.phong);
+    const normRoom = normalizeRoomLabel(roomName);
     const key = `${f.ktx.trim()}||${f.day.trim()}||${normRoom}`;
+    const rawCap = Number(f.giuong);
+    const exactCap = Number.isFinite(rawCap) && rawCap >= 0
+      ? Math.floor(rawCap)
+      : resolveRoomCapacity(capacities, f.ktx, f.day, normRoom, DEFAULT_ROOM_CAPACITY);
     if (!roomMap.has(key)) {
       roomMap.set(key, {
         key,
         ktx: f.ktx.trim(),
         day: f.day.trim(),
         room: normRoom,
-        capacity: f.giuong || getRoomCapacity(capacities, f.ktx, f.day, normRoom) || DEFAULT_ROOM_CAPACITY,
+        capacity: exactCap,
         gender: 'empty',
         dominantContractor: '',
         workers: [],
@@ -183,7 +190,7 @@ export function computeConsolidationPlan(
         ktx: w.ktx.trim(),
         day: w.day.trim(),
         room: normRoom,
-        capacity: getRoomCapacity(capacities, w.ktx, w.day, normRoom) || DEFAULT_ROOM_CAPACITY,
+        capacity: resolveRoomCapacity(capacities, w.ktx, w.day, normRoom, DEFAULT_ROOM_CAPACITY),
         gender: 'empty',
         dominantContractor: '',
         workers: [],

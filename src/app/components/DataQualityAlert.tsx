@@ -23,7 +23,7 @@ import { normalizeGender } from '@/lib/roomGender';
 import {
   fetchRoomCapacities,
   formatRoomDisplay,
-  getRoomCapacity,
+  resolveRoomCapacity,
   normalizeRoomLabel,
   RoomCapacityMap,
 } from '@/lib/facilityCapacity';
@@ -218,7 +218,7 @@ export default function DataQualityAlert({
     const overloadedRooms: OverloadedRoomIssue[] = [];
     const genderConflicts: GenderConflictRoom[] = [];
     roomBuckets.forEach((b) => {
-      const cap = getRoomCapacity(roomCapacities, b.ktx, b.day, b.room) || DEFAULT_ROOM_CAPACITY;
+      const cap = resolveRoomCapacity(roomCapacities, b.ktx, b.day, b.room, DEFAULT_ROOM_CAPACITY);
       if (b.count > cap) {
         overloadedRooms.push({
           ktx: b.ktx,

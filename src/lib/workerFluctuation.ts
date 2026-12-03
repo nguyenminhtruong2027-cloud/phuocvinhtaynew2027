@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/client';
 import { compareKtxNames } from '@/data/workers';
+import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 
 export type FluctuationCutoffMode = 'realtime' | '14h';
 
@@ -189,6 +190,31 @@ export function preserveDeletedWorkerEntries(
       next = next.slice(next.length - MAX_PRESERVED_ENTRIES);
     }
     window.localStorage.setItem(PRESERVED_ENTRIES_STORAGE_KEY, JSON.stringify(next));
+
+    // Also persist to Supabase worker_entry_log so every device sees consistent historical "Vào" metrics
+    const dbPayload = entries
+      .map(e => {
+        const id = (e.id || '').trim();
+        const createdAt = (e.createdAt || e.created_at || '').trim();
+        if (!id || !createdAt) return null;
+        return {
+          worker_id: id,
+          ho_va_ten: (e.hoVaTen || e.ho_va_ten || '').trim(),
+          ma_nv: (e.maNV || e.ma_nv || '').trim(),
+          ktx: (e.ktx || '').trim(),
+          day: (e.day || '').trim(),
+          entered_at: createdAt,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (dbPayload.length > 0) {
+      const supabase = createClient();
+      void supabase
+        .from('worker_entry_log')
+        .upsert(dbPayload, { onConflict: 'worker_id', ignoreDuplicates: true })
+        .then(() => {}, () => {});
+    }
   } catch {
     // Ignore storage quota errors
   }
@@ -241,37 +267,24 @@ export async function fetchFluctuationBaselineConfig(
   }
   const local = loadLocalFluctuationBaseline();
   try {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('room_units')
-      .select('room_label, updated_at')
-      .eq('ktx', BASELINE_REMOTE_SENTINEL.ktx)
-      .eq('day_nha', BASELINE_REMOTE_SENTINEL.day_nha)
-      .eq('phong_so', BASELINE_REMOTE_SENTINEL.phong_so)
-      .maybeSingle();
+    const res = await fetchSystemSetting<FluctuationBaselineConfig | string>(
+      'fluctuation_baseline_v1',
+      BASELINE_REMOTE_SENTINEL
+    );
 
-    if (!error) {
-      if (!data || !data.room_label) {
-        const emptyCfg: FluctuationBaselineConfig = { baselineDate: null };
-        saveLocalFluctuationBaseline(emptyCfg);
-        return emptyCfg;
-      }
-      const rawLabel = String(data.room_label).trim();
-      if (rawLabel.startsWith('{')) {
-        const parsed = JSON.parse(rawLabel);
+    if (res.found && res.value !== null && res.value !== undefined) {
+      if (typeof res.value === 'object') {
+        const parsed = res.value as Partial<FluctuationBaselineConfig>;
         const cfg: FluctuationBaselineConfig = {
           baselineDate: isValidIsoDate(parsed?.baselineDate) ? parsed.baselineDate.trim() : null,
-          updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : (data.updated_at || undefined),
+          updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : undefined,
           updatedBy: typeof parsed?.updatedBy === 'string' ? parsed.updatedBy : undefined,
         };
         saveLocalFluctuationBaseline(cfg);
         return cfg;
       }
-      if (isValidIsoDate(rawLabel)) {
-        const cfg: FluctuationBaselineConfig = {
-          baselineDate: rawLabel,
-          updatedAt: data.updated_at || undefined,
-        };
+      if (typeof res.value === 'string' && isValidIsoDate(res.value)) {
+        const cfg: FluctuationBaselineConfig = { baselineDate: res.value.trim() };
         saveLocalFluctuationBaseline(cfg);
         return cfg;
       }
@@ -323,33 +336,8 @@ export async function saveFluctuationBaselineConfig(
 
   let savedRemote = false;
   try {
-    const supabase = createClient();
-    const payload = JSON.stringify(cfg);
-    const { data: updated, error: updErr } = await supabase
-      .from('room_units')
-      .update({
-        room_label: payload,
-        updated_at: cfg.updatedAt,
-      })
-      .eq('ktx', BASELINE_REMOTE_SENTINEL.ktx)
-      .eq('day_nha', BASELINE_REMOTE_SENTINEL.day_nha)
-      .eq('phong_so', BASELINE_REMOTE_SENTINEL.phong_so)
-      .select('ktx');
-
-    if (!updErr && updated && updated.length > 0) {
-      savedRemote = true;
-    } else {
-      const { error: upsertErr } = await supabase.from('room_units').upsert(
-        {
-          ktx: BASELINE_REMOTE_SENTINEL.ktx,
-          day_nha: BASELINE_REMOTE_SENTINEL.day_nha,
-          phong_so: BASELINE_REMOTE_SENTINEL.phong_so,
-          room_label: payload,
-        },
-        { onConflict: 'ktx,day_nha,phong_so' }
-      );
-      savedRemote = !upsertErr;
-    }
+    const res = await saveSystemSetting('fluctuation_baseline_v1', cfg, BASELINE_REMOTE_SENTINEL, actorName);
+    savedRemote = res.saved;
   } catch {
     savedRemote = false;
   }

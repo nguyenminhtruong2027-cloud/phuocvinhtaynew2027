@@ -2,7 +2,7 @@
 
 import { Worker, DEFAULT_ROOM_CAPACITY, naturalSortCompare, compareKtxNames, removeAccents } from '@/data/workers';
 import { FacilityItem, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
-import { BedReservation, BedReservationSlotInput, buildReservationSlotKey } from '@/lib/bedReservations';
+import { BedReservation, BedReservationSlotInput, buildReservationSlotKey, isReservationOverdue } from '@/lib/bedReservations';
 import { buildCanonicalBedKey, normalizeBedLabel } from '@/lib/bedSync';
 import { RoomGenderInfo, getRoomGenderInfo, normalizeGender } from '@/lib/roomGender';
 
@@ -99,7 +99,7 @@ function buildRoomFreeBuckets(params: {
 
   const reservedKeys = new Set<string>(
     reservations
-      .filter(r => r.status === 'active')
+      .filter(r => r.status === 'active' && !isReservationOverdue(r))
       .map(r => buildReservationSlotKey(r.ktx, r.day, r.phong_so, r.giuong))
   );
 
@@ -133,32 +133,39 @@ function buildRoomFreeBuckets(params: {
     roomBedsMap.set(rk, list);
   }
 
-  // Build unique rooms from facilities + beds
+  // Build unique rooms from facilities + beds (excluding hidden & functional rooms)
+  const excludedFacilityKeys = new Set<string>();
   const roomMetaMap = new Map<string, { ktx: string; day: string; phongSo: string; capacity: number }>();
   for (const f of facilities) {
-    if (f.is_visible === false) continue;
     const k = (f.ktx || '').trim();
     const d = (f.day || '').trim();
     const r = normalizeRoomLabel(f.phong_khu_vuc);
     if (!k || !d || !r) continue;
     const rk = `${k}||${d}||${r}`;
+    if (f.is_visible === false || (f.room_type || 'accommodation') === 'functional') {
+      excludedFacilityKeys.add(rk);
+      continue;
+    }
+    const rawCap = Number(f.giuong);
+    const exactCap = Number.isFinite(rawCap) && rawCap >= 0 ? Math.floor(rawCap) : 0;
     if (!roomMetaMap.has(rk)) {
       roomMetaMap.set(rk, {
         ktx: k,
         day: d,
         phongSo: r,
-        capacity: Number(f.giuong) > 0 ? Number(f.giuong) : DEFAULT_ROOM_CAPACITY,
+        capacity: exactCap,
       });
     }
   }
   for (const [rk, rows] of roomBedsMap.entries()) {
+    if (excludedFacilityKeys.has(rk)) continue;
     if (!roomMetaMap.has(rk) && rows.length > 0) {
       const sample = rows[0];
       roomMetaMap.set(rk, {
         ktx: sample.ktx.trim(),
         day: sample.day.trim(),
         phongSo: normalizeRoomLabel(sample.phong_so),
-        capacity: Math.max(rows.length, DEFAULT_ROOM_CAPACITY),
+        capacity: rows.length,
       });
     }
   }
@@ -166,6 +173,7 @@ function buildRoomFreeBuckets(params: {
   const buckets: RoomFreeBucket[] = [];
 
   for (const [rk, meta] of roomMetaMap.entries()) {
+    if (meta.capacity <= 0) continue;
     if (ktxFilter && ktxFilter !== 'all' && meta.ktx !== ktxFilter) continue;
     if (dayFilter && dayFilter !== 'all' && meta.day !== dayFilter) continue;
     if (allowedBlockFn && !allowedBlockFn(meta.day, meta.ktx)) continue;
@@ -173,11 +181,13 @@ function buildRoomFreeBuckets(params: {
     const rWorkers = roomWorkersMap.get(rk) || [];
     const rBedRows = roomBedsMap.get(rk) || [];
 
-    // Collect candidate bed labels from DB beds or 1..capacity fallback
+    // Collect candidate bed labels from DB beds or 1..capacity fallback (capped to capacity)
     const bedStatusMap = new Map<string, 'empty' | 'occupied' | 'maintenance'>();
     for (const row of rBedRows) {
       const lbl = normalizeBedLabel(row.giuong);
       if (!lbl) continue;
+      const bedNum = parseInt(lbl.replace(/\D/g, ''), 10);
+      if (Number.isFinite(bedNum) && bedNum > meta.capacity) continue;
       bedStatusMap.set(lbl, row.status);
     }
     if (bedStatusMap.size === 0) {

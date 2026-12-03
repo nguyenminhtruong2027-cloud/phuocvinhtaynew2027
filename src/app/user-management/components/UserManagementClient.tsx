@@ -17,6 +17,7 @@ import {
   FullSystemBackupSnapshot,
 } from '@/lib/systemBackup';
 import { BED_RESERVATIONS_SETUP_SQL } from '@/lib/bedReservations';
+import { OPERATIONAL_UPGRADE_SECURITY_SQL, resetSystemSettingsAvailabilityFlag } from '@/lib/systemSettings';
 import BackupRestoreModal from './BackupRestoreModal';
 
 interface ProfileRecord {
@@ -120,8 +121,9 @@ export default function UserManagementClient() {
     technicianMaintenance: 'unknown' | 'applied' | 'missing';
     disciplineBlacklist: 'unknown' | 'applied' | 'missing';
     bedReservations: 'unknown' | 'applied' | 'missing';
+    operationalUpgrade: 'unknown' | 'applied' | 'missing';
     checkedAt?: string;
-  }>({ entryLog: 'unknown', rlsLookup: 'unknown', superAdminRbac: 'unknown', packageASecurity: 'unknown', technicianMaintenance: 'unknown', disciplineBlacklist: 'unknown', bedReservations: 'unknown' });
+  }>({ entryLog: 'unknown', rlsLookup: 'unknown', superAdminRbac: 'unknown', packageASecurity: 'unknown', technicianMaintenance: 'unknown', disciplineBlacklist: 'unknown', bedReservations: 'unknown', operationalUpgrade: 'unknown' });
   const [copiedMigrationPath, setCopiedMigrationPath] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState<'excel' | 'json' | null>(null);
   const [lastBackup, setLastBackup] = useState<{ format: 'Excel' | 'JSON'; snapshot: FullSystemBackupSnapshot } | null>(null);
@@ -254,6 +256,20 @@ export default function UserManagementClient() {
       bedReservations = 'missing';
     }
 
+    let operationalUpgrade: 'applied' | 'missing' = 'missing';
+    try {
+      resetSystemSettingsAvailabilityFlag();
+      const { data: opReady, error: opErr } = await supabase.rpc('check_operational_upgrade_ready');
+      if (!opErr && opReady === true) {
+        operationalUpgrade = 'applied';
+      } else {
+        const { error: ssErr } = await supabase.from('system_settings').select('key').limit(1);
+        operationalUpgrade = !ssErr ? 'applied' : 'missing';
+      }
+    } catch {
+      operationalUpgrade = 'missing';
+    }
+
     setMigrationStatus({
       entryLog,
       rlsLookup,
@@ -262,6 +278,7 @@ export default function UserManagementClient() {
       technicianMaintenance,
       disciplineBlacklist,
       bedReservations,
+      operationalUpgrade,
       checkedAt: new Date().toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }),
     });
     setCheckingMigrations(false);
@@ -1415,6 +1432,12 @@ export default function UserManagementClient() {
               title: 'Giữ chỗ giường cho đoàn sắp vào (bed_reservations)',
               status: migrationStatus.bedReservations,
               sqlText: BED_RESERVATIONS_SETUP_SQL,
+            },
+            {
+              file: 'supabase/migrations/20261202000000_operational_upgrade_and_security.sql',
+              title: 'Nâng cấp vận hành: system_settings, che CCCD công khai & siết quyền RLS',
+              status: migrationStatus.operationalUpgrade,
+              sqlText: OPERATIONAL_UPGRADE_SECURITY_SQL,
             },
           ].map(item => (
             <div key={item.file} className="p-3.5 rounded-xl border border-border bg-muted/20 flex flex-col gap-2">

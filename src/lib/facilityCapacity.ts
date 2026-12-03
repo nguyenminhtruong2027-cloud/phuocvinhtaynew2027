@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 
 export type RoomCapacityMap = Record<string, number>;
 
@@ -192,17 +193,9 @@ export function saveLocalBunkOverrides(map: BunkOverridesMap): void {
 export async function fetchBunkOverridesMap(): Promise<BunkOverridesMap> {
   const local = loadLocalBunkOverrides();
   try {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('room_units')
-      .select('room_label')
-      .eq('ktx', BUNK_OVERRIDES_SENTINEL.ktx)
-      .eq('day_nha', BUNK_OVERRIDES_SENTINEL.day_nha)
-      .eq('phong_so', BUNK_OVERRIDES_SENTINEL.phong_so)
-      .maybeSingle();
-
-    if (!error && data && typeof data.room_label === 'string' && data.room_label.startsWith('{')) {
-      const parsed = sanitizeBunkOverridesMap(JSON.parse(data.room_label));
+    const res = await fetchSystemSetting<BunkOverridesMap>('facility_bunks_v1', BUNK_OVERRIDES_SENTINEL);
+    if (res.found && res.value && typeof res.value === 'object') {
+      const parsed = sanitizeBunkOverridesMap(res.value);
       saveLocalBunkOverrides(parsed);
       return parsed;
     }
@@ -240,16 +233,7 @@ export async function saveBunkOverridesBatch(
 
   saveLocalBunkOverrides(next);
   try {
-    const supabase = createClient();
-    await supabase.from('room_units').upsert(
-      {
-        ktx: BUNK_OVERRIDES_SENTINEL.ktx,
-        day_nha: BUNK_OVERRIDES_SENTINEL.day_nha,
-        phong_so: BUNK_OVERRIDES_SENTINEL.phong_so,
-        room_label: JSON.stringify(next),
-      },
-      { onConflict: 'ktx,day_nha,phong_so' }
-    );
+    await saveSystemSetting('facility_bunks_v1', next, BUNK_OVERRIDES_SENTINEL);
   } catch {
     // non-blocking fallback
   }
@@ -281,16 +265,54 @@ export interface FacilityItem {
 export function buildRoomCapacityMapFromFacilities(facilities: FacilityItem[]): RoomCapacityMap {
   const map: RoomCapacityMap = {};
   for (const row of facilities) {
+    const key = buildRoomKey(row?.ktx ?? '', row?.day ?? '', row?.phong_khu_vuc ?? '');
+    if (!key || key === '||||') continue;
     const roomType = row?.room_type || 'accommodation';
     const isVisible = row?.is_visible !== false;
-    if (roomType === 'functional' || !isVisible) continue;
-    const key = buildRoomKey(row?.ktx ?? '', row?.day ?? '', row?.phong_khu_vuc ?? '');
+    if (roomType === 'functional' || !isVisible) {
+      // Explicitly mark functional/hidden rooms as 0 operational accommodation capacity
+      // so callers using resolveRoomCapacity never fall back to 20 ghost beds.
+      if (!Object.prototype.hasOwnProperty.call(map, key)) {
+        map[key] = 0;
+      }
+      continue;
+    }
     const count = Number(row?.giuong ?? 0);
-    if (Number.isFinite(count) && count > 0) {
-      map[key] = count;
+    if (Number.isFinite(count) && count >= 0) {
+      map[key] = Math.floor(count);
     }
   }
   return map;
+}
+
+export function hasExplicitRoomCapacity(
+  map: RoomCapacityMap,
+  ktx: string,
+  day: string,
+  phong: string
+): boolean {
+  return Object.prototype.hasOwnProperty.call(map, buildRoomKey(ktx, day, phong));
+}
+
+/**
+ * Resolves authoritative room capacity:
+ * - If the room exists in the facilities catalog (even when explicitly 0 beds / uninstalled),
+ *   returns that exact number (e.g. 0, 10, 20) — NEVER inflates 0-bed rooms into 20 ghost beds.
+ * - Only falls back to `fallback` (default 20) for legacy worker-only rooms not catalogued in facilities.
+ */
+export function resolveRoomCapacity(
+  map: RoomCapacityMap,
+  ktx: string,
+  day: string,
+  phong: string,
+  fallback = 20
+): number {
+  const key = buildRoomKey(ktx, day, phong);
+  if (Object.prototype.hasOwnProperty.call(map, key)) {
+    const val = map[key];
+    return Number.isFinite(val) && val >= 0 ? val : 0;
+  }
+  return fallback;
 }
 
 const FACILITIES_CACHE_TTL_MS = 15_000;

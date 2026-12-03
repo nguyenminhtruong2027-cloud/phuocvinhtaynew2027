@@ -16,7 +16,8 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useSearchParams } from 'next/navigation';
 import { useKtxStructure, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { formatAssignedBlocksSummary } from '@/lib/blockScope';
-import { FacilityItem, fetchFacilitiesList, fetchRoomCapacities, getRoomCapacity, normalizeRoomLabel, RoomCapacityMap } from '@/lib/facilityCapacity';
+import { FacilityItem, fetchFacilitiesList, fetchRoomCapacities, resolveRoomCapacity, normalizeRoomLabel, RoomCapacityMap } from '@/lib/facilityCapacity';
+import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bedReservations';
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative, normalizeGender } from '@/lib/roomGender';
 import { BatchAssignmentPlanItem } from '@/lib/smartRoomAssign';
 import { daysSinceVN } from '@/lib/vnDate';
@@ -571,7 +572,7 @@ function ExcelImportModal({
     incomingByRoom.forEach((info, key) => {
       const existingCount = existingByRoom.get(key) || 0;
       const projectedCount = existingCount + info.count;
-      const cap = getRoomCapacity(capacities, info.ktx, info.day, info.room) || DEFAULT_ROOM_CAPACITY;
+      const cap = resolveRoomCapacity(capacities, info.ktx, info.day, info.room, DEFAULT_ROOM_CAPACITY);
       if (projectedCount > cap) {
         overloadedRoomKeys.add(key);
         overloadedList.push({
@@ -1840,7 +1841,7 @@ function BulkTransferWorkersModal({
 
   const targetCapacity = useMemo(() => {
     if (!targetKtx || !targetDay || !targetRoom.trim()) return DEFAULT_ROOM_CAPACITY;
-    return getRoomCapacity(roomCapacities, targetKtx, targetDay, targetRoom.trim()) || DEFAULT_ROOM_CAPACITY;
+    return resolveRoomCapacity(roomCapacities, targetKtx, targetDay, targetRoom.trim(), DEFAULT_ROOM_CAPACITY);
   }, [roomCapacities, targetKtx, targetDay, targetRoom]);
 
   const projectedCount = currentTargetCount + authorizedSelected.length;
@@ -2475,7 +2476,7 @@ export function WorkerManagementClient() {
     const count = workers.filter(w =>
       w.ktx === ktx && w.day === day && (w.phongSo === phongSo || normalizePhong(w.phongSo) === normP) && w.id !== excludeId
     ).length;
-    const capacity = getRoomCapacity(roomCapacities, ktx, day, phongSo) || DEFAULT_ROOM_CAPACITY;
+    const capacity = resolveRoomCapacity(roomCapacities, ktx, day, phongSo, DEFAULT_ROOM_CAPACITY);
     return { count, capacity, overCapacity: count >= capacity };
   }, [workers, roomCapacities]);
 
@@ -2507,18 +2508,51 @@ export function WorkerManagementClient() {
       }
     }
 
-    // Soft capacity warning
+    // Soft capacity & bed reservation warning
+    const isBedAssigned = Boolean(data.ktx && data.day && data.phongSo && (data.giuong || '').trim());
+    const isBedChanged = Boolean(
+      isBedAssigned &&
+      (isNew ||
+        !old ||
+        old.ktx !== data.ktx ||
+        old.day !== data.day ||
+        old.phongSo !== data.phongSo ||
+        (old.giuong || '').trim() !== (data.giuong || '').trim())
+    );
+    if (isBedChanged) {
+      const activeRes = await findActiveReservationForBed({
+        ktx: data.ktx,
+        day: data.day,
+        phong_so: data.phongSo,
+        giuong: data.giuong || '',
+      });
+      if (activeRes) {
+        const wUnit = removeAccents((data.donVi || '').trim()).toLowerCase();
+        const rGroup = removeAccents((activeRes.group_name || '').trim()).toLowerCase();
+        const sameGroup = Boolean(wUnit && rGroup) && (rGroup.includes(wUnit) || wUnit.includes(rGroup));
+        if (!sameGroup) {
+          toast.warning(
+            `Giường ${data.giuong} (${data.day} · P.${data.phongSo}) đang giữ chỗ cho "${activeRes.group_name}" (${activeRes.expected_date}) — sẽ tự chốt giữ chỗ khi lưu.`
+          );
+        }
+      }
+    }
+
     if (!isNew && old) {
       const isRoomChange = old.ktx !== data.ktx || old.day !== data.day || old.phongSo !== data.phongSo;
       if (isRoomChange) {
         const { count, capacity, overCapacity } = checkRoomCapacity(data.ktx, data.day, data.phongSo, data.id);
-        if (overCapacity) {
+        if (capacity <= 0) {
+          toast.warning(`⚠️ Phòng ${data.phongSo} hiện có 0 giường (chưa lắp đặt) — hãy kiểm tra lại Cơ Sở Vật Chất.`);
+        } else if (overCapacity) {
           toast.warning(`⚠️ Phòng quá tải: ${count + 1}/${capacity} người — vẫn lưu được.`);
         }
       }
     } else {
       const { count, capacity, overCapacity } = checkRoomCapacity(data.ktx, data.day, data.phongSo);
-      if (overCapacity) {
+      if (capacity <= 0) {
+        toast.warning(`⚠️ Phòng ${data.phongSo} hiện có 0 giường (chưa lắp đặt) — hãy kiểm tra lại Cơ Sở Vật Chất.`);
+      } else if (overCapacity) {
         toast.warning(`⚠️ Phòng quá tải: ${count + 1}/${capacity} người — vẫn lưu được.`);
       }
     }
@@ -2539,6 +2573,12 @@ export function WorkerManagementClient() {
           writeAuditLog('UPDATE', `Cập nhật công nhân: ${data.hoVaTen} (Mã NV: ${data.maNV || data.cccd || 'N/A'})`);
         }
         toast.success('Đã cập nhật thông tin công nhân');
+      }
+      if (isBedChanged) {
+        void fulfillReservationForBed(
+          { ktx: data.ktx, day: data.day, phong_so: data.phongSo, giuong: data.giuong || '' },
+          data.id
+        );
       }
     } catch (err) {
       toast.error(`Lỗi: ${err instanceof Error ? err.message : 'Không thể lưu dữ liệu'}`);
@@ -2730,7 +2770,7 @@ export function WorkerManagementClient() {
       setSelectedIds(new Set());
       setShowBulkTransfer(false);
 
-      const targetCapacity = getRoomCapacity(roomCapacities, target.ktx, target.day, target.phongSo) || DEFAULT_ROOM_CAPACITY;
+      const targetCapacity = resolveRoomCapacity(roomCapacities, target.ktx, target.day, target.phongSo, DEFAULT_ROOM_CAPACITY);
       if (currentDestCount + ids.length > targetCapacity) {
         toast.warning(
           `Đã chuyển ${ids.length} công nhân sang ${target.day} - ${target.phongSo} (Quá tải: ${currentDestCount + ids.length}/${targetCapacity} người)`

@@ -6,7 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { getUniqueKTX, getUniqueBuildings, getUniqueRooms, countUniqueBuildings, aggregateKtxOccupancy, DEFAULT_ROOM_CAPACITY, naturalSortCompare, compareKtxNames } from '@/data/workers';
-import { buildRoomCapacityMapFromFacilities, fetchFacilitiesList, FacilityItem, getRoomCapacity, RoomCapacityMap, normalizeRoomLabel, formatRoomDisplay } from '@/lib/facilityCapacity';
+import { buildRoomCapacityMapFromFacilities, fetchFacilitiesList, FacilityItem, getRoomCapacity, resolveRoomCapacity, RoomCapacityMap, normalizeRoomLabel, formatRoomDisplay } from '@/lib/facilityCapacity';
 import KtxOccupancyBreakdown, { type BuildingOccupancyItem } from './components/KtxOccupancyBreakdown';
 import {
   Users, LayoutGrid, FileSpreadsheet, Radio,
@@ -89,6 +89,24 @@ const EMPTY_TOOLTIP_WORKERS: { hoVaTen: string; maNV: string; gioiTinh?: string 
 
 // ─── Room heatmap color helpers (Executive Dark Mode) ──────────────────────
 function getRoomHeatColor(count: number, capacity: number): { bg: string; border: string; label: string; dot: string; textColor: string } {
+  if (capacity <= 0) {
+    if (count > 0) {
+      return {
+        bg: 'tint-dgr hover:bg-act',
+        border: 'border-dgr hover:border-dgr',
+        label: 'Quá tải (0 giường)',
+        dot: 'bg-dgr shadow-sm shadow-rose-500/50',
+        textColor: 'text-dgr',
+      };
+    }
+    return {
+      bg: 'bg-surf/60 hover:bg-act opacity-80',
+      border: 'border-dashed border-bdr hover:border-bdr2',
+      label: 'Chưa lắp giường',
+      dot: 'bg-mu/60',
+      textColor: 'text-mu',
+    };
+  }
   if (count === 0) {
     return {
       bg: 'bg-act hover:bg-act',
@@ -955,7 +973,7 @@ export default function OccupancyDashboardPage() {
 
   // ── Unified Single Source of Truth for all operational metrics ───────────
   const systemMetrics = useMemo(() => {
-    const getCap = (k: string, b: string, r: string) => getRoomCapacity(capacities, k, b, r) || DEFAULT_ROOM_CAPACITY;
+    const getCap = (k: string, b: string, r: string) => resolveRoomCapacity(capacities, k, b, r, DEFAULT_ROOM_CAPACITY);
     return computeSystemMetrics(workers, roomGenderMap, selectedKTX, ktxNames, getCap, facilitiesList);
   }, [workers, roomGenderMap, selectedKTX, ktxNames, capacities, facilitiesList]);
 
@@ -1026,7 +1044,7 @@ export default function OccupancyDashboardPage() {
       };
       if (!cur.roomSet.has(normR)) {
         cur.roomSet.add(normR);
-        cur.capacity += getRoomCapacity(capacities, f.ktx, f.day, normR) || DEFAULT_ROOM_CAPACITY;
+        cur.capacity += resolveRoomCapacity(capacities, f.ktx, f.day, normR, DEFAULT_ROOM_CAPACITY);
       }
       dayMap.set(key, cur);
     });
@@ -1048,7 +1066,7 @@ export default function OccupancyDashboardPage() {
       if (normR) {
         if (!cur.roomSet.has(normR)) {
           cur.roomSet.add(normR);
-          cur.capacity += getRoomCapacity(capacities, w.ktx, w.day, normR) || DEFAULT_ROOM_CAPACITY;
+          cur.capacity += resolveRoomCapacity(capacities, w.ktx, w.day, normR, DEFAULT_ROOM_CAPACITY);
         }
         cur.occupiedRooms.add(normR);
       }
@@ -1353,7 +1371,7 @@ export default function OccupancyDashboardPage() {
   const overloadedRoomsList = useMemo(() => {
     const list: { ktx: string; building: string; room: string; count: number; capacity: number; overflow: number }[] = [];
     roomWorkerMap.forEach(entry => {
-      const cap = getRoomCapacity(capacities, entry.ktx, entry.building, entry.room) || DEFAULT_ROOM_CAPACITY;
+      const cap = resolveRoomCapacity(capacities, entry.ktx, entry.building, entry.room, DEFAULT_ROOM_CAPACITY);
       if (entry.count > cap) {
         list.push({
           ktx: entry.ktx,
@@ -1701,7 +1719,7 @@ export default function OccupancyDashboardPage() {
           const normR = normalizeRoomLabel(room);
           const roomWorkers = heatmapIndex.roomWorkersMap.get(`${bKey}||${normR}`) || [];
           const gInfo = heatmapIndex.roomGenderByKeyMap.get(`${bKey}||${room}`) || getRoomGenderInfo([], null);
-          const cap = getRoomCapacity(capacities, ktx, building, room) || DEFAULT_ROOM_CAPACITY;
+          const cap = resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY);
           list.push({
             ktx,
             day: building,
@@ -1730,7 +1748,7 @@ export default function OccupancyDashboardPage() {
         for (const r of rooms) {
           const normR = normalizeRoomLabel(r);
           const cnt = (heatmapIndex.roomWorkersMap.get(`${bKey}||${normR}`) || []).length;
-          const rCap = getRoomCapacity(capacities, ktx, b, r) || DEFAULT_ROOM_CAPACITY;
+          const rCap = resolveRoomCapacity(capacities, ktx, b, r, DEFAULT_ROOM_CAPACITY);
           cap += rCap;
           if (cnt === 0) empty++;
           if (cnt > rCap) overflow += cnt - rCap;
@@ -1775,7 +1793,7 @@ export default function OccupancyDashboardPage() {
         for (const r of rooms) {
           const normR = normalizeRoomLabel(r);
           const cnt = (heatmapIndex.roomWorkersMap.get(`${bKey}||${normR}`) || []).length;
-          cap += getRoomCapacity(capacities, ktx, b, r) || DEFAULT_ROOM_CAPACITY;
+          cap += resolveRoomCapacity(capacities, ktx, b, r, DEFAULT_ROOM_CAPACITY);
           if (cnt === 0) empty++;
         }
         const staffNames = getAssignedStaffNamesForBlock(blockAssignments, ktx, b);
@@ -2772,7 +2790,7 @@ export default function OccupancyDashboardPage() {
                           const allRooms = heatmapIndex.buildingRoomsSortedMap.get(bKey) || [];
 
                           const totalCap = allRooms.reduce(
-                            (sum, room) => sum + (getRoomCapacity(capacities, ktx, building, room) || DEFAULT_ROOM_CAPACITY),
+                            (sum, room) => sum + resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY),
                             0
                           );
                           const occupancyPct = totalCap > 0 ? buildingWorkers.length / totalCap : 0;
@@ -2784,7 +2802,7 @@ export default function OccupancyDashboardPage() {
                             displayRooms = allRooms.filter(room => {
                               const normR = normalizeRoomLabel(room);
                               const count = (heatmapIndex.roomWorkersMap.get(`${bKey}||${normR}`) || []).length;
-                              const cap = getRoomCapacity(capacities, ktx, building, room) || DEFAULT_ROOM_CAPACITY;
+                              const cap = resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY);
                               return count > cap;
                             });
                           } else if (roomFilterMode === 'empty') {
@@ -2822,7 +2840,7 @@ export default function OccupancyDashboardPage() {
                                       key={`${ktx}-${building}-${room}`}
                                       room={room}
                                       count={tooltipWorkers.length}
-                                      capacity={getRoomCapacity(capacities, ktx, building, room) || DEFAULT_ROOM_CAPACITY}
+                                      capacity={resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY)}
                                       ktx={ktx}
                                       building={building}
                                       workers={tooltipWorkers}
@@ -2864,7 +2882,7 @@ export default function OccupancyDashboardPage() {
             building={drawerRoom.building}
             room={drawerRoom.room}
             workers={drawerWorkers}
-            capacity={getRoomCapacity(capacities, drawerRoom.ktx, drawerRoom.building, drawerRoom.room) || DEFAULT_ROOM_CAPACITY}
+            capacity={resolveRoomCapacity(capacities, drawerRoom.ktx, drawerRoom.building, drawerRoom.room, DEFAULT_ROOM_CAPACITY)}
             adminAssignedUnit={roomUnitMap[`${drawerRoom.ktx}||${drawerRoom.building}||${drawerRoom.room}`]}
             assignedGender={roomGenderMap[`${drawerRoom.ktx}||${drawerRoom.building}||${drawerRoom.room}`]}
             onRoomGenderUpdated={(newGender) => {

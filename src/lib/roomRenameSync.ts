@@ -25,6 +25,7 @@ import {
   saveRoomOrderMap,
   type RoomOrderMap,
 } from '@/lib/roomOrder';
+import { saveSystemSetting } from '@/lib/systemSettings';
 
 export interface RoomRenameOp {
   facilityId: string;
@@ -555,15 +556,11 @@ export async function cascadeRenameRooms(
           nextBunkMap[item.newKey] = item.val;
         });
         saveLocalBunkOverrides(nextBunkMap);
-        await supabase.from('room_units').upsert(
-          {
-            ktx: '__SYSTEM__',
-            day_nha: '__FACILITY_BUNKS__',
-            phong_so: 'bunk_sets_v1',
-            room_label: JSON.stringify(nextBunkMap),
-          },
-          { onConflict: 'ktx,day_nha,phong_so' }
-        );
+        await saveSystemSetting('facility_bunks_v1', nextBunkMap, {
+          ktx: '__SYSTEM__',
+          day_nha: '__FACILITY_BUNKS__',
+          phong_so: 'bunk_sets_v1',
+        });
       }
     } catch {
       // non-blocking

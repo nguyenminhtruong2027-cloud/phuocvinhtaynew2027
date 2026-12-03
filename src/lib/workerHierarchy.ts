@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/client';
 import { normalizeRoomLabel, buildRoomKey, fetchFacilitiesList, FacilityItem } from '@/lib/facilityCapacity';
 import { normalizeBedLabel } from '@/lib/bedSync';
+import { getVNDateString } from '@/lib/vnDate';
 
 export interface WorkerRef {
   hoVaTen: string;
@@ -15,12 +16,19 @@ export interface WorkerRef {
   gioiTinh?: string;
 }
 
+export interface ReservedBedInfo {
+  giuong: string;
+  groupName: string;
+  expectedDate: string;
+}
+
 export interface RoomBedAvailability {
   capacity: number;
   occupiedCount: number;
   emptyBeds: string[];
   occupiedBeds: string[];
-  allBeds: Array<{ giuong: string; status: 'empty' | 'occupied' | 'maintenance' }>;
+  reservedBeds: ReservedBedInfo[];
+  allBeds: Array<{ giuong: string; status: 'empty' | 'occupied' | 'maintenance' | 'reserved' }>;
 }
 
 export interface WorkerHierarchyData {
@@ -89,12 +97,14 @@ export function buildWorkerHierarchyFromWorkers(
     const roomType = row?.room_type || 'accommodation';
     const isVisible = row?.is_visible !== false;
     if (roomType === 'functional' || !isVisible) continue;
+    const cap = Number(row?.giuong ?? 0);
+    // Ẩn phòng 0 giường (chưa lắp giường) khỏi danh sách chọn đăng ký mới; phòng đã có người vẫn xuất hiện qua workerRows
+    if (!Number.isFinite(cap) || cap <= 0) continue;
     const ktx = String(row?.ktx || '').trim();
     const day = String(row?.day || '').trim();
     const room = String(row?.phong_khu_vuc || '').trim();
     addLocation(ktx, day, room);
-    const cap = Number(row?.giuong ?? 0);
-    if (ktx && day && room && Number.isFinite(cap) && cap > 0) {
+    if (ktx && day && room) {
       roomCapacities[buildRoomKey(ktx, day, room)] = cap;
     }
   }
@@ -219,54 +229,106 @@ export async function fetchRoomBedAvailability(
   const d = day.trim();
   const normRoom = normalizeRoomLabel(phongSo);
   if (!k || !d || !normRoom) {
-    return { capacity: 0, occupiedCount: 0, emptyBeds: [], occupiedBeds: [], allBeds: [] };
+    return { capacity: 0, occupiedCount: 0, emptyBeds: [], occupiedBeds: [], reservedBeds: [], allBeds: [] };
   }
 
   const supabase = createClient();
-  try {
-    let bedRows: any[] | null = null;
-    const { data: rpcBeds, error: rpcErr } = await supabase.rpc('lookup_room_bed_availability', {
-      p_ktx: k,
-      p_day: d,
-    });
 
-    if (!rpcErr && Array.isArray(rpcBeds)) {
-      bedRows = rpcBeds;
-    } else {
-      const { data, error } = await supabase
-        .from('beds')
-        .select('phong_so, giuong, status')
+  // Fetch active non-overdue bed reservations for this room (direct query for authenticated staff; RPC fallback for anon QR visitors)
+  const reservedMap = new Map<string, ReservedBedInfo>();
+  const todayVN = getVNDateString();
+  const loadReservations = async (): Promise<void> => {
+    try {
+      let rows: Array<{ phong_so?: string; giuong?: string; group_name?: string; expected_date?: string }> | null = null;
+      const { data: directData, error: directErr } = await supabase
+        .from('bed_reservations')
+        .select('phong_so, giuong, group_name, expected_date')
         .eq('ktx', k)
-        .eq('day', d);
-      if (!error && Array.isArray(data)) {
-        bedRows = data;
+        .eq('day', d)
+        .eq('status', 'active');
+
+      if (!directErr && Array.isArray(directData) && directData.length > 0) {
+        rows = directData;
+      } else {
+        const { data: rpcRes, error: rpcResErr } = await supabase.rpc('lookup_room_bed_reservations', {
+          p_ktx: k,
+          p_day: d,
+        });
+        if (!rpcResErr && Array.isArray(rpcRes)) {
+          rows = rpcRes;
+        }
       }
+
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (normalizeRoomLabel(String(r?.phong_so ?? '')) !== normRoom) continue;
+          const expDate = String(r?.expected_date || '').trim();
+          if (expDate && expDate < todayVN) continue; // Bỏ qua giữ chỗ đã quá hạn
+          const bedLabel = normalizeBedLabel(String(r?.giuong ?? '')) || String(r?.giuong ?? '').trim();
+          if (!bedLabel || reservedMap.has(bedLabel)) continue;
+          reservedMap.set(bedLabel, {
+            giuong: bedLabel,
+            groupName: String(r?.group_name || '').trim() || 'Đoàn giữ chỗ',
+            expectedDate: expDate,
+          });
+        }
+      }
+    } catch {
+      // Non-critical: table or RPC may not be deployed yet
     }
+  };
+
+  try {
+    const [, bedRows] = await Promise.all([
+      loadReservations(),
+      (async () => {
+        const { data: rpcBeds, error: rpcErr } = await supabase.rpc('lookup_room_bed_availability', {
+          p_ktx: k,
+          p_day: d,
+        });
+        if (!rpcErr && Array.isArray(rpcBeds)) {
+          return rpcBeds as any[];
+        }
+        const { data, error } = await supabase
+          .from('beds')
+          .select('phong_so, giuong, status')
+          .eq('ktx', k)
+          .eq('day', d);
+        return !error && Array.isArray(data) ? (data as any[]) : null;
+      })(),
+    ]);
 
     if (Array.isArray(bedRows)) {
       const roomBeds = bedRows
         .filter((b: any) => normalizeRoomLabel(String(b?.phong_so ?? '')) === normRoom)
-        .map((b: any) => ({
-          giuong: normalizeBedLabel(String(b?.giuong ?? '')) || String(b?.giuong ?? '').trim(),
-          status: (
+        .map((b: any) => {
+          const giuong = normalizeBedLabel(String(b?.giuong ?? '')) || String(b?.giuong ?? '').trim();
+          const rawStatus: 'empty' | 'occupied' | 'maintenance' =
             b?.status === 'occupied'
               ? 'occupied'
               : b?.status === 'maintenance'
               ? 'maintenance'
-              : 'empty'
-          ) as 'empty' | 'occupied' | 'maintenance',
-        }))
+              : 'empty';
+          const status: 'empty' | 'occupied' | 'maintenance' | 'reserved' =
+            rawStatus === 'empty' && reservedMap.has(giuong) ? 'reserved' : rawStatus;
+          return { giuong, status };
+        })
         .filter(b => b.giuong)
         .sort((a, b) => naturalCompare(a.giuong, b.giuong));
 
       if (roomBeds.length > 0) {
         const emptyBeds = roomBeds.filter(b => b.status === 'empty').map(b => b.giuong);
         const occupiedBeds = roomBeds.filter(b => b.status === 'occupied').map(b => b.giuong);
+        const reservedBeds = roomBeds
+          .filter(b => b.status === 'reserved')
+          .map(b => reservedMap.get(b.giuong)!)
+          .filter(Boolean);
         return {
           capacity: roomBeds.length,
           occupiedCount: occupiedBeds.length,
           emptyBeds,
           occupiedBeds,
+          reservedBeds,
           allBeds: roomBeds,
         };
       }
@@ -283,21 +345,28 @@ export async function fetchRoomBedAvailability(
   const occupiedBedSet = new Set(
     occInWorkers.map(w => normalizeBedLabel(w.giuong || '')).filter(Boolean)
   );
-  const allBeds: Array<{ giuong: string; status: 'empty' | 'occupied' | 'maintenance' }> = [];
+  const allBeds: Array<{ giuong: string; status: 'empty' | 'occupied' | 'maintenance' | 'reserved' }> = [];
   if (cap > 0) {
     for (let n = 1; n <= cap; n++) {
       const label = String(n);
-      allBeds.push({
-        giuong: label,
-        status: occupiedBedSet.has(label) ? 'occupied' : 'empty',
-      });
+      const status: 'empty' | 'occupied' | 'maintenance' | 'reserved' = occupiedBedSet.has(label)
+        ? 'occupied'
+        : reservedMap.has(label)
+        ? 'reserved'
+        : 'empty';
+      allBeds.push({ giuong: label, status });
     }
   }
+  const reservedBeds = allBeds
+    .filter(b => b.status === 'reserved')
+    .map(b => reservedMap.get(b.giuong)!)
+    .filter(Boolean);
   return {
     capacity: cap,
     occupiedCount: occInWorkers.length,
     emptyBeds: allBeds.filter(b => b.status === 'empty').map(b => b.giuong),
     occupiedBeds: Array.from(occupiedBedSet).sort(naturalCompare),
+    reservedBeds,
     allBeds,
   };
 }

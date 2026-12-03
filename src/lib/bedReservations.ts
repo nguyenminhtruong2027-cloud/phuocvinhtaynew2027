@@ -67,13 +67,21 @@ CREATE POLICY "bed_reservations_write_staff"
   USING (
     EXISTS (
       SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin', 'staff')
+      WHERE p.id = auth.uid()
+        AND (
+          p.role IN ('super_admin', 'admin')
+          OR (p.role = 'staff' AND public.can_access_block(bed_reservations.day, bed_reservations.ktx))
+        )
     )
   )
   WITH CHECK (
     EXISTS (
       SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin', 'staff')
+      WHERE p.id = auth.uid()
+        AND (
+          p.role IN ('super_admin', 'admin')
+          OR (p.role = 'staff' AND public.can_access_block(bed_reservations.day, bed_reservations.ktx))
+        )
     )
   );`;
 
@@ -254,5 +262,77 @@ export async function fulfillReservationForBed(
     return !updErr;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Automatically expires active bed reservations that are past their expected_date by > graceDays
+ * (default 1 day grace so same-day arrivals aren't prematurely cleared).
+ */
+export async function autoExpireOverdueReservations(
+  supabaseClient?: SupabaseClient,
+  graceDays = 1
+): Promise<{ expiredCount: number; missingTable: boolean }> {
+  const supabase = supabaseClient ?? createClient();
+  try {
+    const cutoffDate = new Date(Date.now() - Math.max(0, graceDays) * 24 * 60 * 60 * 1000);
+    const cutoffVN = getVNDateString(cutoffDate);
+    if (!cutoffVN) return { expiredCount: 0, missingTable: false };
+
+    const { data, error } = await supabase
+      .from('bed_reservations')
+      .select('id, note')
+      .eq('status', 'active')
+      .lt('expected_date', cutoffVN);
+
+    if (error) {
+      return { expiredCount: 0, missingTable: isMissingTableError(error) };
+    }
+    const rows = data ?? [];
+    if (rows.length === 0) return { expiredCount: 0, missingTable: false };
+
+    const ids = rows.map(r => String(r.id)).filter(Boolean);
+    const { error: updErr } = await supabase
+      .from('bed_reservations')
+      .update({
+        status: 'cancelled',
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', ids);
+
+    if (updErr) return { expiredCount: 0, missingTable: false };
+    return { expiredCount: ids.length, missingTable: false };
+  } catch {
+    return { expiredCount: 0, missingTable: false };
+  }
+}
+
+/**
+ * Finds an active (non-overdue) reservation on a specific bed slot, used to prevent
+ * walk-in / QR approvals from accidentally taking a bed reserved for another contractor group.
+ */
+export async function findActiveReservationForBed(
+  slot: BedReservationSlotInput,
+  supabaseClient?: SupabaseClient
+): Promise<BedReservation | null> {
+  const supabase = supabaseClient ?? createClient();
+  const targetKey = buildReservationSlotKey(slot.ktx, slot.day, slot.phong_so, slot.giuong);
+  try {
+    const { data, error } = await supabase
+      .from('bed_reservations')
+      .select('*')
+      .eq('status', 'active')
+      .eq('ktx', slot.ktx.trim())
+      .eq('day', slot.day.trim());
+
+    if (error || !data || data.length === 0) return null;
+    const match = (data as BedReservation[]).find(
+      r =>
+        buildReservationSlotKey(r.ktx, r.day, r.phong_so, r.giuong) === targetKey &&
+        !isReservationOverdue(r)
+    );
+    return match ?? null;
+  } catch {
+    return null;
   }
 }

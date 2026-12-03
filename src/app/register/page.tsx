@@ -594,9 +594,12 @@ export default function RegisterPage() {
     const daysFromHierarchy = hierarchy.daysByKtx[currentKtx] || [];
     daysFromHierarchy.forEach(d => { if (d?.trim()) set.add(d.trim()); });
 
-    const group = (ktxGroups || []).find(g => g.ktx.trim().toLowerCase() === currentKtx.toLowerCase());
-    if (group?.days) {
-      group.days.forEach(d => { if (d?.trim()) set.add(d.trim()); });
+    // Chỉ fallback sang cấu trúc KTX khi dữ liệu hierarchy chưa có dãy khả dụng (tránh hiện dãy toàn phòng 0 giường)
+    if (set.size === 0) {
+      const group = (ktxGroups || []).find(g => g.ktx.trim().toLowerCase() === currentKtx.toLowerCase());
+      if (group?.days) {
+        group.days.forEach(d => { if (d?.trim()) set.add(d.trim()); });
+      }
     }
 
     return Array.from(set).sort(naturalCompare);
@@ -1131,6 +1134,11 @@ export default function RegisterPage() {
                     ) : bedAvail && bedAvail.emptyBeds.length > 0 ? (
                       <span className="text-ok font-semibold">
                         Còn {bedAvail.emptyBeds.length}/{bedAvail.capacity} giường trống
+                        {bedAvail.reservedBeds.length > 0 ? ` · ${bedAvail.reservedBeds.length} đang giữ chỗ` : ''}
+                      </span>
+                    ) : bedAvail && bedAvail.reservedBeds.length > 0 ? (
+                      <span className="text-wn font-semibold">
+                        Hết giường trống ({bedAvail.occupiedCount} ở · {bedAvail.reservedBeds.length} giữ chỗ/{bedAvail.capacity})
                       </span>
                     ) : (
                       <span className="text-dgr font-semibold">
@@ -1138,6 +1146,16 @@ export default function RegisterPage() {
                       </span>
                     )}
                   </div>
+                  {!loadingBeds && bedAvail && form.giuong.trim() && (() => {
+                    const matchedRes = bedAvail.reservedBeds.find(r => r.giuong === form.giuong.trim());
+                    if (!matchedRes) return null;
+                    return (
+                      <p className="text-[11px] text-wn font-medium">
+                        Lưu ý: Giường {matchedRes.giuong} đang giữ chỗ cho đoàn &ldquo;{matchedRes.groupName}&rdquo;
+                        {matchedRes.expectedDate ? ` (dự kiến ${matchedRes.expectedDate})` : ''}. Nếu không thuộc đoàn này, vui lòng chọn giường trống bên dưới.
+                      </p>
+                    );
+                  })()}
                   {!loadingBeds && bedAvail && bedAvail.emptyBeds.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {bedAvail.emptyBeds.slice(0, 12).map(b => {
@@ -1161,6 +1179,23 @@ export default function RegisterPage() {
                         <span className="text-[11px] text-muted-foreground self-center">
                           +{bedAvail.emptyBeds.length - 12} giường khác
                         </span>
+                      )}
+                    </div>
+                  )}
+                  {!loadingBeds && bedAvail && bedAvail.reservedBeds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60">
+                      <span className="text-[11px] text-wn font-semibold">Đang giữ chỗ:</span>
+                      {bedAvail.reservedBeds.slice(0, 8).map(r => (
+                        <span
+                          key={r.giuong}
+                          title={`Đang giữ chỗ cho đoàn ${r.groupName}${r.expectedDate ? ` · Dự kiến ${r.expectedDate}` : ''}`}
+                          className="px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border border-wn/40 bg-wn/10 text-wn"
+                        >
+                          G.{r.giuong} · {r.groupName}
+                        </span>
+                      ))}
+                      {bedAvail.reservedBeds.length > 8 && (
+                        <span className="text-[11px] text-muted-foreground">+{bedAvail.reservedBeds.length - 8}</span>
                       )}
                     </div>
                   )}
