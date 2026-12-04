@@ -16,6 +16,8 @@ import {
   VolumeX,
   ArrowRight,
   X,
+  Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
@@ -48,7 +50,45 @@ interface ActionAlertItem {
 }
 
 const SOUND_PREF_KEY = 'ktx_urgent_sound_enabled';
+const DISMISSED_STORAGE_PREFIX = 'ktx_dismissed_notifications_v1_';
+const DISMISSED_SYNC_EVENT = 'ktx_notifications_dismissed_updated';
 const alertedUrgentTicketIds = new Set<string>();
+
+type DismissedMap = Record<string, string>;
+
+function getDismissedStorageKey(userId?: string | null): string {
+  return `${DISMISSED_STORAGE_PREFIX}${userId || 'guest'}`;
+}
+
+function loadDismissedMap(userId?: string | null): DismissedMap {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getDismissedStorageKey(userId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as DismissedMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDismissedMap(userId: string | null | undefined, next: DismissedMap): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getDismissedStorageKey(userId), JSON.stringify(next));
+    window.dispatchEvent(
+      new CustomEvent(DISMISSED_SYNC_EVENT, {
+        detail: { userId: userId || 'guest', map: next },
+      })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function getAlertFingerprint(item: ActionAlertItem): string {
+  return `${item.count}|${item.title}|${item.subtitle}`;
+}
 
 export default function NotificationCenter({
   compact = false,
@@ -65,6 +105,7 @@ export default function NotificationCenter({
   const [activeTickets, setActiveTickets] = useState<MaintenanceTicket[]>([]);
   const [pendingRegCount, setPendingRegCount] = useState(0);
   const [pendingCheckoutCount, setPendingCheckoutCount] = useState(0);
+  const [dismissedMap, setDismissedMap] = useState<DismissedMap>({});
   const initialLoadedRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -77,6 +118,21 @@ export default function NotificationCenter({
       if (saved === '0') setSoundEnabled(false);
     } catch {}
   }, []);
+
+  useEffect(() => {
+    const uid = currentUser?.id;
+    setDismissedMap(loadDismissedMap(uid));
+    const onSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ userId?: string; map?: DismissedMap }>).detail;
+      if (detail && detail.userId === (uid || 'guest') && detail.map) {
+        setDismissedMap(detail.map);
+      }
+    };
+    window.addEventListener(DISMISSED_SYNC_EVENT, onSync);
+    return () => {
+      window.removeEventListener(DISMISSED_SYNC_EVENT, onSync);
+    };
+  }, [currentUser?.id]);
 
   const toggleSound = () => {
     setSoundEnabled(prev => {
@@ -346,9 +402,58 @@ export default function NotificationCenter({
     overdueTamTruCount,
   ]);
 
-  const totalActionCount =
-    activeTickets.length + pendingRegCount + pendingCheckoutCount + (overdueTamTruCount > 0 ? 1 : 0);
-  const hasCritical = urgentTickets.length > 0 || slaOverdueTickets.length > 0 || pendingCheckoutCount > 0;
+  const visibleItems = useMemo(
+    () => items.filter(item => dismissedMap[item.id] !== getAlertFingerprint(item)),
+    [items, dismissedMap]
+  );
+
+  const dismissedItemsCount = items.length - visibleItems.length;
+
+  const handleDismissItem = useCallback(
+    (item: ActionAlertItem, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const next: DismissedMap = {
+        ...dismissedMap,
+        [item.id]: getAlertFingerprint(item),
+      };
+      setDismissedMap(next);
+      saveDismissedMap(currentUser?.id, next);
+      toast.success('Đã xóa thông báo.');
+    },
+    [dismissedMap, currentUser?.id]
+  );
+
+  const handleClearAll = useCallback(() => {
+    if (visibleItems.length === 0) return;
+    const next: DismissedMap = { ...dismissedMap };
+    visibleItems.forEach(item => {
+      next[item.id] = getAlertFingerprint(item);
+    });
+    setDismissedMap(next);
+    saveDismissedMap(currentUser?.id, next);
+    toast.success(`Đã xóa tất cả ${visibleItems.length} thông báo.`);
+  }, [visibleItems, dismissedMap, currentUser?.id]);
+
+  const handleRestoreDismissed = useCallback(() => {
+    const next: DismissedMap = {};
+    setDismissedMap(next);
+    saveDismissedMap(currentUser?.id, next);
+    toast.success('Đã khôi phục thông báo.');
+  }, [currentUser?.id]);
+
+  const totalActionCount = useMemo(() => {
+    let total = 0;
+    for (const item of visibleItems) {
+      if (item.id === 'sla-overdue') continue; // avoid double-counting tickets already in urgent/normal
+      total += item.id === 'overdue-tamtru' ? 1 : item.count;
+    }
+    return total;
+  }, [visibleItems]);
+
+  const hasCritical = useMemo(
+    () => visibleItems.some(item => item.tone === 'danger'),
+    [visibleItems]
+  );
 
   const navigateTo = (href: string) => {
     setOpen(false);
@@ -437,6 +542,18 @@ export default function NotificationCenter({
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
+                {visibleItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAll}
+                    title="Xóa tất cả thông báo"
+                    aria-label="Xóa tất cả thông báo"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-mu hover:text-dgr hover:bg-dgrbg/70 transition-colors cursor-pointer"
+                  >
+                    <Trash2 size={13} />
+                    <span>Xóa hết</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={toggleSound}
@@ -467,16 +584,18 @@ export default function NotificationCenter({
 
             {/* Items List */}
             <div className="max-h-[65vh] overflow-y-auto divide-y divide-bdr">
-              {items.length === 0 ? (
+              {visibleItems.length === 0 ? (
                 <div className="py-10 px-5 text-center space-y-2">
                   <CheckCircle2 size={32} className="mx-auto text-ok" />
                   <p className="text-sm font-bold text-tx">Mọi thứ đều ổn định</p>
                   <p className="text-xs text-mu leading-relaxed">
-                    Không có phiếu báo hỏng, hồ sơ QR hay cảnh báo tồn đọng cần xử lý ngay.
+                    {dismissedItemsCount > 0
+                      ? 'Bạn đã xóa các thông báo hiện tại. Thông báo mới sẽ tự hiện lại khi có thay đổi.'
+                      : 'Không có phiếu báo hỏng, hồ sơ QR hay cảnh báo tồn đọng cần xử lý ngay.'}
                   </p>
                 </div>
               ) : (
-                items.map(item => {
+                visibleItems.map(item => {
                   const Icon = item.icon;
                   const badgeTone =
                     item.tone === 'danger'
@@ -485,27 +604,58 @@ export default function NotificationCenter({
                       ? 'tint-wn text-wn border-wn/35'
                       : 'bg-bdg text-lnk border-bdr2';
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => navigateTo(item.href)}
-                      className="w-full px-4 py-3 text-left hover:bg-act/70 transition-colors flex items-start gap-3 cursor-pointer"
+                      className="group flex items-stretch hover:bg-act/70 transition-colors"
                     >
-                      <span
-                        className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${badgeTone}`}
+                      <button
+                        type="button"
+                        onClick={() => navigateTo(item.href)}
+                        className="flex-1 min-w-0 px-4 py-3 text-left flex items-start gap-3 cursor-pointer"
                       >
-                        <Icon size={15} />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs sm:text-sm font-bold text-tx leading-snug">{item.title}</p>
-                        <p className="text-[11px] text-mu mt-0.5 line-clamp-2">{item.subtitle}</p>
+                        <span
+                          className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${badgeTone}`}
+                        >
+                          <Icon size={15} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold text-tx leading-snug">{item.title}</p>
+                          <p className="text-[11px] text-mu mt-0.5 line-clamp-2">{item.subtitle}</p>
+                        </div>
+                        <ArrowRight size={14} className="text-ic shrink-0 mt-1" />
+                      </button>
+                      <div className="pr-2.5 flex items-center">
+                        <button
+                          type="button"
+                          onClick={e => handleDismissItem(item, e)}
+                          title="Xóa thông báo này"
+                          aria-label={`Xóa thông báo ${item.title}`}
+                          className="p-1.5 rounded-lg text-mu hover:text-dgr hover:bg-dgrbg transition-colors cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
                       </div>
-                      <ArrowRight size={14} className="text-ic shrink-0 mt-1" />
-                    </button>
+                    </div>
                   );
                 })
               )}
             </div>
+
+            {dismissedItemsCount > 0 && (
+              <div className="px-4 py-2 border-t border-bdr bg-side/70 flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-mu">
+                  Đã ẩn {dismissedItemsCount} thông báo
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRestoreDismissed}
+                  className="inline-flex items-center gap-1 font-semibold text-lnk hover:underline cursor-pointer"
+                >
+                  <RotateCcw size={12} />
+                  <span>Khôi phục</span>
+                </button>
+              </div>
+            )}
           </div>,
           document.body
         )}
