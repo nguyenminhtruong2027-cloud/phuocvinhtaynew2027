@@ -8,6 +8,7 @@ import {
   decodeCCCDFromImageFile,
   parseVietnameseCCCDQR,
 } from '@/lib/cccdQrDecoder';
+import { loadSavedPortalCode } from '@/lib/workerPortal';
 import {
   CheckCircle2,
   AlertCircle,
@@ -265,6 +266,10 @@ export default function AttendancePage() {
       setZoneKtx(params.get('ktx') || '');
       setZoneDay(params.get('day') || '');
       setZonePhong(params.get('phong') || '');
+      const prefillCode = (params.get('code') || '').trim() || loadSavedPortalCode();
+      if (prefillCode) {
+        setCodeInput(prefillCode);
+      }
     }
   }, []);
 

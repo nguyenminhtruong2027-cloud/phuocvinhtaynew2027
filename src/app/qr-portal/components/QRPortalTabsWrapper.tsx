@@ -7,6 +7,7 @@ import CheckoutPortalClient from './CheckoutPortalClient';
 import CheckoutApprovalPanel from './CheckoutApprovalPanel';
 import BedInspectClient from './BedInspectClient';
 import RoomIssueQrPortalTab from './RoomIssueQrPortalTab';
+import WorkerPortalQrTab from './WorkerPortalQrTab';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -15,14 +16,22 @@ import {
   UserCheck,
   ScanLine,
   Wrench,
+  Smartphone,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 
-type PortalTab = 'attendance' | 'registration' | 'checkout_approval' | 'bed_inspect' | 'issue_qr';
+type PortalTab =
+  | 'worker_portal'
+  | 'attendance'
+  | 'registration'
+  | 'checkout_approval'
+  | 'bed_inspect'
+  | 'issue_qr';
 
 const ALL_TABS: readonly PortalTab[] = [
+  'worker_portal',
   'attendance',
   'registration',
   'checkout_approval',
@@ -182,6 +191,7 @@ export default function QRPortalTabsWrapper() {
 
   const tabItems = useMemo(() => {
     const full = [
+      { id: 'worker_portal' as PortalTab, label: 'Cổng Công Nhân', icon: Smartphone },
       { id: 'attendance' as PortalTab, label: 'QR Điểm Danh', icon: ClipboardList },
       {
         id: 'registration' as PortalTab,
@@ -239,6 +249,11 @@ export default function QRPortalTabsWrapper() {
 
       {/* Main Tab Content — lazy-mounted on first visit and kept alive for instant switching */}
       <main className="max-w-7xl mx-auto">
+        {!isTechnician && visitedTabs.has('worker_portal') && (
+          <div className={activeTab === 'worker_portal' ? 'block' : 'hidden'}>
+            <WorkerPortalQrTab />
+          </div>
+        )}
         {!isTechnician && visitedTabs.has('attendance') && (
           <div className={activeTab === 'attendance' ? 'block' : 'hidden'}>
             <AttendancePortalClient />
