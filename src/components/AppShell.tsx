@@ -10,7 +10,7 @@ import CommandPalette from '@/components/ui/CommandPalette';
 import OfflineIndicator from '@/components/OfflineIndicator';
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
-const TECHNICIAN_ALLOWED_PATHS = ['/maintenance', '/ktx-3d', '/facilities', '/profile'];
+const TECHNICIAN_ALLOWED_PATHS = ['/maintenance', '/ktx-3d', '/facilities', '/shift-handover', '/profile'];
 
 /**
  * AppShell — Khung điều hướng bền vững (mounted 1 lần ở RootLayout),

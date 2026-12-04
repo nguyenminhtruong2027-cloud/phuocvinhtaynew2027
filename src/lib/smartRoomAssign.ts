@@ -1,5 +1,5 @@
 import { Worker, DEFAULT_ROOM_CAPACITY, naturalSortCompare } from '@/data/workers';
-import { FacilityItem, normalizeRoomLabel } from '@/lib/facilityCapacity';
+import { FacilityItem, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { getRoomGenderInfo, normalizeGender } from '@/lib/roomGender';
 
@@ -38,6 +38,9 @@ export interface SmartAssignOptions {
   preferPhase1?: boolean;
   allowedDays?: string[];
   limit?: number;
+  preferEmptyRooms?: boolean;
+  strictAvoidIssues?: boolean;
+  preferredDayHint?: string;
   extraOccupiedByRoom?: Map<string, number>;
   extraOccupiedBeds?: Map<string, Set<string>>;
   extraAssignedGender?: Map<string, 'male' | 'female'>;
@@ -71,7 +74,7 @@ function findFirstAvailableBed(capacity: number, usedBeds: Set<string>): string 
   return String(limit + 1);
 }
 
-function toRoomGenderBucket(val?: string | null): 'male' | 'female' | 'unknown' {
+export function toRoomGenderBucket(val?: string | null): 'male' | 'female' | 'unknown' {
   const g = normalizeGender(val);
   if (g === 'nam') return 'male';
   if (g === 'nu') return 'female';
@@ -82,9 +85,9 @@ function toRoomGenderBucket(val?: string | null): 'male' | 'female' | 'unknown' 
  * Computes ranked optimal room + bed suggestions for a worker based on:
  * - Hard gender separation (respects roomGenderMap and current occupants)
  * - Capacity ceiling (no overflow)
- * - Same unit / platoon grouping
+ * - Same unit / platoon grouping & same-row cohesion
  * - Phase 1 priority (Dãy 1–3) when enabled
- * - Packing partially filled rooms before opening brand-new empty rooms
+ * - Packing partially filled rooms OR opening clean empty rooms (configurable)
  * - Avoiding rooms with reported facility issues
  */
 export function suggestOptimalRooms(
@@ -98,20 +101,24 @@ export function suggestOptimalRooms(
     preferPhase1 = true,
     allowedDays,
     limit = 6,
+    preferEmptyRooms = false,
+    strictAvoidIssues = false,
+    preferredDayHint,
     extraOccupiedByRoom,
     extraOccupiedBeds,
     extraAssignedGender,
   } = options;
 
-  const targetGender = toRoomGenderBucket(target.gioiTinh); // 'male' | 'female' | 'unknown'
+  const targetGender = toRoomGenderBucket(target.gioiTinh);
   const targetUnit = normalizeText(target.donVi);
   const targetPlatoon = normalizeText(target.tieuDoan);
   const targetKtx = (target.ktx || '').trim();
-  const allowedDaySet = allowedDays && allowedDays.length > 0
-    ? new Set(allowedDays.map(d => normalizeText(d)))
-    : null;
+  const preferredDayNorm = preferredDayHint ? normalizeText(preferredDayHint) : '';
+  const allowedDaySet =
+    allowedDays && allowedDays.length > 0
+      ? new Set(allowedDays.map(d => normalizeText(d)))
+      : null;
 
-  // Group current active workers by normalized room key
   const workersByRoom = new Map<string, Worker[]>();
   const usedBedsByRoom = new Map<string, Set<string>>();
 
@@ -140,7 +147,6 @@ export function suggestOptimalRooms(
     }
   }
 
-  // Only consider visible accommodation rooms
   const rooms = facilities.filter(f => {
     if ((f.room_type || 'accommodation') !== 'accommodation') return false;
     if (f.is_visible === false) return false;
@@ -165,6 +171,9 @@ export function suggestOptimalRooms(
     const capacity = Number.isFinite(rawCap) && rawCap >= 0 ? Math.floor(rawCap) : 0;
     if (capacity <= 0) continue;
 
+    const hasIssue = hasFacilityIssueNote(fac.ghi_chu);
+    if (strictAvoidIssues && hasIssue) continue;
+
     const existing = workersByRoom.get(normKey) || [];
     const extraCount = extraOccupiedByRoom?.get(normKey) || 0;
     const currentCount = existing.length + extraCount;
@@ -172,7 +181,6 @@ export function suggestOptimalRooms(
 
     if (availableSlots <= 0) continue;
 
-    // Resolve authoritative room gender
     const adminGender = roomGenderMap[rawKey] || roomGenderMap[normKey];
     const overrideLabel = adminGender === 'male' ? 'Nam' : adminGender === 'female' ? 'Nữ' : null;
     const gInfo = getRoomGenderInfo(existing, overrideLabel);
@@ -183,7 +191,6 @@ export function suggestOptimalRooms(
       effectiveGender = batchGender;
     }
 
-    // Hard gender compatibility rule
     if (targetGender === 'male' && (effectiveGender === 'female' || effectiveGender === 'mixed')) {
       continue;
     }
@@ -191,7 +198,6 @@ export function suggestOptimalRooms(
       continue;
     }
 
-    // Count matching unit & platoon
     let sameUnitCount = 0;
     let samePlatoonCount = 0;
     if (targetUnit || targetPlatoon) {
@@ -201,27 +207,44 @@ export function suggestOptimalRooms(
       }
     }
 
-    const hasIssue = hasFacilityIssueNote(fac.ghi_chu);
     const phase1 = isPhase1Day(day);
 
-    // Score calculation
     let score = 0;
     const reasons: string[] = [];
 
     if (sameUnitCount > 0) {
-      score += 100 + Math.min(sameUnitCount * 4, 40);
+      score += 110 + Math.min(sameUnitCount * 4, 40);
       reasons.push(`Cùng đơn vị (${sameUnitCount} người)`);
     }
     if (samePlatoonCount > 0) {
       score += 45 + Math.min(samePlatoonCount * 3, 24);
       reasons.push(`Cùng tiểu đoàn (${samePlatoonCount})`);
     }
-    if (targetGender !== 'unknown' && effectiveGender === targetGender) {
-      score += 55;
-      reasons.push(targetGender === 'female' ? 'Phòng Nữ' : 'Phòng Nam');
-    } else if (effectiveGender === 'empty') {
-      score += 20;
-      reasons.push('Phòng trống sẵn sàng');
+    if (preferredDayNorm && normalizeText(day) === preferredDayNorm) {
+      score += 42;
+      reasons.push(`Liền kề cùng ${day}`);
+    }
+
+    if (preferEmptyRooms) {
+      if (currentCount === 0 && extraCount === 0) {
+        score += 75;
+        reasons.push('Phòng trống nguyên căn');
+      } else if (extraCount > 0 && existing.length === 0) {
+        // Keep filling the fresh room just opened for this incoming batch
+        score += 125;
+        reasons.push('Ghép chung đợt vào mới');
+      }
+    } else {
+      if (targetGender !== 'unknown' && effectiveGender === targetGender) {
+        score += 55;
+        reasons.push(targetGender === 'female' ? 'Phòng Nữ' : 'Phòng Nam');
+      } else if (effectiveGender === 'empty') {
+        score += 20;
+        reasons.push('Phòng trống sẵn sàng');
+      }
+      if (currentCount > 0) {
+        score += 18 + Math.min(currentCount, 12);
+      }
     }
 
     if (preferPhase1 && phase1) {
@@ -229,17 +252,11 @@ export function suggestOptimalRooms(
       reasons.push('Ưu tiên GĐ 1 (Dãy 1–3)');
     }
 
-    // Encourage filling partially occupied rooms cleanly (when compatible) before scattering
-    if (currentCount > 0) {
-      score += 18 + Math.min(currentCount, 12);
-    }
-
     if (hasIssue) {
-      score -= 60;
+      score -= 80;
       reasons.push('Có ghi chú bảo trì');
     }
 
-    // Stable tie-breaker favoring lower Dãy & lower Phòng number
     const dayNumMatch = day.match(/(\d+)/);
     const roomNumMatch = normRoom.match(/(\d+)/);
     const dayNum = dayNumMatch ? parseInt(dayNumMatch[1], 10) : 99;
@@ -284,26 +301,53 @@ export function suggestOptimalRooms(
 export interface BatchAssignmentPlanItem {
   workerId: string;
   workerName: string;
+  maNV?: string;
   gioiTinh: string;
   donVi: string;
+  tieuDoan?: string;
+  toTruong?: string;
+  currentLocation?: string;
   assigned: {
     ktx: string;
     day: string;
     room: string;
     bed: string;
     reasons: string[];
+    isManualOverride?: boolean;
   } | null;
+}
+
+export interface BatchSmartAssignOptions {
+  preferPhase1?: boolean;
+  allowedDays?: string[];
+  targetKtx?: string;
+  preferEmptyRooms?: boolean;
+  strictAvoidIssues?: boolean;
+  manualRoomOverrides?: Record<string, { ktx: string; day: string; room: string }>;
 }
 
 /**
  * Plans non-overlapping, gender-safe, capacity-safe room & bed assignments for a batch of workers.
+ * Supports adjacent-room cohesion on the same row and optional manual per-worker overrides.
  */
 export function planBatchSmartAssignments(
-  targets: Array<{ id: string; hoVaTen: string; gioiTinh?: string; donVi?: string; tieuDoan?: string; ktx?: string }>,
+  targets: Array<{
+    id: string;
+    hoVaTen: string;
+    maNV?: string;
+    gioiTinh?: string;
+    donVi?: string;
+    tieuDoan?: string;
+    toTruong?: string;
+    ktx?: string;
+    day?: string;
+    phongSo?: string;
+    giuong?: string;
+  }>,
   allWorkers: Worker[],
   facilities: FacilityItem[],
   roomGenderMap: Record<string, 'male' | 'female' | 'auto'>,
-  options: { preferPhase1?: boolean; allowedDays?: string[]; targetKtx?: string } = {}
+  options: BatchSmartAssignOptions = {}
 ): BatchAssignmentPlanItem[] {
   const targetIdSet = new Set(targets.map(t => t.id));
   const baselineWorkers = allWorkers.filter(w => !targetIdSet.has(w.id));
@@ -311,9 +355,15 @@ export function planBatchSmartAssignments(
   const extraOccupiedByRoom = new Map<string, number>();
   const extraOccupiedBeds = new Map<string, Set<string>>();
   const extraAssignedGender = new Map<string, 'male' | 'female'>();
+  const preferredDayByUnit = new Map<string, string>();
 
-  // Group targets by gender + unit so teammates land in the same room consecutively
+  const overrides = options.manualRoomOverrides || {};
+
+  // Process manually overridden workers first so auto-assigned workers never steal their beds
   const ordered = [...targets].sort((a, b) => {
+    const aOv = overrides[a.id] ? 0 : 1;
+    const bOv = overrides[b.id] ? 0 : 1;
+    if (aOv !== bOv) return aOv - bOv;
     const gCmp = (a.gioiTinh || '').localeCompare(b.gioiTinh || '', 'vi');
     if (gCmp !== 0) return gCmp;
     const uCmp = (a.donVi || '').localeCompare(b.donVi || '', 'vi');
@@ -321,80 +371,134 @@ export function planBatchSmartAssignments(
     return (a.hoVaTen || '').localeCompare(b.hoVaTen || '', 'vi');
   });
 
-  // Track virtual workers placed during batch so subsequent same-unit workers see them
   const virtualWorkers: Worker[] = [...baselineWorkers];
   const results: BatchAssignmentPlanItem[] = [];
 
   for (const item of ordered) {
-    const suggestions = suggestOptimalRooms(
-      {
-        id: item.id,
-        gioiTinh: item.gioiTinh,
-        donVi: item.donVi,
-        tieuDoan: item.tieuDoan,
-        ktx: options.targetKtx || item.ktx,
-      },
-      virtualWorkers,
-      facilities,
-      roomGenderMap,
-      {
-        preferPhase1: options.preferPhase1 ?? true,
-        allowedDays: options.allowedDays,
-        limit: 1,
-        extraOccupiedByRoom,
-        extraOccupiedBeds,
-        extraAssignedGender,
-      }
-    );
+    const unitKey = `${toRoomGenderBucket(item.gioiTinh)}::${normalizeText(item.donVi)}`;
+    const manual = overrides[item.id];
 
-    const best = suggestions[0];
-    if (!best) {
+    let chosen: RoomAssignmentCandidate | null = null;
+    let isManual = false;
+
+    if (manual) {
+      const manualFac = facilities.filter(
+        f =>
+          f.ktx.trim() === manual.ktx.trim() &&
+          f.day.trim() === manual.day.trim() &&
+          normalizeRoomLabel(f.phong_khu_vuc) === normalizeRoomLabel(manual.room)
+      );
+      const manualCandidates = suggestOptimalRooms(
+        {
+          id: item.id,
+          gioiTinh: item.gioiTinh,
+          donVi: item.donVi,
+          tieuDoan: item.tieuDoan,
+          ktx: manual.ktx,
+        },
+        virtualWorkers,
+        manualFac,
+        roomGenderMap,
+        {
+          preferPhase1: false,
+          limit: 1,
+          strictAvoidIssues: false,
+          extraOccupiedByRoom,
+          extraOccupiedBeds,
+          extraAssignedGender,
+        }
+      );
+      if (manualCandidates[0]) {
+        chosen = manualCandidates[0];
+        isManual = true;
+      }
+    }
+
+    if (!chosen) {
+      const suggestions = suggestOptimalRooms(
+        {
+          id: item.id,
+          gioiTinh: item.gioiTinh,
+          donVi: item.donVi,
+          tieuDoan: item.tieuDoan,
+          ktx: options.targetKtx || undefined,
+        },
+        virtualWorkers,
+        facilities,
+        roomGenderMap,
+        {
+          preferPhase1: options.preferPhase1 ?? true,
+          allowedDays: options.allowedDays,
+          limit: 1,
+          preferEmptyRooms: options.preferEmptyRooms ?? false,
+          strictAvoidIssues: options.strictAvoidIssues ?? false,
+          preferredDayHint: preferredDayByUnit.get(unitKey),
+          extraOccupiedByRoom,
+          extraOccupiedBeds,
+          extraAssignedGender,
+        }
+      );
+      chosen = suggestions[0] || null;
+    }
+
+    const currentLoc =
+      item.day && item.phongSo
+        ? `${item.day} · ${formatRoomDisplay(item.phongSo)}${item.giuong ? ` · G.${item.giuong}` : ''}`
+        : 'Chưa xếp giường';
+
+    if (!chosen) {
       results.push({
         workerId: item.id,
         workerName: item.hoVaTen,
+        maNV: item.maNV,
         gioiTinh: item.gioiTinh || '',
         donVi: item.donVi || '',
+        tieuDoan: item.tieuDoan,
+        toTruong: item.toTruong,
+        currentLocation: currentLoc,
         assigned: null,
       });
       continue;
     }
 
-    const roomKey = `${best.ktx}||${best.day}||${best.room}`;
+    const roomKey = `${chosen.ktx}||${chosen.day}||${chosen.room}`;
     extraOccupiedByRoom.set(roomKey, (extraOccupiedByRoom.get(roomKey) || 0) + 1);
     let bedSet = extraOccupiedBeds.get(roomKey);
     if (!bedSet) {
       bedSet = new Set<string>();
       extraOccupiedBeds.set(roomKey, bedSet);
     }
-    bedSet.add(best.firstFreeBed);
+    bedSet.add(chosen.firstFreeBed);
 
     const g = toRoomGenderBucket(item.gioiTinh);
     if ((g === 'male' || g === 'female') && !extraAssignedGender.has(roomKey)) {
       extraAssignedGender.set(roomKey, g);
     }
+    if (!preferredDayByUnit.has(unitKey)) {
+      preferredDayByUnit.set(unitKey, chosen.day);
+    }
 
-    // Add synthetic record so same-unit teammates cluster into the same room
     virtualWorkers.push({
       id: item.id,
       stt: 0,
       hoVaTen: item.hoVaTen,
-      maNV: '',
+      maNV: item.maNV || '',
       cccd: '',
       soDienThoai: '',
       gioiTinh: item.gioiTinh || '',
       ngaySinh: '',
       hoKhauTinh: '',
-      ktx: best.ktx,
-      day: best.day,
-      phongSo: best.room,
-      giuong: best.firstFreeBed,
+      ktx: chosen.ktx,
+      day: chosen.day,
+      phongSo: chosen.room,
+      giuong: chosen.firstFreeBed,
       donVi: item.donVi || '',
       tieuDoan: item.tieuDoan || '',
-      toTruong: '',
+      toTruong: item.toTruong || '',
       sdtToTruong: '',
       ngayVaoKTX: '',
       ngayRaKTX: '',
-      khoaTraCuu: `${best.ktx}|${best.day}|${best.room}`,
+      khoaTraCuu: `${chosen.ktx}|${chosen.day}|${chosen.room}`,
       ghiChu: '',
       tamTruStatus: 'unregistered',
     });
@@ -402,17 +506,63 @@ export function planBatchSmartAssignments(
     results.push({
       workerId: item.id,
       workerName: item.hoVaTen,
+      maNV: item.maNV,
       gioiTinh: item.gioiTinh || '',
       donVi: item.donVi || '',
+      tieuDoan: item.tieuDoan,
+      toTruong: item.toTruong,
+      currentLocation: currentLoc,
       assigned: {
-        ktx: best.ktx,
-        day: best.day,
-        room: best.room,
-        bed: best.firstFreeBed,
-        reasons: best.reasons,
+        ktx: chosen.ktx,
+        day: chosen.day,
+        room: chosen.room,
+        bed: chosen.firstFreeBed,
+        reasons: isManual ? ['Chỉ định thủ công', ...chosen.reasons] : chosen.reasons,
+        isManualOverride: isManual,
       },
     });
   }
 
   return results;
+}
+
+/**
+ * Formats a batch room allocation plan into a crisp Zalo message grouped by Dãy -> Phòng
+ */
+export function formatBatchPlanForZalo(items: BatchAssignmentPlanItem[], title?: string): string {
+  const assigned = items.filter(i => i.assigned !== null);
+  const grouped = new Map<string, BatchAssignmentPlanItem[]>();
+
+  assigned.forEach(item => {
+    const a = item.assigned!;
+    const key = `${a.ktx} · ${a.day} · ${formatRoomDisplay(a.room)}`;
+    const list = grouped.get(key) || [];
+    list.push(item);
+    grouped.set(key, list);
+  });
+
+  const sortedKeys = Array.from(grouped.keys()).sort(naturalSortCompare);
+  const lines: string[] = [
+    `DANH SÁCH PHÂN PHÒNG KTX (${assigned.length} CÔNG NHÂN)`,
+    ...(title ? [`Đợt/Nhóm: ${title}`] : []),
+    '────────────────────────',
+  ];
+
+  sortedKeys.forEach(key => {
+    const list = grouped.get(key) || [];
+    lines.push(`\n[${key}] (${list.length} người):`);
+    list.forEach((w, idx) => {
+      const a = w.assigned!;
+      lines.push(
+        `  ${idx + 1}. ${w.workerName}${w.maNV ? ` (${w.maNV})` : ''} — Giường ${a.bed}${w.donVi ? ` · ${w.donVi}` : ''}`
+      );
+    });
+  });
+
+  const failed = items.length - assigned.length;
+  if (failed > 0) {
+    lines.push(`\nLưu ý: Còn ${failed} công nhân chưa đủ chỗ phù hợp.`);
+  }
+
+  return lines.join('\n');
 }

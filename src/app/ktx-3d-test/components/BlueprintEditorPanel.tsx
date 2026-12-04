@@ -4,11 +4,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   Compass,
   Download,
-  Layers,
   MapPin,
   Plus,
   RotateCcw,
@@ -16,17 +16,20 @@ import {
   Save,
   Trash2,
   Upload,
+  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CampusKtxNode } from '../types';
 import {
   findBuildingBlueprint,
+  findFunctionalZoneBlueprint,
   sanitizeBlueprintConfig,
   type BuildingBlueprintOverride,
   type CampusBlueprintConfig,
   type CampusLandmarkConfig,
   type CampusLandmarkType,
+  type FunctionalZoneBlueprintOverride,
 } from '../scene/campusLayoutConfig';
 
 interface BlueprintEditorPanelProps {
@@ -34,7 +37,12 @@ interface BlueprintEditorPanelProps {
   allKtxNodes: CampusKtxNode[];
   isLight: boolean;
   saving: boolean;
+  embedded?: boolean;
   getBuiltBuildingPositions: () => Record<
+    string,
+    { x: number; z: number; rotationDeg: number }
+  >;
+  getBuiltFunctionalZonePositions?: () => Record<
     string,
     { x: number; z: number; rotationDeg: number }
   >;
@@ -43,6 +51,8 @@ interface BlueprintEditorPanelProps {
   onResetAuto: () => void;
   onClose: () => void;
   onFocusBuilding: (buildingKey: string) => void;
+  onFocusLandmark?: (landmarkId: string) => void;
+  onToggleBuildingDirection?: (ktx: string, day: string) => void;
 }
 
 const LANDMARK_LABELS: Record<CampusLandmarkType, string> = {
@@ -53,19 +63,28 @@ const LANDMARK_LABELS: Record<CampusLandmarkType, string> = {
   utility: 'Kỹ thuật / Phụ trợ',
 };
 
+const VINCONS_DINING_ZONES = [
+  { id: 'vincons-dining-1', label: 'Nhà ăn 1 (SHCĐ · 100 bàn)' },
+  { id: 'vincons-dining-2', label: 'Nhà ăn 2 (SHCĐ · 100 bàn)' },
+];
+
 export default function BlueprintEditorPanel({
   config,
   allKtxNodes,
   isLight,
   saving,
+  embedded = false,
   getBuiltBuildingPositions,
+  getBuiltFunctionalZonePositions,
   onChange,
   onSave,
   onResetAuto,
   onClose,
   onFocusBuilding,
+  onFocusLandmark,
+  onToggleBuildingDirection,
 }: BlueprintEditorPanelProps) {
-  const [tab, setTab] = useState<'buildings' | 'landmarks'>('buildings');
+  const [tab, setTab] = useState<'buildings' | 'dining' | 'landmarks'>('buildings');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const allBuildings = useMemo(
@@ -84,6 +103,7 @@ export default function BlueprintEditorPanel({
   const [selectedBuildingKey, setSelectedBuildingKey] = useState<string>(
     () => allBuildings[0]?.key || ''
   );
+  const [selectedDiningId, setSelectedDiningId] = useState<string>(VINCONS_DINING_ZONES[0].id);
 
   const activeBuilding = useMemo(
     () => allBuildings.find(b => b.key === selectedBuildingKey) || allBuildings[0] || null,
@@ -93,60 +113,56 @@ export default function BlueprintEditorPanel({
   const activeOverride: BuildingBlueprintOverride | null = useMemo(() => {
     if (!activeBuilding) return null;
     const found = findBuildingBlueprint(config, activeBuilding.ktx, activeBuilding.day);
-    if (found) return found;
     const builtMap = getBuiltBuildingPositions();
     const built = builtMap[activeBuilding.key];
+    if (found && (config.mode === 'blueprint' || found.useCustomPos)) {
+      return found;
+    }
     return {
       ktx: activeBuilding.ktx,
       day: activeBuilding.day,
-      x: built ? built.x : 0,
-      z: built ? built.z : 0,
-      rotationDeg: built ? built.rotationDeg : 0,
+      x: built ? Math.round(built.x * 10) / 10 : found?.x ?? 0,
+      z: built ? Math.round(built.z * 10) / 10 : found?.z ?? 0,
+      rotationDeg: built ? Math.round(built.rotationDeg) : found?.rotationDeg ?? 0,
       floors: 1,
       roomsPerFloor: undefined,
+      useCustomPos: found?.useCustomPos ?? false,
+      direction: found?.direction ?? 'east_to_west',
     };
   }, [activeBuilding, config, getBuiltBuildingPositions]);
 
-  // Seed all current built positions when switching to custom override mode so NO building ever jumps to (0, 0)
-  const buildSeededBuildings = () => {
-    const builtMap = getBuiltBuildingPositions();
-    const seeded: BuildingBlueprintOverride[] = [...config.buildings];
-    allBuildings.forEach(b => {
-      const exists = findBuildingBlueprint({ ...config, buildings: seeded }, b.ktx, b.day);
-      if (!exists) {
-        const pos = builtMap[b.key];
-        seeded.push({
-          ktx: b.ktx,
-          day: b.day,
-          x: pos ? pos.x : 0,
-          z: pos ? pos.z : 0,
-          rotationDeg: pos ? pos.rotationDeg : 0,
-          floors: 1,
-          roomsPerFloor: undefined,
-        });
-      }
-    });
-    return seeded;
-  };
+  const activeDiningOverride: FunctionalZoneBlueprintOverride = useMemo(() => {
+    const found = findFunctionalZoneBlueprint(config, selectedDiningId);
+    if (found) return found;
+    const builtMap = getBuiltFunctionalZonePositions?.() || {};
+    const built = builtMap[selectedDiningId];
+    return {
+      id: selectedDiningId,
+      x: built ? Math.round(built.x * 10) / 10 : 0,
+      z: built ? Math.round(built.z * 10) / 10 : 0,
+      rotationDeg: built ? Math.round(built.rotationDeg) : 0,
+    };
+  }, [config, selectedDiningId, getBuiltFunctionalZonePositions]);
 
+  const isActiveDiningCustomized = Boolean(findFunctionalZoneBlueprint(config, selectedDiningId));
+
+  // Keep Vincons campus intact while moving/rotating individual buildings!
   const updateBuildingOverride = (patch: Partial<BuildingBlueprintOverride>) => {
     if (!activeBuilding || !activeOverride) return;
-    const baseList =
-      config.mode === 'vincons' || config.buildings.length < allBuildings.length
-        ? buildSeededBuildings()
-        : config.buildings;
-
-    const currentEntry =
-      findBuildingBlueprint({ ...config, buildings: baseList }, activeBuilding.ktx, activeBuilding.day) ||
-      activeOverride;
-
+    const existing = findBuildingBlueprint(config, activeBuilding.ktx, activeBuilding.day);
     const nextEntry: BuildingBlueprintOverride = {
-      ...currentEntry,
+      ...activeOverride,
+      ...(existing || {}),
+      x: activeOverride.x,
+      z: activeOverride.z,
+      rotationDeg: activeOverride.rotationDeg,
       ...patch,
       ktx: activeBuilding.ktx,
       day: activeBuilding.day,
+      floors: 1,
+      useCustomPos: patch.useCustomPos ?? true,
     };
-    const filtered = baseList.filter(
+    const filtered = config.buildings.filter(
       b =>
         !(
           b.ktx.trim().toLowerCase() === activeBuilding.ktx.trim().toLowerCase() &&
@@ -155,9 +171,61 @@ export default function BlueprintEditorPanel({
     );
     onChange({
       ...config,
-      mode: 'blueprint',
       buildings: [...filtered, nextEntry],
     });
+  };
+
+  const resetActiveBuildingPosition = () => {
+    if (!activeBuilding) return;
+    const existing = findBuildingBlueprint(config, activeBuilding.ktx, activeBuilding.day);
+    const filtered = config.buildings.filter(
+      b =>
+        !(
+          b.ktx.trim().toLowerCase() === activeBuilding.ktx.trim().toLowerCase() &&
+          b.day.trim().toLowerCase() === activeBuilding.day.trim().toLowerCase()
+        )
+    );
+    if (existing?.direction && existing.direction !== 'east_to_west') {
+      onChange({
+        ...config,
+        buildings: [
+          ...filtered,
+          {
+            ...existing,
+            useCustomPos: false,
+          },
+        ],
+      });
+    } else {
+      onChange({
+        ...config,
+        buildings: filtered,
+      });
+    }
+    toast.info(`Đã đưa ${activeBuilding.day} về tọa độ gốc bản vẽ`);
+  };
+
+  const updateDiningOverride = (patch: Partial<FunctionalZoneBlueprintOverride>) => {
+    const nextEntry: FunctionalZoneBlueprintOverride = {
+      ...activeDiningOverride,
+      ...patch,
+      id: selectedDiningId,
+    };
+    const prevZones = config.functionalZones || [];
+    const filtered = prevZones.filter(z => z.id !== selectedDiningId);
+    onChange({
+      ...config,
+      functionalZones: [...filtered, nextEntry],
+    });
+  };
+
+  const resetActiveDiningPosition = () => {
+    const prevZones = config.functionalZones || [];
+    onChange({
+      ...config,
+      functionalZones: prevZones.filter(z => z.id !== selectedDiningId),
+    });
+    toast.info('Đã đưa Nhà ăn về vị trí gốc bản vẽ Vincons');
   };
 
   const handleAddLandmark = () => {
@@ -203,7 +271,7 @@ export default function BlueprintEditorPanel({
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    toast.success('Đã xuất file cấu hình mặt bằng (JSON)');
+    toast.success('Đã xuất file cấu hình bố cục 3D (JSON)');
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -214,7 +282,7 @@ export default function BlueprintEditorPanel({
       try {
         const parsed = sanitizeBlueprintConfig(JSON.parse(String(reader.result || '{}')));
         onChange(parsed);
-        toast.success('Đã nạp cấu hình mặt bằng — bấm "Lưu mặt bằng" để áp dụng lâu dài');
+        toast.success('Đã nạp file cấu hình — bấm "Lưu bố cục" để đồng bộ');
       } catch {
         toast.error('File JSON không hợp lệ');
       }
@@ -235,103 +303,61 @@ export default function BlueprintEditorPanel({
     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200';
   const dividerCls = isLight ? 'border-slate-200' : 'border-slate-800';
 
-  return (
-    <div
-      className={`pointer-events-auto w-[min(92vw,360px)] max-h-[calc(100vh-140px)] flex flex-col rounded-2xl border overflow-hidden ${cardCls}`}
-    >
-      {/* Header */}
-      <div className={`flex items-center justify-between gap-2 px-3.5 py-2.5 border-b ${dividerCls}`}>
-        <div className="flex items-center gap-2 min-w-0">
-          <Compass size={15} className="text-blue-500 shrink-0" />
-          <div className="min-w-0">
-            <h3 className="text-xs font-bold truncate">Chỉnh mặt bằng 3D (Admin)</h3>
-            <p className={`text-[10px] truncate ${mutedCls}`}>
-              Sơ đồ 1 tầng theo bản vẽ VHM.PVT.CTT.KTX-00
-            </p>
-          </div>
-        </div>
+  const bodyContent = (
+    <>
+      {/* Sub-tabs: Dãy nhà | Nhà ăn (2) | Công trình phụ */}
+      <div className="grid grid-cols-3 gap-1.5 text-[11px]">
         <button
           type="button"
-          onClick={onClose}
-          className={`p-1 rounded-lg ${mutedCls} hover:text-blue-500`}
-          aria-label="Đóng trình chỉnh mặt bằng"
+          onClick={() => setTab('buildings')}
+          className={`py-1.5 px-2 rounded-lg border font-semibold transition-colors cursor-pointer ${
+            tab === 'buildings' ? 'bg-blue-600 border-blue-500 text-white' : subtleBtn
+          }`}
         >
-          <X size={14} />
+          Dãy nhà ({allBuildings.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('dining')}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border font-semibold transition-colors cursor-pointer ${
+            tab === 'dining' ? 'bg-indigo-600 border-indigo-500 text-white' : subtleBtn
+          }`}
+        >
+          <UtensilsCrossed size={11} />
+          <span>Nhà ăn (2)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('landmarks')}
+          className={`py-1.5 px-2 rounded-lg border font-semibold transition-colors cursor-pointer ${
+            tab === 'landmarks' ? 'bg-blue-600 border-blue-500 text-white' : subtleBtn
+          }`}
+        >
+          Công trình ({config.landmarks.length})
         </button>
       </div>
 
-      {/* Mode Switch + Tabs */}
-      <div className={`px-3.5 py-2.5 border-b space-y-2 ${dividerCls}`}>
-        <div className="space-y-1">
-          <span className={`text-[11px] font-semibold block ${mutedCls}`}>Bố cục mặt bằng:</span>
-          <div
-            className={`grid grid-cols-2 gap-0.5 rounded-lg border p-0.5 text-[11px] ${
-              isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-900 border-slate-800'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => onChange({ ...config, mode: 'vincons' })}
-              className={`px-2 py-1 rounded-md font-semibold transition-colors ${
-                config.mode === 'vincons' ? 'bg-blue-600 text-white' : mutedCls
-              }`}
-            >
-              Bản vẽ gốc
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChange({
-                  ...config,
-                  mode: 'blueprint',
-                  buildings:
-                    config.buildings.length < allBuildings.length
-                      ? buildSeededBuildings()
-                      : config.buildings,
-                })
-              }
-              className={`px-2 py-1 rounded-md font-semibold transition-colors ${
-                config.mode === 'blueprint' ? 'bg-blue-600 text-white' : mutedCls
-              }`}
-            >
-              Tùy chỉnh tọa độ
-            </button>
-          </div>
-          {config.mode === 'vincons' && (
-            <p className={`text-[10px] leading-snug ${mutedCls}`}>
-              Khớp 1:1 bản vẽ <strong>VHM.PVT.CTT.KTX-00</strong> — <strong>Khu Lán Trại Vincons</strong> (151,2m × 145,6m · 1 tầng): 6 dãy nhà ở (3 Bắc + 3 Nam), 2 nhà ăn &amp; 4 gian soạn đồ ăn, 3 Căng Teen (20), Container Face ID (8), Khu thăm thân (5), 3 Bồn Inox 20m³ (10), WC/Tắm/Giặt (13–17), Bể XLNT (19), 13 nhà xe (6) &amp; rào B40 phía Bắc.
-            </p>
-          )}
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => setTab('buildings')}
-            className={`py-1.5 rounded-lg border font-semibold transition-colors ${
-              tab === 'buildings' ? 'bg-blue-600 border-blue-500 text-white' : subtleBtn
-            }`}
-          >
-            Dãy nhà ({allBuildings.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('landmarks')}
-            className={`py-1.5 rounded-lg border font-semibold transition-colors ${
-              tab === 'landmarks' ? 'bg-blue-600 border-blue-500 text-white' : subtleBtn
-            }`}
-          >
-            Công trình ({config.landmarks.length})
-          </button>
-        </div>
-      </div>
-
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto scrollbar-thin p-3.5 space-y-3 text-xs">
+      {/* Main Content */}
+      <div className={embedded ? 'space-y-3 text-xs max-h-72 overflow-y-auto pr-1 scrollbar-thin' : 'flex-1 overflow-y-auto scrollbar-thin p-3.5 space-y-3 text-xs'}>
         {tab === 'buildings' ? (
           <>
             <div className="space-y-1">
-              <label className={`text-[11px] font-semibold ${mutedCls}`}>Chọn dãy nhà cần căn chỉnh</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className={`text-[11px] font-semibold ${mutedCls}`}>
+                  Di chuyển &amp; Xoay dãy nhà ngay trên sa bàn Vincons
+                </label>
+                {activeOverride?.useCustomPos && (
+                  <button
+                    type="button"
+                    onClick={resetActiveBuildingPosition}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${subtleBtn}`}
+                    title="Đưa riêng dãy này về vị trí mặc định trên bản vẽ"
+                  >
+                    <RotateCcw size={10} />
+                    <span>Vị trí gốc</span>
+                  </button>
+                )}
+              </div>
               <div className="flex items-center gap-1.5">
                 <select
                   value={activeBuilding?.key || ''}
@@ -349,7 +375,7 @@ export default function BlueprintEditorPanel({
                     type="button"
                     onClick={() => onFocusBuilding(activeBuilding.key)}
                     title="Bay camera tới dãy này"
-                    className={`p-1.5 rounded-xl border ${subtleBtn}`}
+                    className={`p-1.5 rounded-xl border cursor-pointer ${subtleBtn}`}
                   >
                     <MapPin size={14} />
                   </button>
@@ -357,8 +383,34 @@ export default function BlueprintEditorPanel({
               </div>
             </div>
 
-            {activeOverride && (
+            {activeOverride && activeBuilding && (
               <div className="space-y-2.5">
+                {/* Per-row direction flip right here too */}
+                {onToggleBuildingDirection && (
+                  <div
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
+                      isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/75 border-slate-800'
+                    }`}
+                  >
+                    <span className={`text-[11px] font-semibold ${mutedCls}`}>
+                      Chiều đánh số:{' '}
+                      <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
+                        {activeOverride.direction === 'west_to_east'
+                          ? 'Đảo ngược (Tây → Đông)'
+                          : 'Mặc định (Đông → Tây)'}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onToggleBuildingDirection(activeBuilding.ktx, activeBuilding.day)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                    >
+                      <ArrowLeftRight size={11} />
+                      <span>Đảo chiều</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className={`text-[10px] font-semibold block mb-1 ${mutedCls}`}>
@@ -388,13 +440,13 @@ export default function BlueprintEditorPanel({
 
                 {/* Quick 4-way spatial nudge (±2m) */}
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className={`text-[10px] font-semibold ${mutedCls}`}>Dịch chuyển nhanh (±2m):</span>
+                  <span className={`text-[10px] font-semibold ${mutedCls}`}>Dịch nhanh (±2m):</span>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => updateBuildingOverride({ x: Math.round((activeOverride.x - 2) * 10) / 10 })}
                       title="Dịch sang trái 2m"
-                      className={`p-1 rounded-lg border ${subtleBtn}`}
+                      className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
                     >
                       <ArrowLeft size={12} />
                     </button>
@@ -402,7 +454,7 @@ export default function BlueprintEditorPanel({
                       type="button"
                       onClick={() => updateBuildingOverride({ z: Math.round((activeOverride.z - 2) * 10) / 10 })}
                       title="Dịch ra sau 2m"
-                      className={`p-1 rounded-lg border ${subtleBtn}`}
+                      className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
                     >
                       <ArrowUp size={12} />
                     </button>
@@ -410,7 +462,7 @@ export default function BlueprintEditorPanel({
                       type="button"
                       onClick={() => updateBuildingOverride({ z: Math.round((activeOverride.z + 2) * 10) / 10 })}
                       title="Dịch ra trước 2m"
-                      className={`p-1 rounded-lg border ${subtleBtn}`}
+                      className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
                     >
                       <ArrowDown size={12} />
                     </button>
@@ -418,7 +470,7 @@ export default function BlueprintEditorPanel({
                       type="button"
                       onClick={() => updateBuildingOverride({ x: Math.round((activeOverride.x + 2) * 10) / 10 })}
                       title="Dịch sang phải 2m"
-                      className={`p-1 rounded-lg border ${subtleBtn}`}
+                      className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
                     >
                       <ArrowRight size={12} />
                     </button>
@@ -429,7 +481,7 @@ export default function BlueprintEditorPanel({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className={`text-[10px] font-semibold ${mutedCls}`}>
-                      Góc xoay tự do (0° – 359°)
+                      Góc xoay dãy (0° – 359°)
                     </label>
                     <span className="text-[11px] font-mono font-bold text-blue-500 font-tabular">
                       {(((activeOverride.rotationDeg || 0) % 360) + 360) % 360}°
@@ -452,17 +504,16 @@ export default function BlueprintEditorPanel({
                           rotationDeg: (((activeOverride.rotationDeg || 0) - 15) % 360 + 360) % 360,
                         })
                       }
-                      title="Xoay ngược chiều -15°"
-                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold ${subtleBtn}`}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer ${subtleBtn}`}
                     >
                       -15°
                     </button>
-                    {[0, 45, 90, 180, 270].map(deg => (
+                    {[0, 90, 180, 270].map(deg => (
                       <button
                         key={deg}
                         type="button"
                         onClick={() => updateBuildingOverride({ rotationDeg: deg })}
-                        className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold ${
+                        className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer ${
                           (((activeOverride.rotationDeg || 0) % 360) + 360) % 360 === deg
                             ? 'bg-blue-600 border-blue-500 text-white'
                             : subtleBtn
@@ -478,8 +529,7 @@ export default function BlueprintEditorPanel({
                           rotationDeg: ((activeOverride.rotationDeg || 0) + 15) % 360,
                         })
                       }
-                      title="Xoay thuận chiều +15°"
-                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold ${subtleBtn}`}
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer ${subtleBtn}`}
                     >
                       +15°
                     </button>
@@ -494,24 +544,176 @@ export default function BlueprintEditorPanel({
                     />
                   </div>
                 </div>
-
-                <div
-                  className={`rounded-xl border px-2.5 py-2 text-[11px] ${
-                    isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/75 border-slate-800'
-                  } ${mutedCls}`}
-                >
-                  <Layers size={12} className="inline mr-1 text-blue-500" />
-                  Toàn bộ dãy nhà KTX được thiết lập cố định <strong>1 tầng</strong> theo bản vẽ thực tế.
-                </div>
               </div>
             )}
           </>
+        ) : tab === 'dining' ? (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className={`text-[11px] font-semibold ${mutedCls}`}>
+                Di chuyển &amp; Xoay Nhà ăn (SHCĐ) trên sa bàn
+              </label>
+              {isActiveDiningCustomized && (
+                <button
+                  type="button"
+                  onClick={resetActiveDiningPosition}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${subtleBtn}`}
+                >
+                  <RotateCcw size={10} />
+                  <span>Vị trí gốc</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <select
+                value={selectedDiningId}
+                onChange={e => setSelectedDiningId(e.target.value)}
+                className={`flex-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:border-indigo-500 ${inputCls}`}
+              >
+                {VINCONS_DINING_ZONES.map(z => (
+                  <option key={z.id} value={z.id}>
+                    {z.label}
+                  </option>
+                ))}
+              </select>
+              {onFocusLandmark && (
+                <button
+                  type="button"
+                  onClick={() => onFocusLandmark(selectedDiningId)}
+                  title="Bay camera tới Nhà ăn này"
+                  className={`p-1.5 rounded-xl border cursor-pointer ${subtleBtn}`}
+                >
+                  <MapPin size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className={`text-[10px] font-semibold block mb-1 ${mutedCls}`}>
+                  Tọa độ X (Trái / Phải - m)
+                </label>
+                <input
+                  type="number"
+                  step={1}
+                  value={activeDiningOverride.x}
+                  onChange={e => updateDiningOverride({ x: Number(e.target.value) || 0 })}
+                  className={`w-full rounded-lg border px-2 py-1.5 text-xs font-mono font-tabular focus:outline-none focus:border-indigo-500 ${inputCls}`}
+                />
+              </div>
+              <div>
+                <label className={`text-[10px] font-semibold block mb-1 ${mutedCls}`}>
+                  Tọa độ Z (Trước / Sau - m)
+                </label>
+                <input
+                  type="number"
+                  step={1}
+                  value={activeDiningOverride.z}
+                  onChange={e => updateDiningOverride({ z: Number(e.target.value) || 0 })}
+                  className={`w-full rounded-lg border px-2 py-1.5 text-xs font-mono font-tabular focus:outline-none focus:border-indigo-500 ${inputCls}`}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5">
+              <span className={`text-[10px] font-semibold ${mutedCls}`}>Dịch nhanh (±2m):</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => updateDiningOverride({ x: Math.round((activeDiningOverride.x - 2) * 10) / 10 })}
+                  className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
+                >
+                  <ArrowLeft size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateDiningOverride({ z: Math.round((activeDiningOverride.z - 2) * 10) / 10 })}
+                  className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
+                >
+                  <ArrowUp size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateDiningOverride({ z: Math.round((activeDiningOverride.z + 2) * 10) / 10 })}
+                  className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
+                >
+                  <ArrowDown size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateDiningOverride({ x: Math.round((activeDiningOverride.x + 2) * 10) / 10 })}
+                  className={`p-1 rounded-lg border cursor-pointer ${subtleBtn}`}
+                >
+                  <ArrowRight size={12} />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className={`text-[10px] font-semibold ${mutedCls}`}>
+                  Góc xoay Nhà ăn (0° – 359°)
+                </label>
+                <span className="text-[11px] font-mono font-bold text-indigo-400 font-tabular">
+                  {(((activeDiningOverride.rotationDeg || 0) % 360) + 360) % 360}°
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={359}
+                step={1}
+                value={(((activeDiningOverride.rotationDeg || 0) % 360) + 360) % 360}
+                onChange={e => updateDiningOverride({ rotationDeg: Number(e.target.value) })}
+                className="w-full accent-indigo-500 cursor-pointer"
+              />
+              <div className="flex items-center gap-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateDiningOverride({
+                      rotationDeg: (((activeDiningOverride.rotationDeg || 0) - 15) % 360 + 360) % 360,
+                    })
+                  }
+                  className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer ${subtleBtn}`}
+                >
+                  -15°
+                </button>
+                {[0, 90, 180, 270].map(deg => (
+                  <button
+                    key={deg}
+                    type="button"
+                    onClick={() => updateDiningOverride({ rotationDeg: deg })}
+                    className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer ${
+                      (((activeDiningOverride.rotationDeg || 0) % 360) + 360) % 360 === deg
+                        ? 'bg-indigo-600 border-indigo-500 text-white'
+                        : subtleBtn
+                    }`}
+                  >
+                    {deg}°
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateDiningOverride({
+                      rotationDeg: ((activeDiningOverride.rotationDeg || 0) + 15) % 360,
+                    })
+                  }
+                  className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer ${subtleBtn}`}
+                >
+                  +15°
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="space-y-2.5">
             <button
               type="button"
               onClick={handleAddLandmark}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors"
+              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <Plus size={13} />
               <span>Thêm Cổng / Nhà xe / Sân chung</span>
@@ -519,7 +721,7 @@ export default function BlueprintEditorPanel({
 
             {config.landmarks.length === 0 ? (
               <p className={`text-center py-4 text-[11px] ${mutedCls}`}>
-                Chưa có công trình phụ trợ tùy chỉnh (đang hiện Cổng KTX mặc định).
+                Chưa có công trình phụ trợ tùy chỉnh thêm ngoài bản vẽ gốc Vincons.
               </p>
             ) : (
               config.landmarks.map(lm => (
@@ -553,7 +755,7 @@ export default function BlueprintEditorPanel({
                     <button
                       type="button"
                       onClick={() => removeLandmark(lm.id)}
-                      className="p-1 rounded-lg text-rose-500 hover:bg-rose-500/15"
+                      className="p-1 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer"
                       title="Xóa công trình"
                     >
                       <Trash2 size={13} />
@@ -624,43 +826,40 @@ export default function BlueprintEditorPanel({
       </div>
 
       {/* Footer Save / Export / Import / Reset */}
-      <div className={`px-3.5 py-2.5 border-t space-y-2 ${dividerCls}`}>
+      <div className={embedded ? `pt-2.5 border-t space-y-1.5 ${dividerCls}` : `px-3.5 py-2.5 border-t space-y-2 ${dividerCls}`}>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             disabled={saving}
             onClick={onSave}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-bold transition-colors"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
           >
             <Save size={13} />
-            <span>{saving ? 'Đang lưu...' : 'Lưu mặt bằng'}</span>
+            <span>{saving ? 'Đang lưu...' : 'Lưu bố cục sa bàn'}</span>
           </button>
-          <button
-            type="button"
-            onClick={onResetAuto}
-            title="Khôi phục về bản vẽ gốc Vincons"
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold ${subtleBtn}`}
-          >
-            <RotateCcw size={13} />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={handleExportJson}
-            className={`inline-flex items-center justify-center gap-1.5 py-1 rounded-lg border text-[11px] font-semibold ${subtleBtn}`}
+            title="Xuất JSON"
+            className={`px-2 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${subtleBtn}`}
           >
-            <Download size={12} />
-            <span>Xuất JSON</span>
+            <Download size={13} />
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className={`inline-flex items-center justify-center gap-1.5 py-1 rounded-lg border text-[11px] font-semibold ${subtleBtn}`}
+            title="Nhập JSON"
+            className={`px-2 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${subtleBtn}`}
           >
-            <Upload size={12} />
-            <span>Nhập JSON</span>
+            <Upload size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={onResetAuto}
+            title="Khôi phục toàn bộ về bản vẽ gốc Vincons"
+            className={`px-2 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${subtleBtn}`}
+          >
+            <RotateCcw size={13} />
           </button>
           <input
             ref={fileInputRef}
@@ -670,6 +869,39 @@ export default function BlueprintEditorPanel({
             className="hidden"
           />
         </div>
+      </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="space-y-2.5">{bodyContent}</div>;
+  }
+
+  return (
+    <div
+      className={`pointer-events-auto w-[min(92vw,370px)] max-h-[calc(100vh-140px)] flex flex-col rounded-2xl border overflow-hidden ${cardCls}`}
+    >
+      <div className={`flex items-center justify-between gap-2 px-3.5 py-2.5 border-b ${dividerCls}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <Compass size={15} className="text-blue-500 shrink-0" />
+          <div className="min-w-0">
+            <h3 className="text-xs font-bold truncate">Tọa độ Dãy &amp; Nhà ăn 3D</h3>
+            <p className={`text-[10px] truncate ${mutedCls}`}>
+              Tùy chỉnh vị trí trực tiếp trên sa bàn Vincons
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className={`p-1 rounded-lg ${mutedCls} hover:text-blue-500 cursor-pointer`}
+          aria-label="Đóng trình chỉnh mặt bằng"
+        >
+          <X size={14} />
+        </button>
+      </div>
+      <div className="px-3.5 pt-2.5 flex-1 flex flex-col min-h-0 gap-2.5">
+        {bodyContent}
       </div>
     </div>
   );

@@ -4,12 +4,13 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard, Users, Users2, ChevronLeft, ChevronRight, LogOut, BarChart2,
-  ClipboardList, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, ShieldAlert, Search, Box, Wrench
+  ClipboardList, ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, ShieldAlert, Search, Box, Wrench, Wand2
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
+import { fetchShiftHandovers } from '@/lib/shiftHandover';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
@@ -38,7 +39,9 @@ const NAV_GROUPS: Array<{ key: NavGroupKey; label: string }> = [
 const NAV_ITEMS: NavItem[] = [
   { id: 'nav-dashboard', label: 'Tổng Quan', href: '/', icon: LayoutDashboard, group: 'executive' },
   { id: 'nav-report', label: 'Báo Cáo Biến Động', href: '/report-dashboard', icon: BarChart2, group: 'executive' },
+  { id: 'nav-shift-handover', label: 'Sổ Giao Ca 24/7', href: '/shift-handover', icon: ClipboardCheck, group: 'executive' },
   { id: 'nav-workers', label: 'Quản Lý Công Nhân', href: '/worker-management', icon: Users, dynamicBadge: true, group: 'residents' },
+  { id: 'nav-batch-assign', label: 'Xếp Phòng Hàng Loạt', href: '/batch-assign', icon: Wand2, group: 'residents' },
   { id: 'nav-teams', label: 'Quản Lý Tổ Đội', href: '/teams', icon: Users2, group: 'residents' },
   { id: 'nav-beds', label: 'Quản Lý Giường', href: '/bed-management', icon: BedDouble, group: 'residents' },
   { id: 'nav-qr', label: 'QR Portal', href: '/qr-portal', icon: QrCode, group: 'residents' },
@@ -50,7 +53,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'nav-audit', label: 'Nhật Ký Hệ Thống', href: '/audit-log', icon: ClipboardList, adminOnly: true, group: 'admin' },
 ];
 
-const TECHNICIAN_NAV_IDS = new Set(['nav-maintenance', 'nav-ktx-3d', 'nav-facilities']);
+const TECHNICIAN_NAV_IDS = new Set(['nav-maintenance', 'nav-ktx-3d', 'nav-facilities', 'nav-shift-handover']);
 
 const SidebarNavLink = React.memo(function SidebarNavLink({
   item,
@@ -59,6 +62,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   workerCount,
   pendingQrCount = 0,
   pendingMaintenanceCount = 0,
+  pendingHandoverCount = 0,
   isMobile = false,
   onMobileClose,
 }: {
@@ -68,6 +72,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   workerCount: number;
   pendingQrCount?: number;
   pendingMaintenanceCount?: number;
+  pendingHandoverCount?: number;
   isMobile?: boolean;
   onMobileClose?: () => void;
 }) {
@@ -75,12 +80,15 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   const isActive = pathname === item.href;
   const isQrPending = item.id === 'nav-qr' && pendingQrCount > 0;
   const isMaintPending = item.id === 'nav-maintenance' && pendingMaintenanceCount > 0;
+  const isHandoverPending = item.id === 'nav-shift-handover' && pendingHandoverCount > 0;
   const badge = item.dynamicBadge
     ? workerCount
     : isQrPending
     ? pendingQrCount
     : isMaintPending
     ? pendingMaintenanceCount
+    : isHandoverPending
+    ? pendingHandoverCount
     : undefined;
 
   if (isMobile) {
@@ -103,7 +111,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
         {badge !== undefined && badge > 0 && (
           <span
             className={`text-[11px] rounded-md px-1.5 py-0.5 font-bold font-mono font-tabular ${
-              isQrPending
+              isQrPending || isHandoverPending
                 ? 'tint-wn text-wn border border-wn/35'
                 : isMaintPending
                 ? 'tint-dgr text-dgr border border-dgr/35'
@@ -165,7 +173,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
       {!collapsed && badge !== undefined && badge > 0 && (
         <span
           className={`relative z-10 text-[10.5px] rounded-md px-1.5 py-0.5 font-mono font-tabular font-bold ${
-            isQrPending
+            isQrPending || isHandoverPending
               ? 'tint-wn text-wn border border-wn/35'
               : isMaintPending
               ? 'tint-dgr text-dgr border border-dgr/35'
@@ -176,6 +184,8 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
               ? `${badge} hồ sơ QR chờ duyệt`
               : isMaintPending
               ? `${badge} phiếu báo hỏng đang mở`
+              : isHandoverPending
+              ? `${badge} biên bản giao ca chờ ký nhận`
               : undefined
           }
         >
@@ -185,7 +195,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
       {collapsed && badge !== undefined && badge > 0 && (
         <span
           className={`absolute top-1.5 right-1.5 z-10 w-1.5 h-1.5 rounded-full ${
-            isQrPending ? 'bg-wn' : isMaintPending ? 'bg-dgr' : 'bg-pri2'
+            isQrPending || isHandoverPending ? 'bg-wn' : isMaintPending ? 'bg-dgr' : 'bg-pri2'
           }`}
         />
       )}
@@ -202,6 +212,7 @@ export default function Sidebar() {
   const { workerCount, refreshWorkers, refreshing } = useWorkers();
   const [pendingQrCount, setPendingQrCount] = useState(0);
   const [pendingMaintenanceCount, setPendingMaintenanceCount] = useState(0);
+  const [pendingHandoverCount, setPendingHandoverCount] = useState(0);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -286,6 +297,35 @@ export default function Sidebar() {
       unsubscribe();
     };
   }, [currentUser, isAdmin, canAccessMaintenanceBlock]);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setPendingHandoverCount(0);
+      return;
+    }
+    let active = true;
+    const loadPendingHandovers = async () => {
+      try {
+        const res = await fetchShiftHandovers(30);
+        if (!active) return;
+        const count = res.data.filter(l => l.status === 'pending_ack').length;
+        setPendingHandoverCount(count);
+      } catch {
+        // non-blocking
+      }
+    };
+
+    void loadPendingHandovers();
+    const onUpdated = () => { void loadPendingHandovers(); };
+    window.addEventListener('ktx_shift_handover_updated', onUpdated);
+    const unsubscribe = subscribeTableChanges('shift_handover_logs', onUpdated);
+
+    return () => {
+      active = false;
+      window.removeEventListener('ktx_shift_handover_updated', onUpdated);
+      unsubscribe();
+    };
+  }, [currentUser]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -408,6 +448,7 @@ export default function Sidebar() {
                     workerCount={workerCount}
                     pendingQrCount={pendingQrCount}
                     pendingMaintenanceCount={pendingMaintenanceCount}
+                    pendingHandoverCount={pendingHandoverCount}
                   />
                 ))}
               </div>
@@ -588,6 +629,7 @@ export default function Sidebar() {
                         workerCount={workerCount}
                         pendingQrCount={pendingQrCount}
                         pendingMaintenanceCount={pendingMaintenanceCount}
+                        pendingHandoverCount={pendingHandoverCount}
                         isMobile
                         onMobileClose={() => setMobileOpen(false)}
                       />

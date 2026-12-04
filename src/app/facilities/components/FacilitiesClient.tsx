@@ -1232,7 +1232,10 @@ export default function FacilitiesClient() {
         ? compareDaysInKtx(a.ktx, a.day || '', b.day || '', dayOrderMap, allDayOptions)
         : compareDaysInKtx(b.ktx, b.day || '', a.day || '', dayOrderMap, allDayOptions);
       if (dayDiff !== 0) return dayDiff;
-      return compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap);
+      return compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap, {
+        a: a.room_type,
+        b: b.room_type,
+      });
     }
     const av = a[sortField];
     const bv = b[sortField];
@@ -1251,7 +1254,10 @@ export default function FacilitiesClient() {
     if (diff !== 0) return diff;
     return (
       compareDaysInKtx(a.ktx, a.day || '', b.day || '', dayOrderMap, allDayOptions) ||
-      compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap)
+      compareRoomsInBuilding(a.ktx, a.day, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap, {
+        a: a.room_type,
+        b: b.room_type,
+      })
     );
   });
 
@@ -1267,7 +1273,10 @@ export default function FacilitiesClient() {
     grouped.forEach((list, key) => {
       const [k, d] = key.split('||');
       list.sort((a, b) =>
-        compareRoomsInBuilding(k, d, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap)
+        compareRoomsInBuilding(k, d, a.phong_khu_vuc || '', b.phong_khu_vuc || '', roomOrderMap, {
+          a: a.room_type,
+          b: b.room_type,
+        })
       );
     });
     return grouped;

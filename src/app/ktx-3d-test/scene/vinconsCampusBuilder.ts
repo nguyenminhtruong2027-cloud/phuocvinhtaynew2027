@@ -9,9 +9,12 @@ import type {
   SiteLandmarkNode,
   UnitXRayFilter,
 } from '../types';
-import type {
-  CampusBlueprintConfig,
-  CampusLandmarkConfig,
+import {
+  findBuildingBlueprint,
+  findFunctionalZoneBlueprint,
+  type BuildingRoomDirection,
+  type CampusBlueprintConfig,
+  type CampusLandmarkConfig,
 } from './campusLayoutConfig';
 import {
   createB40MeshTexture,
@@ -31,6 +34,7 @@ import {
   resolveRoomColor,
   type BuildingVisualHandle,
   type CampusBuildResult,
+  type FunctionalZoneTransform,
   type InfrastructureVisualHandle,
   type RoomVisualHandle,
 } from './campusBuilder';
@@ -360,44 +364,29 @@ function assignBuildingsToSixVinconsSlots(ktxNodes: CampusKtxNode[]): MappedDorm
   return slots;
 }
 
-function parseRoomBayNumber(room: CampusRoomNode): number | null {
-  const raw = (room.roomNorm || room.roomRaw || '').trim();
-  const m = raw.match(/(\d+)/);
-  if (!m) return null;
-  const n = parseInt(m[1], 10);
-  return Number.isFinite(n) && n >= 1 ? n : null;
+function formatShortBayTag(room?: CampusRoomNode | null): string {
+  if (!room) return '';
+  if (room.roomType === 'functional') {
+    const raw = (room.roomLabel || room.roomRaw || 'CN').trim();
+    return raw.length <= 8 ? raw : 'CN';
+  }
+  const m = (room.roomNorm || room.roomRaw || '').trim().match(/(\d+)/);
+  if (m) return `P.${parseInt(m[1], 10)}`;
+  const clean = (room.roomLabel || room.roomRaw || '').trim();
+  return clean.slice(0, 8) || 'P';
 }
 
-function assignFixedRoomBays(
+/**
+ * Maps rooms strictly in their authoritative ordered sequence (RoomOrderMap + Functional-first default).
+ * Slot 0 is always the head of the row (e.g., Functional rooms first, then P.1, P.2, ...),
+ * ensuring 100% 2-way sync with Cơ sở vật chất, drag-and-drop, and 3D Click-to-Swap.
+ */
+function assignOrderedRoomSlots(
   wingRooms: CampusRoomNode[],
   minSlots: number
 ): { assigned: { room: CampusRoomNode; slotIdx: number }[]; slotCount: number } {
-  const used = new Set<number>();
-  const assigned: { room: CampusRoomNode; slotIdx: number }[] = [];
-  let maxSlot = minSlots - 1;
-  const unplaced: CampusRoomNode[] = [];
-
-  wingRooms.forEach(room => {
-    const bayNum = parseRoomBayNumber(room);
-    if (bayNum !== null && bayNum <= 30 && !used.has(bayNum - 1)) {
-      const idx = bayNum - 1;
-      used.add(idx);
-      if (idx > maxSlot) maxSlot = idx;
-      assigned.push({ room, slotIdx: idx });
-    } else {
-      unplaced.push(room);
-    }
-  });
-
-  let cursor = 0;
-  unplaced.forEach(room => {
-    while (used.has(cursor)) cursor++;
-    used.add(cursor);
-    if (cursor > maxSlot) maxSlot = cursor;
-    assigned.push({ room, slotIdx: cursor });
-  });
-
-  return { assigned, slotCount: Math.max(minSlots, maxSlot + 1) };
+  const assigned = wingRooms.map((room, idx) => ({ room, slotIdx: idx }));
+  return { assigned, slotCount: Math.max(minSlots, wingRooms.length) };
 }
 
 export function buildVinconsCampusScene(
@@ -433,6 +422,7 @@ export function buildVinconsCampusScene(
   const functionalLookup = new Map<string, FunctionalAreaNode>();
   const buildingVisuals = new Map<string, BuildingVisualHandle>();
   const infrastructureVisuals = new Map<string, InfrastructureVisualHandle>();
+  const functionalZoneTransforms: Record<string, FunctionalZoneTransform> = {};
   const plaqueTexCache = new Map<string, THREE.CanvasTexture>();
   const roomPlaqueMatCache = new Map<string, THREE.MeshStandardMaterial>();
   const isLight = theme === 'light';
@@ -1151,9 +1141,9 @@ export function buildVinconsCampusScene(
       southRooms = southBld.rooms;
     }
 
-    const southPlan = assignFixedRoomBays(southRooms, 15);
+    const southPlan = assignOrderedRoomSlots(southRooms, 15);
     const northPlan = isDoubleSided
-      ? assignFixedRoomBays(northRooms, 15)
+      ? assignOrderedRoomSlots(northRooms, 15)
       : { assigned: [], slotCount: 0 };
 
     const maxRoomsPerSide = isEmptyPlaceholder
@@ -1164,16 +1154,27 @@ export function buildVinconsCampusScene(
     const roomW = Math.max(1.75, roomPitch - 0.16);
     const bldW = Math.max(34.8, maxRoomsPerSide * roomPitch + 0.9);
 
-    const bldWorldX = DORM_CENTER_X;
-    const bldWorldZ = slot.z;
+    const primaryLayoutBld = southBld || northBld;
+    const bldOverride = primaryLayoutBld
+      ? findBuildingBlueprint(blueprint, primaryLayoutBld.ktx, primaryLayoutBld.day)
+      : undefined;
+    const bldDirection: BuildingRoomDirection =
+      bldOverride?.direction === 'west_to_east' ? 'west_to_east' : 'east_to_west';
+    const hasCustomTransform = Boolean(bldOverride && bldOverride.useCustomPos);
+
+    const bldWorldX = hasCustomTransform ? bldOverride!.x : DORM_CENTER_X;
+    const bldWorldZ = hasCustomTransform ? bldOverride!.z : slot.z;
+    const bldRotDeg = hasCustomTransform ? (bldOverride!.rotationDeg || 0) : 0;
+    const bldRotRad = (bldRotDeg * Math.PI) / 180;
     const bldBaseY = PLINTH_H + 0.02;
 
     const bldGroup = new THREE.Group();
     bldGroup.name = `vincons-dorm-row-${slot.slotIndex + 1}`;
     bldGroup.position.set(bldWorldX, bldBaseY, bldWorldZ);
+    bldGroup.rotation.y = bldRotRad;
     group.add(bldGroup);
 
-    _quat.setFromAxisAngle(_upAxis, 0);
+    _quat.setFromAxisAngle(_upAxis, bldRotRad);
     _bldMatWorld.compose(
       new THREE.Vector3(bldWorldX, bldBaseY, bldWorldZ),
       _quat,
@@ -1226,6 +1227,7 @@ export function buildVinconsCampusScene(
     const roofRidgeRise = isDoubleSided ? 1.12 : 0.92;
     const bldRoofGroup = new THREE.Group();
     bldRoofGroup.position.set(bldWorldX, bldBaseY + roofBaseY, bldWorldZ);
+    bldRoofGroup.rotation.y = bldRotRad;
 
     const roofGeo = createPitchedGableRoofGeometry(bldW + 1.1, roofSpanZ, roofRidgeRise, 0.14);
     const roofMain = new THREE.Mesh(roofGeo, dormRoofMat);
@@ -1278,13 +1280,16 @@ export function buildVinconsCampusScene(
       totalSlots: number,
       facing: 'south' | 'north'
     ) => {
-      // Respect layer toggles while preserving fixed physical bay coordinates of neighboring rooms
+      // Respect layer toggles while preserving ordered bay coordinates of neighboring rooms
       if (!room.isVisible && !showHiddenRooms) return;
       if (room.roomType === 'functional' && room.isVisible && !showFunctionalRooms) return;
 
-      // Official Vincons direction: P.1 starts at East (+X, nearest Main Gate & Spine Road) -> P.15 at West (-X)
+      // Head of row (slot 0) starts at East (+X, nearest Main Gate) by default, or West (-X) when flipped
       const eastStartX = ((totalSlots - 1) * roomPitch) / 2;
-      const rx = eastStartX - slotIdx * roomPitch;
+      const rx =
+        bldDirection === 'west_to_east'
+          ? -eastStartX + slotIdx * roomPitch
+          : eastStartX - slotIdx * roomPitch;
       const rz = facing === 'south' ? southRoomZ : northRoomZ;
       const dir = facing === 'south' ? 1 : -1;
       const spec = resolveRoomColor(room, colorMode, unitFilter, theme, assignedOnly);
@@ -1440,13 +1445,16 @@ export function buildVinconsCampusScene(
       });
 
       const registerVisual = (b: CampusBuildingNode, zOffset: number) => {
+        const localCenter = new THREE.Vector3(0, FLOOR_SLAB_H + ROOM_H * 0.5, zOffset).applyMatrix4(
+          _bldMatWorld
+        );
         buildingVisuals.set(b.key, {
           building: b,
-          worldCenter: new THREE.Vector3(bldWorldX, bldBaseY + FLOOR_SLAB_H + ROOM_H * 0.5, bldWorldZ + zOffset),
+          worldCenter: localCenter,
           radius: Math.max(9, Math.hypot(bldW / 2, bldTotalD / 2) * 1.05),
           builtX: Math.round(bldWorldX * 10) / 10,
           builtZ: Math.round(bldWorldZ * 10) / 10,
-          builtRotationDeg: 0,
+          builtRotationDeg: Math.round(bldRotDeg * 10) / 10,
         });
       };
       if (southBld) registerVisual(southBld, isDoubleSided ? wingRoomD * 0.5 : 0);
@@ -1667,12 +1675,23 @@ export function buildVinconsCampusScene(
       });
     };
 
-    const maxBayLabel = `P.${maxRoomsPerSide}`;
-    // South slope (visible in default 3/4 South overview: Left = West = P.15, Right = East = P.1)
-    const southRoofBoard = new THREE.Mesh(
-      roofBoardGeo,
-      makeSlopeMaterial(`◀ ${maxBayLabel} ··· P.1 ▶`)
-    );
+    const orderedSouth = southPlan.assigned.map(a => a.room);
+    const firstTag = orderedSouth.length > 0 ? formatShortBayTag(orderedSouth[0]) : 'P.1';
+    const lastTag =
+      orderedSouth.length > 1
+        ? formatShortBayTag(orderedSouth[orderedSouth.length - 1])
+        : `P.${maxRoomsPerSide}`;
+    const southHint =
+      bldDirection === 'west_to_east'
+        ? `◀ ${firstTag} ··· ${lastTag} ▶`
+        : `◀ ${lastTag} ··· ${firstTag} ▶`;
+    const northHint =
+      bldDirection === 'west_to_east'
+        ? `◀ ${lastTag} ··· ${firstTag} ▶`
+        : `◀ ${firstTag} ··· ${lastTag} ▶`;
+
+    // South slope
+    const southRoofBoard = new THREE.Mesh(roofBoardGeo, makeSlopeMaterial(southHint));
     southRoofBoard.position.set(0, slopePosY, slopePosZ);
     southRoofBoard.rotation.x = slopeTiltX;
     if (primaryBld) {
@@ -1682,13 +1701,10 @@ export function buildVinconsCampusScene(
     bldRoofGroup.add(southRoofBoard);
     roofLabelMeshes.push(southRoofBoard);
 
-    // North slope (upright when orbiting 180° to view from North: Left = East = P.1, Right = West = P.15)
+    // North slope
     const northSlopeAnchor = new THREE.Group();
     northSlopeAnchor.rotation.y = Math.PI;
-    const northRoofBoard = new THREE.Mesh(
-      roofBoardGeo,
-      makeSlopeMaterial(`◀ P.1 ··· ${maxBayLabel} ▶`)
-    );
+    const northRoofBoard = new THREE.Mesh(roofBoardGeo, makeSlopeMaterial(northHint));
     northRoofBoard.position.set(0, slopePosY, slopePosZ);
     northRoofBoard.rotation.x = slopeTiltX;
     if (primaryBld) {
@@ -1707,13 +1723,18 @@ export function buildVinconsCampusScene(
   const DINING_H = 3.25;
 
   DINING_SLOT_ZS.forEach((dz, idx) => {
-    const hallCenterX = DORM_CENTER_X;
-    const westKitchenX = hallCenterX - DINING_HALL_W / 2 - KITCHEN_W / 2 - 0.14;
-    const eastKitchenX = hallCenterX + DINING_HALL_W / 2 + KITCHEN_W / 2 + 0.14;
+    const diningSlotId = `vincons-dining-${idx + 1}`;
+    const diningOverride = findFunctionalZoneBlueprint(blueprint, diningSlotId);
+    const hallCenterX = diningOverride ? diningOverride.x : DORM_CENTER_X;
+    const hallCenterZ = diningOverride ? diningOverride.z : dz;
+    const hallRotDeg = diningOverride?.rotationDeg || 0;
+    const hallRotRad = (hallRotDeg * Math.PI) / 180;
+    const westKitchenLocalX = -DINING_HALL_W / 2 - KITCHEN_W / 2 - 0.14;
+    const eastKitchenLocalX = DINING_HALL_W / 2 + KITCHEN_W / 2 + 0.14;
     const baseY = PLINTH_H + 0.02;
 
     const dbFunc = diningSlotNodes[idx];
-    const funcKey = dbFunc ? dbFunc.key : `vincons-dining-${idx + 1}`;
+    const funcKey = dbFunc ? dbFunc.key : diningSlotId;
     const liveEquipSubtext = formatDiningEquipLine(dbFunc?.facility);
     const funcNode: FunctionalAreaNode = dbFunc || {
       key: funcKey,
@@ -1740,8 +1761,24 @@ export function buildVinconsCampusScene(
     };
     functionalLookup.set(funcKey, funcNode);
 
+    functionalZoneTransforms[diningSlotId] = {
+      id: diningSlotId,
+      label: dbFunc ? dbFunc.name : `Nhà ăn ${idx + 1} (SHCĐ)`,
+      x: Math.round(hallCenterX * 10) / 10,
+      z: Math.round(hallCenterZ * 10) / 10,
+      rotationDeg: Math.round(hallRotDeg * 10) / 10,
+    };
+
     const hallGroup = new THREE.Group();
-    hallGroup.position.set(0, baseY, dz);
+    hallGroup.position.set(hallCenterX, baseY, hallCenterZ);
+    hallGroup.rotation.y = hallRotRad;
+
+    _quat.setFromAxisAngle(_upAxis, hallRotRad);
+    const _hallMatWorld = new THREE.Matrix4().compose(
+      new THREE.Vector3(hallCenterX, baseY, hallCenterZ),
+      _quat,
+      new THREE.Vector3(1, 1, 1)
+    );
 
     // Concrete dining floor slab spanning West Gian soạn (4) + Dining Hall (3) + East Gian soạn (4)
     const totalSpanW = DINING_HALL_W + KITCHEN_W * 2 + 0.32;
@@ -1749,7 +1786,7 @@ export function buildVinconsCampusScene(
       new THREE.BoxGeometry(totalSpanW + 0.55, 0.24, DINING_D + 0.55),
       buildingDeckMat
     );
-    slab.position.set(hallCenterX, 0.12, 0);
+    slab.position.set(0, 0.12, 0);
     slab.receiveShadow = true;
     hallGroup.add(slab);
 
@@ -1761,7 +1798,7 @@ export function buildVinconsCampusScene(
     });
     [-DINING_D / 2 + 0.1, DINING_D / 2 - 0.1].forEach(wz => {
       const lowWall = new THREE.Mesh(new THREE.BoxGeometry(DINING_HALL_W, 1.05, 0.18), lowWallMat);
-      lowWall.position.set(hallCenterX, 0.24 + 0.525, wz);
+      lowWall.position.set(0, 0.24 + 0.525, wz);
       lowWall.castShadow = castShadows;
       lowWall.receiveShadow = true;
       lowWall.userData = { type: 'functional', functionalKey: funcKey };
@@ -1774,39 +1811,41 @@ export function buildVinconsCampusScene(
       new THREE.BoxGeometry(DINING_HALL_W, DINING_H, DINING_D),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.0, depthWrite: false })
     );
-    hitBox.position.set(hallCenterX, 0.24 + DINING_H / 2, 0);
+    hitBox.position.set(0, 0.24 + DINING_H / 2, 0);
     hitBox.userData = { type: 'functional', functionalKey: funcKey };
     hallGroup.add(hitBox);
     functionalHitTargets.push(hitBox);
 
-    // Steel portal columns
+    // Steel portal columns (transformed by _hallMatWorld so move & rotate stay 100% locked!)
     const colCount = 10;
     for (let c = 0; c < colCount; c++) {
-      const cx = hallCenterX - DINING_HALL_W / 2 + (c * DINING_HALL_W) / (colCount - 1);
+      const cx = -DINING_HALL_W / 2 + (c * DINING_HALL_W) / (colCount - 1);
       [-DINING_D / 2 + 0.12, DINING_D / 2 - 0.12].forEach(cz => {
-        _tmpObj.position.set(cx, baseY + 0.24 + DINING_H / 2, dz + cz);
+        _tmpObj.position.set(cx, 0.24 + DINING_H / 2, cz);
         _tmpObj.rotation.set(0, 0, 0);
         _tmpObj.scale.setScalar(1);
         _tmpObj.updateMatrix();
-        diningColumnMatrices.push(_tmpObj.matrix.clone());
+        _localMat.multiplyMatrices(_hallMatWorld, _tmpObj.matrix);
+        diningColumnMatrices.push(_localMat.clone());
       });
     }
 
-    // Interior canteen tables & benches (instanced)
+    // Interior canteen tables & benches (instanced, transformed by _hallMatWorld)
     const tableCols = 10;
     for (let t = 0; t < tableCols; t++) {
-      const tx = hallCenterX - DINING_HALL_W / 2 + 1.8 + t * ((DINING_HALL_W - 3.6) / (tableCols - 1));
+      const tx = -DINING_HALL_W / 2 + 1.8 + t * ((DINING_HALL_W - 3.6) / (tableCols - 1));
       [-1.55, 1.55].forEach(tz => {
-        _tmpObj.position.set(tx, baseY + 0.24 + 0.42, dz + tz);
+        _tmpObj.position.set(tx, 0.24 + 0.42, tz);
         _tmpObj.rotation.set(0, 0, 0);
         _tmpObj.scale.setScalar(1);
         _tmpObj.updateMatrix();
-        diningTableMatrices.push(_tmpObj.matrix.clone());
+        _localMat.multiplyMatrices(_hallMatWorld, _tmpObj.matrix);
+        diningTableMatrices.push(_localMat.clone());
       });
     }
 
     // Dual Enclosed Gian Soạn Đồ Ăn (4) on BOTH West & East ends
-    [westKitchenX, eastKitchenX].forEach(kx => {
+    [westKitchenLocalX, eastKitchenLocalX].forEach(kx => {
       const kitchenBody = new THREE.Mesh(
         new THREE.BoxGeometry(KITCHEN_W, DINING_H, DINING_D),
         kitchenWallMat
@@ -1819,7 +1858,7 @@ export function buildVinconsCampusScene(
       functionalHitTargets.push(kitchenBody);
 
       // Stainless serving counter pass-through shutter facing interior dining hall
-      const inwardDir = kx < hallCenterX ? 1 : -1;
+      const inwardDir = kx < 0 ? 1 : -1;
       const counter = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.92, DINING_D - 1.4), inoxTankMat);
       counter.position.set(kx + inwardDir * (KITCHEN_W / 2 + 0.08), 0.24 + 0.98, 0);
       hallGroup.add(counter);
@@ -1859,7 +1898,7 @@ export function buildVinconsCampusScene(
     );
     const dSignMat = new THREE.MeshStandardMaterial({ map: dSignTex, roughness: 0.34 });
     const dSignEast = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 1.16), dSignMat);
-    dSignEast.position.set(eastKitchenX + KITCHEN_W / 2 + 0.16, 0.24 + DINING_H * 0.65, 0);
+    dSignEast.position.set(eastKitchenLocalX + KITCHEN_W / 2 + 0.16, 0.24 + DINING_H * 0.65, 0);
     dSignEast.rotation.y = Math.PI / 2;
     hallGroup.add(dSignEast);
 
@@ -1872,7 +1911,7 @@ export function buildVinconsCampusScene(
       new THREE.PlaneGeometry(3.4, 0.96),
       new THREE.MeshStandardMaterial({ map: kSignTex, roughness: 0.35 })
     );
-    kSignWest.position.set(westKitchenX - KITCHEN_W / 2 - 0.14, 0.24 + DINING_H * 0.62, 0);
+    kSignWest.position.set(westKitchenLocalX - KITCHEN_W / 2 - 0.14, 0.24 + DINING_H * 0.62, 0);
     kSignWest.rotation.y = -Math.PI / 2;
     hallGroup.add(kSignWest);
 
@@ -1880,7 +1919,8 @@ export function buildVinconsCampusScene(
 
     // Wide-Span Extruded Pitched Metal Roof + Raised Ridge Monitor Ventilator inside `roofsGroup`
     const dRoofGroup = new THREE.Group();
-    dRoofGroup.position.set(hallCenterX, baseY + 0.24 + DINING_H + 0.02, dz);
+    dRoofGroup.position.set(hallCenterX, baseY + 0.24 + DINING_H + 0.02, hallCenterZ);
+    dRoofGroup.rotation.y = hallRotRad;
     const dRoofSpanZ = DINING_D + 1.3;
     const dRoofRise = 1.28;
     const dRoofMain = new THREE.Mesh(
@@ -2912,6 +2952,7 @@ export function buildVinconsCampusScene(
     functionalLookup,
     buildingVisuals,
     infrastructureVisuals,
+    functionalZoneTransforms,
     boundsCenter,
     boundsRadius,
   };

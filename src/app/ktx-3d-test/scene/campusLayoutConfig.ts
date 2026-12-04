@@ -13,6 +13,8 @@ import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 
 export type CampusLandmarkType = 'gate' | 'parking' | 'courtyard' | 'canteen' | 'utility';
 
+export type BuildingRoomDirection = 'east_to_west' | 'west_to_east';
+
 export interface BuildingBlueprintOverride {
   /** Tên KTX (VD: "KTX 1") */
   ktx: string;
@@ -24,10 +26,27 @@ export interface BuildingBlueprintOverride {
   z: number;
   /** Góc xoay theo trục đứng (0 = nằm ngang Đông-Tây, 90 = dọc Bắc-Nam) */
   rotationDeg?: number;
-  /** Số tầng của dãy nhà (mặc định 1; hỗ trợ 1, 2, 3+ tầng kèm cầu thang ngoài) */
+  /** Khi bật true (hoặc trong chế độ blueprint), áp dụng tọa độ X/Z/xoay trực tiếp lên bản đồ 3D */
+  useCustomPos?: boolean;
+  /** Chiều sắp xếp đầu dãy: 'east_to_west' (mặc định hướng cổng chính) hoặc 'west_to_east' (đảo chiều) */
+  direction?: BuildingRoomDirection;
+  /** Số tầng của dãy nhà (mặc định 1) */
   floors?: number;
   /** Số phòng tối đa mỗi tầng (nếu chia nhiều tầng) */
   roomsPerFloor?: number;
+}
+
+export interface FunctionalZoneBlueprintOverride {
+  /** Mã định danh khu chức năng (VD: 'vincons-dining-1', 'vincons-dining-2') */
+  id: string;
+  /** Nhãn hiển thị gợi nhớ */
+  label?: string;
+  /** Tọa độ tâm X (mét) */
+  x: number;
+  /** Tọa độ tâm Z (mét) */
+  z: number;
+  /** Góc xoay trục Y (độ) */
+  rotationDeg?: number;
 }
 
 export interface KtxZoneBlueprintOverride {
@@ -57,8 +76,10 @@ export interface CampusBlueprintConfig {
   defaultFloors: 1;
   /** Danh sách ghi đè tọa độ từng Khu KTX */
   ktxZones: KtxZoneBlueprintOverride[];
-  /** Danh sách ghi đè tọa độ & góc xoay từng Dãy nhà */
+  /** Danh sách ghi đè tọa độ, góc xoay & chiều dãy cho từng Dãy nhà */
   buildings: BuildingBlueprintOverride[];
+  /** Danh sách ghi đè tọa độ & góc xoay cho các khu chức năng trung tâm (Nhà ăn 1, Nhà ăn 2...) */
+  functionalZones?: FunctionalZoneBlueprintOverride[];
   /** Các hạng mục hạ tầng phụ trợ (Cổng bảo vệ, Nhà xe, Sân chung...) */
   landmarks: CampusLandmarkConfig[];
 }
@@ -68,6 +89,7 @@ export const CAMPUS_BLUEPRINT_CONFIG: CampusBlueprintConfig = {
   defaultFloors: 1,
   ktxZones: [],
   buildings: [],
+  functionalZones: [],
   landmarks: [],
 };
 
@@ -92,8 +114,23 @@ export function sanitizeBlueprintConfig(raw: unknown): CampusBlueprintConfig {
           x: Number.isFinite(Number(b.x)) ? Number(b.x) : 0,
           z: Number.isFinite(Number(b.z)) ? Number(b.z) : 0,
           rotationDeg: Number.isFinite(Number(b.rotationDeg)) ? Number(b.rotationDeg) : 0,
+          useCustomPos: typeof b.useCustomPos === 'boolean'
+            ? b.useCustomPos
+            : (Number.isFinite(Number(b.x)) && (Number(b.x) !== 0 || Number(b.z) !== 0 || Number(b.rotationDeg) !== 0)),
+          direction: b.direction === 'west_to_east' ? 'west_to_east' : 'east_to_west',
           floors: 1,
           roomsPerFloor: undefined,
+        }))
+    : [];
+  const functionalZones: FunctionalZoneBlueprintOverride[] = Array.isArray(obj.functionalZones)
+    ? obj.functionalZones
+        .filter(f => f && typeof f.id === 'string' && f.id.trim())
+        .map(f => ({
+          id: f.id.trim(),
+          label: typeof f.label === 'string' ? f.label.trim() : undefined,
+          x: Number.isFinite(Number(f.x)) ? Number(f.x) : 0,
+          z: Number.isFinite(Number(f.z)) ? Number(f.z) : 0,
+          rotationDeg: Number.isFinite(Number(f.rotationDeg)) ? Number(f.rotationDeg) : 0,
         }))
     : [];
   const ktxZones: KtxZoneBlueprintOverride[] = Array.isArray(obj.ktxZones)
@@ -130,7 +167,7 @@ export function sanitizeBlueprintConfig(raw: unknown): CampusBlueprintConfig {
         }))
     : [];
 
-  return { mode, defaultFloors, ktxZones, buildings, landmarks };
+  return { mode, defaultFloors, ktxZones, buildings, functionalZones, landmarks };
 }
 
 export function loadLocalBlueprintConfig(): CampusBlueprintConfig {
@@ -199,4 +236,12 @@ export function findBuildingBlueprint(
   return config.buildings.find(
     b => b.ktx.trim().toLowerCase() === kNorm && b.day.trim().toLowerCase() === dNorm
   );
+}
+
+export function findFunctionalZoneBlueprint(
+  config: CampusBlueprintConfig,
+  id: string
+): FunctionalZoneBlueprintOverride | undefined {
+  const norm = id.trim().toLowerCase();
+  return (config.functionalZones || []).find(f => f.id.trim().toLowerCase() === norm);
 }

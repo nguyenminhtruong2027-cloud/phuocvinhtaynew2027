@@ -43,7 +43,9 @@ export type AuditAction =
   | 'BATCH_CHECKOUT'
   | 'SWAP_BEDS'
   | 'RESERVE_BED'
-  | 'CANCEL_RESERVE_BED';
+  | 'CANCEL_RESERVE_BED'
+  | 'SHIFT_HANDOVER_CREATE'
+  | 'SHIFT_HANDOVER_ACK';
 
 export interface AuditEntry {
   id: string;

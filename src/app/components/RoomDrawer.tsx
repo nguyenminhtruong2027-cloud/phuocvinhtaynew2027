@@ -15,10 +15,10 @@ import {
   Printer,
   DoorOpen,
   Shield,
-  AlertCircle,
-  Clock,
   Box,
   Wrench,
+  SlidersHorizontal,
+  Search,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
@@ -91,6 +91,8 @@ export default function RoomDrawer({
   const [savingGender, setSavingGender] = useState(false);
   const [genderToast, setGenderToast] = useState<string | null>(null);
   const [roomFacility, setRoomFacility] = useState<FacilityItem | null>(null);
+  const [activeTab, setActiveTab] = useState<'workers' | 'settings'>('workers');
+  const [workerSearch, setWorkerSearch] = useState('');
 
   /** Resolve the effective day_nha value for Supabase queries */
   const resolveEffectiveDayNha = useCallback((): string => {
@@ -114,6 +116,8 @@ export default function RoomDrawer({
   // On open: fetch the latest room_note & room_label from Supabase
   useEffect(() => {
     setNoteInput(roomNote ?? '');
+    setActiveTab('workers');
+    setWorkerSearch('');
 
     const fetchFreshData = async () => {
       setLoadingNote(true);
@@ -347,6 +351,22 @@ export default function RoomDrawer({
   const occPct = effectiveCap > 0 ? Math.min(100, Math.round((workers.length / effectiveCap) * 100)) : 0;
   const isOver = effectiveCap > 0 && workers.length > effectiveCap;
   const isFull = effectiveCap > 0 && workers.length === effectiveCap;
+  const hasIssueNote = Boolean(roomFacility && hasFacilityIssueNote(roomFacility.ghi_chu));
+  const hasSavedNote = Boolean(noteInput.trim());
+
+  const filteredWorkers = useMemo(() => {
+    const q = workerSearch.trim().toLowerCase();
+    if (!q) return workers;
+    return workers.filter(w => {
+      const hay = `${w.hoVaTen || ''} ${w.maNV || ''} ${w.soDienThoai || ''} ${w.giuong || ''} ${w.toTruong || ''} ${w.tieuDoan || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [workers, workerSearch]);
+
+  const roomDisplayTitle =
+    room?.trim().startsWith('Phòng') || room?.trim().startsWith('P.')
+      ? room.trim()
+      : `Phòng ${room}`;
 
   return (
     <>
@@ -366,15 +386,16 @@ export default function RoomDrawer({
 
       {/* Drawer / Bottom Sheet */}
       <div
-        className="fixed inset-x-0 bottom-0 max-h-[90vh] sm:max-h-full sm:top-0 sm:right-0 sm:left-auto sm:inset-x-auto sm:h-full z-50 w-full sm:max-w-md bg-surf border-t sm:border-t-0 sm:border-l border-bdr2 text-tx shadow-2xl flex flex-col rounded-t-3xl sm:rounded-none overflow-hidden sheet-enter-bottom sm:animate-slide-in-right"
+        className="fixed inset-x-0 bottom-0 max-h-[92vh] sm:max-h-full sm:top-0 sm:right-0 sm:left-auto sm:inset-x-auto sm:h-full z-50 w-full sm:max-w-lg bg-surf border-t sm:border-t-0 sm:border-l border-bdr2 text-tx shadow-2xl flex flex-col rounded-t-3xl sm:rounded-none overflow-hidden sheet-enter-bottom sm:animate-slide-in-right"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-1 bg-act/55 shrink-0">
           <span className="w-10 h-1 rounded-full bg-bdr3" />
         </div>
-        {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-bdr bg-act/55 space-y-2.5 shrink-0">
+
+        {/* Compact Pinned Header */}
+        <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-bdr bg-act/55 space-y-2.5 shrink-0">
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-start gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
               <CraftIconBadge
                 icon={DoorOpen}
                 tone={genderInfo.gender === 'female' ? 'pink' : 'blue'}
@@ -383,9 +404,8 @@ export default function RoomDrawer({
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-base font-extrabold text-tx tracking-tight">
-                    {building} —{' '}
-                    {room?.trim().startsWith('Phòng') || room?.trim().startsWith('P.') ? room.trim() : `Phòng ${room}`}
+                  <h2 className="text-base font-extrabold text-tx tracking-tight leading-snug">
+                    {building} — {roomDisplayTitle}
                   </h2>
                   <StatusTag
                     tone={genderInfo.gender === 'female' ? 'pink' : genderInfo.gender === 'male' ? 'blue' : 'slate'}
@@ -394,7 +414,7 @@ export default function RoomDrawer({
                   </StatusTag>
                 </div>
                 <p className="text-xs text-mu mt-0.5 font-tabular">
-                  {workers.length} công nhân ({genderInfo.maleCount} Nam · {genderInfo.femaleCount} Nữ)
+                  {workers.length} người ({genderInfo.maleCount} Nam · {genderInfo.femaleCount} Nữ)
                   {effectiveCap > 0 && ` · Định mức ${effectiveCap} giường`}
                 </p>
               </div>
@@ -403,7 +423,7 @@ export default function RoomDrawer({
             <div className="flex items-center gap-1 shrink-0">
               <Link
                 href={`/maintenance?create=1&ktx=${encodeURIComponent(ktx)}&day=${encodeURIComponent(resolveEffectiveDayNha())}&room=${encodeURIComponent(normalizeRoomLabel(room))}`}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl tint-wn hover:opacity-90 border border-wn/40 text-xs font-semibold text-wn transition-colors whitespace-nowrap"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg tint-wn hover:opacity-90 border border-wn/40 text-xs font-semibold text-wn transition-colors whitespace-nowrap"
                 title="Tạo phiếu báo hỏng thiết bị cho phòng này"
               >
                 <Wrench size={13} />
@@ -411,297 +431,422 @@ export default function RoomDrawer({
               </Link>
               <Link
                 href={`/ktx-3d?ktx=${encodeURIComponent(ktx)}&day=${encodeURIComponent(resolveEffectiveDayNha())}&room=${encodeURIComponent(normalizeRoomLabel(room))}`}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-bdg hover:opacity-90 border border-bdr2 text-xs font-semibold text-lnk transition-colors whitespace-nowrap"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-bdg hover:opacity-90 border border-bdr2 text-xs font-semibold text-lnk transition-colors whitespace-nowrap"
                 title="Mở phòng này trong Bản đồ 3D KTX"
               >
-                <Box size={14} />
+                <Box size={13} />
                 <span className="hidden sm:inline">3D</span>
               </Link>
               {workers.length > 0 && (
                 <button
                   type="button"
                   onClick={handlePrintRoster}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors cursor-pointer"
+                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors cursor-pointer"
                   title="In danh sách nhân khẩu phòng (A4)"
                 >
-                  <Printer size={14} className="text-lnk" />
+                  <Printer size={13} className="text-lnk" />
                   <span className="hidden sm:inline">In</span>
                 </button>
               )}
               <button
+                type="button"
                 onClick={onClose}
-                className="p-2 rounded-xl text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer"
+                aria-label="Đóng"
               >
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
           </div>
 
-          {/* Live Occupancy Progress Bar */}
+          {/* Slim Live Occupancy Strip */}
           {effectiveCap > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px] font-semibold">
-                <span className="text-mu">Mức lấp đầy phòng</span>
-                <span
-                  className={`font-mono font-tabular ${
-                    isOver ? 'text-dgr' : isFull ? 'text-wn' : 'text-ok'
-                  }`}
-                >
-                  {workers.length}/{effectiveCap} ({occPct}%)
-                </span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-surf border border-bdr overflow-hidden">
+            <div className="flex items-center gap-2.5">
+              <div className="flex-1 h-1.5 rounded-full bg-surf border border-bdr overflow-hidden">
                 <div
                   style={{ width: `${occPct}%` }}
                   className={`h-full rounded-full transition-[width] duration-300 ease-out ${isOver ? 'bg-dgr' : isFull ? 'bg-wn' : 'bg-ok2'}`}
                 />
               </div>
+              <span
+                className={`text-[11px] font-bold font-mono font-tabular shrink-0 ${
+                  isOver ? 'text-dgr' : isFull ? 'text-wn' : 'text-ok'
+                }`}
+              >
+                {workers.length}/{effectiveCap} ({occPct}%)
+              </span>
             </div>
           )}
 
-          {/* Compact Equipment & Maintenance Summary */}
-          {roomFacility && (
-            <div className="pt-1.5 border-t border-bdr/70 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-mu tabular-nums">
-                <span className="font-semibold text-tx">CSVC:</span>
-                <span>{roomFacility.so_bo_giuong ?? Math.ceil((roomFacility.giuong || 0) / 2)} bộ GT</span>
-                <span>·</span>
-                <span>{roomFacility.dieu_hoa} ĐH</span>
-                <span>·</span>
-                <span>{roomFacility.tu} Tủ</span>
-                <span>·</span>
-                <span>{roomFacility.quat} Quạt</span>
-                <span>·</span>
-                <span>{roomFacility.bong_tuyp} Đèn</span>
-                <span>·</span>
-                <span>{roomFacility.o_cam_dien} Ổ cắm</span>
+          {/* Two-Tab Segmented Switcher */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surf border border-bdr">
+            <button
+              type="button"
+              onClick={() => setActiveTab('workers')}
+              className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'workers'
+                  ? 'bg-act text-tx border border-bdr2 shadow-xs'
+                  : 'text-mu hover:text-tx'
+              }`}
+            >
+              <Users size={13} className={activeTab === 'workers' ? 'text-lnk' : 'text-mu'} />
+              <span>Công nhân</span>
+              <span className="px-1.5 py-0.2 rounded bg-surf border border-bdr text-[10.5px] font-mono font-tabular">
+                {workers.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-act text-tx border border-bdr2 shadow-xs'
+                  : 'text-mu hover:text-tx'
+              }`}
+            >
+              <SlidersHorizontal size={13} className={activeTab === 'settings' ? 'text-lnk' : 'text-mu'} />
+              <span>Cài đặt &amp; CSVC</span>
+              {(hasSavedNote || hasIssueNote) && (
+                <span
+                  className="w-2 h-2 rounded-full bg-wn shrink-0"
+                  title="Phòng có ghi chú hoặc lưu ý CSVC"
+                />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* TAB 1: WORKER LIST (Full remaining vertical height!) */}
+        {activeTab === 'workers' ? (
+          <div className="flex-1 min-h-0 flex flex-col">
+            {/* Subtle inline alerts (only shown if room actually has a saved note or facility issue) */}
+            {(hasSavedNote || hasIssueNote) && (
+              <div className="px-4 sm:px-5 py-2 border-b border-bdr bg-act/30 space-y-1.5 shrink-0">
+                {hasIssueNote && roomFacility && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg tint-wn border border-wn/30 text-[11px] text-wn font-medium text-left hover:opacity-90 cursor-pointer"
+                  >
+                    <Wrench size={12} className="shrink-0" />
+                    <span className="truncate">Sự cố CSVC: {roomFacility.ghi_chu}</span>
+                  </button>
+                )}
+                {hasSavedNote && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surf border border-bdr text-[11px] text-tx text-left hover:border-bdr2 cursor-pointer"
+                  >
+                    <FileText size={12} className="text-wn shrink-0" />
+                    <span className="truncate text-mu">
+                      <strong className="text-tx">Ghi chú:</strong> {noteInput.trim()}
+                    </span>
+                  </button>
+                )}
               </div>
-              {hasFacilityIssueNote(roomFacility.ghi_chu) && (
-                <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg tint-wn border border-wn/35 text-[11px] text-wn font-medium">
-                  <Wrench size={13} className="shrink-0 mt-0.5" />
-                  <span className="break-words">Sự cố CSVC: {roomFacility.ghi_chu}</span>
+            )}
+
+            {/* Compact Search + Inline Legend Bar */}
+            <div className="px-4 sm:px-5 py-2 border-b border-bdr bg-act/20 flex flex-col gap-2 shrink-0">
+              {workers.length >= 5 && (
+                <div className="relative">
+                  <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
+                  <input
+                    type="text"
+                    value={workerSearch}
+                    onChange={e => setWorkerSearch(e.target.value)}
+                    placeholder="Lọc nhanh theo tên, mã NV, số giường, SĐT..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-page border border-bdr2 text-xs text-tx placeholder:text-mu focus:outline-none focus:border-pri2"
+                  />
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2 text-[11px] text-mu flex-wrap">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-ok2" />
+                    <span>Đủ hồ sơ</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-dgr" />
+                    <span>Thiếu CCCD/SĐT</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-wn" />
+                    <span>Chưa phân phòng</span>
+                  </span>
+                </div>
+                {workerSearch.trim() && (
+                  <span className="font-mono font-tabular text-tx font-semibold">
+                    {filteredWorkers.length}/{workers.length}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Spacious Scrollable Worker List */}
+            <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+              {workers.length === 0 ? (
+                <div className="flex flex-col items-center justify-center h-full text-center p-8">
+                  <div className="w-14 h-14 rounded-2xl craft-icon-slate flex items-center justify-center mb-3">
+                    <Users size={26} />
+                  </div>
+                  <p className="text-sm font-bold text-tx">Phòng trống</p>
+                  <p className="text-xs text-mu mt-1">Chưa có công nhân nào được xếp vào phòng này</p>
+                </div>
+              ) : filteredWorkers.length === 0 ? (
+                <div className="py-12 text-center px-6 space-y-1">
+                  <p className="text-xs font-bold text-tx">Không tìm thấy công nhân khớp từ khóa</p>
+                  <button
+                    type="button"
+                    onClick={() => setWorkerSearch('')}
+                    className="text-xs text-lnk hover:underline cursor-pointer"
+                  >
+                    Xóa bộ lọc
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-bdr">
+                  {filteredWorkers.map((w, idx) => {
+                    const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
+                    const isFemaleWorker =
+                      (w.gioiTinh || '').toLowerCase().includes('nữ') || (w.gioiTinh || '').toLowerCase() === 'nu';
+                    return (
+                      <div key={w.id} className="px-4 sm:px-5 py-3 hover:bg-act/60 transition-colors">
+                        <div className="flex items-start gap-3">
+                          <div className="flex items-center gap-2 flex-shrink-0 mt-0.5">
+                            <span className="text-xs text-ic w-5 text-right font-mono font-tabular">{idx + 1}</span>
+                            <StatusDot worker={w} />
+                            <div
+                              className={`w-8 h-8 rounded-lg border flex items-center justify-center text-xs font-bold ${
+                                isFemaleWorker
+                                  ? 'tint-pink border-pink-tint text-pink-tone'
+                                  : 'bg-bdg border-bdr2 text-lnk'
+                              }`}
+                            >
+                              {w.hoVaTen.split(' ').pop()?.charAt(0) ?? '?'}
+                            </div>
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <Link
+                                  href={`/worker-management?view=${encodeURIComponent(w.id)}`}
+                                  onClick={onClose}
+                                  className="text-sm font-bold text-tx hover:text-lnk hover:underline whitespace-normal break-words leading-tight transition-colors"
+                                  title="Bấm để mở hồ sơ chi tiết công nhân"
+                                >
+                                  {w.hoVaTen}
+                                </Link>
+                                <StatusTag tone={isFemaleWorker ? 'pink' : 'blue'}>
+                                  {isFemaleWorker ? 'Nữ' : 'Nam'}
+                                </StatusTag>
+                              </div>
+                              {w.tieuDoan && (
+                                <StatusTag tone="blue" icon={Shield}>
+                                  TD {w.tieuDoan}
+                                </StatusTag>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                              {w.maNV ? (
+                                <MonoChip>#{w.maNV}</MonoChip>
+                              ) : (
+                                <span className="text-xs text-mu italic">Chưa có mã NV</span>
+                              )}
+                              {w.giuong && <MonoChip tone="blue">Giường {w.giuong}</MonoChip>}
+                              {w.donVi && (
+                                <span className="text-[11px] text-mu truncate max-w-[180px]" title={w.donVi}>
+                                  · {w.donVi}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                              {w.soDienThoai && (
+                                <a
+                                  href={`tel:${w.soDienThoai.replace(/\s+/g, '')}`}
+                                  className="flex items-center gap-1 text-lnk hover:underline font-mono font-tabular whitespace-nowrap"
+                                  title={`Gọi nhanh ${w.soDienThoai}`}
+                                >
+                                  <Phone size={11} className="shrink-0" />
+                                  {w.soDienThoai}
+                                </a>
+                              )}
+                              {w.cccd && (
+                                <span className="flex items-center gap-1 text-mu font-mono font-tabular whitespace-nowrap">
+                                  <CreditCard size={11} className="text-ic shrink-0" />
+                                  {w.cccd.slice(0, 3)}****{w.cccd.slice(-3)}
+                                </span>
+                              )}
+                              {w.hoKhauTinh && (
+                                <span className="flex items-center gap-1 text-mu whitespace-nowrap">
+                                  <MapPin size={11} className="text-ic shrink-0" />
+                                  {w.hoKhauTinh}
+                                </span>
+                              )}
+                              {soNgay !== null && (
+                                <span className="flex items-center gap-1 text-ok font-semibold font-tabular whitespace-nowrap">
+                                  <Calendar size={11} className="text-ok shrink-0" />
+                                  {soNgay} ngày
+                                </span>
+                              )}
+                            </div>
+                            {w.toTruong && <p className="text-xs text-mu mt-1">Tổ trưởng: {w.toTruong}</p>}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
-          )}
-        </div>
-
-        {/* ── Room Gender Classification Admin Control ── */}
-        <div className="px-5 py-3.5 border-b border-bdr bg-act/60">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2">
-              <VenusAndMars size={14} className="text-lnk" />
-              <span className="text-xs font-bold uppercase tracking-wider text-mu">
-                Phân Loại Công Năng Phòng
-              </span>
-            </div>
-            <StatusTag tone={genderInfo.isCustom ? 'teal' : 'slate'}>
-              {genderInfo.isCustom ? 'Admin đã gán' : 'Tự động theo nhân sự'}
-            </StatusTag>
           </div>
+        ) : (
+          /* TAB 2: ROOM SETTINGS, NOTES & CSVC */
+          <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-4 sm:p-5 space-y-4">
+            {/* Room Gender Classification Control */}
+            <div className="rounded-2xl bg-act/55 border border-bdr p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <VenusAndMars size={14} className="text-lnk" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-tx">
+                    Phân loại công năng phòng
+                  </span>
+                </div>
+                <StatusTag tone={genderInfo.isCustom ? 'teal' : 'slate'}>
+                  {genderInfo.isCustom ? 'Admin đã gán' : 'Tự động'}
+                </StatusTag>
+              </div>
 
-          <div className="space-y-2">
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => handleSelectGender('male')}
-                disabled={savingGender || !canEditRoomGender}
-                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                  selectedGender === 'male'
-                    ? 'bg-pri text-white border-pri2 shadow-md'
-                    : 'bg-surf text-mu border-bdr hover:bg-act hover:text-tx'
-                }`}
-              >
-                <span className="text-sm">♂</span>
-                <span>Phòng Nam</span>
-              </button>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSelectGender('male')}
+                  disabled={savingGender || !canEditRoomGender}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                    selectedGender === 'male'
+                      ? 'bg-pri text-white border-pri2 shadow-md'
+                      : 'bg-surf text-mu border-bdr hover:bg-act hover:text-tx'
+                  }`}
+                >
+                  <span className="text-sm">♂</span>
+                  <span>Phòng Nam</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleSelectGender('female')}
-                disabled={savingGender || !canEditRoomGender}
-                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                  selectedGender === 'female'
-                    ? 'tint-pink text-pink-tone border-pink-tint shadow-md'
-                    : 'bg-surf text-mu border-bdr hover:bg-act hover:text-tx'
-                }`}
-              >
-                <span className="text-sm">♀</span>
-                <span>Phòng Nữ</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectGender('female')}
+                  disabled={savingGender || !canEditRoomGender}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                    selectedGender === 'female'
+                      ? 'tint-pink text-pink-tone border-pink-tint shadow-md'
+                      : 'bg-surf text-mu border-bdr hover:bg-act hover:text-tx'
+                  }`}
+                >
+                  <span className="text-sm">♀</span>
+                  <span>Phòng Nữ</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleSelectGender('auto')}
-                disabled={savingGender || !canEditRoomGender}
-                className={`py-2 px-2 rounded-xl text-xs font-semibold border transition-all flex items-center justify-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                  selectedGender === 'auto'
-                    ? 'bg-okbg text-ok border-ok2/40 shadow-sm'
-                    : 'bg-surf text-mu border-bdr hover:bg-act hover:text-tx'
-                }`}
-              >
-                <span>⚡</span>
-                <span>Tự động</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectGender('auto')}
+                  disabled={savingGender || !canEditRoomGender}
+                  className={`py-2 px-2 rounded-xl text-xs font-semibold border transition-all flex items-center justify-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                    selectedGender === 'auto'
+                      ? 'bg-okbg text-ok border-ok2/40 shadow-sm'
+                      : 'bg-surf text-mu border-bdr hover:bg-act hover:text-tx'
+                  }`}
+                >
+                  <span>⚡</span>
+                  <span>Tự động</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-mu">
+                {selectedGender === 'male' && 'Đã cố định là Phòng Nam trên sơ đồ và thống kê.'}
+                {selectedGender === 'female' && 'Đã cố định là Phòng Nữ trên sơ đồ và thống kê.'}
+                {selectedGender === 'auto' && 'Hệ thống tự động nhận diện theo giới tính công nhân trong phòng.'}
+              </p>
             </div>
 
-            <p className="text-[11px] text-mu italic">
-              {selectedGender === 'male' && 'Đã cố định là Phòng Nam trên sơ đồ và thống kê.'}
-              {selectedGender === 'female' && 'Đã cố định là Phòng Nữ trên sơ đồ và thống kê.'}
-              {selectedGender === 'auto' && 'Hệ thống tự động nhận diện theo giới tính công nhân trong phòng.'}
-            </p>
-          </div>
-        </div>
+            {/* Room Note section */}
+            {isAdmin && (
+              <div className="rounded-2xl border border-wn/30 tint-wn p-4 space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <FileText size={14} className="text-wn flex-shrink-0" />
+                  <span className="text-xs font-bold text-wn">Ghi chú phòng</span>
+                  {loadingNote && <span className="text-[10px] text-wn/70 ml-auto">Đang tải...</span>}
+                </div>
+                <textarea
+                  value={noteInput}
+                  onChange={e => setNoteInput(e.target.value)}
+                  placeholder="Điền thông tin: loại đơn vị, ghi chú đặc biệt..."
+                  rows={3}
+                  className="w-full text-xs border border-bdr2 rounded-xl px-3 py-2 bg-surf text-tx placeholder-mu focus:outline-none focus:ring-1 focus:ring-wn disabled:opacity-50 resize-y"
+                  disabled={savingNote || loadingNote}
+                />
+                <div className="flex items-center justify-between">
+                  <div>
+                    {noteError && <p className="text-xs text-dgr">{noteError}</p>}
+                    {noteSuccess && (
+                      <p className="text-xs text-ok font-semibold flex items-center gap-1">
+                        <CheckCircle2 size={12} /> Đã lưu ghi chú thành công!
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveRoomNote}
+                    disabled={savingNote || loadingNote}
+                    className="flex-shrink-0 px-3.5 py-1.5 rounded-lg bg-wn hover:opacity-90 text-wn-fg text-xs font-bold transition-colors disabled:opacity-50 shadow-sm cursor-pointer"
+                  >
+                    {savingNote ? 'Đang lưu...' : 'Lưu ghi chú'}
+                  </button>
+                </div>
+              </div>
+            )}
 
-        {/* Room Note section */}
-        {isAdmin && (
-          <div className="px-5 py-3 border-b border-bdr tint-wn">
-            <div className="flex items-center gap-2 mb-2">
-              <FileText size={13} className="text-wn flex-shrink-0" />
-              <span className="text-xs font-bold text-wn">Ghi chú phòng</span>
-              {loadingNote && <span className="text-[10px] text-wn/70 ml-auto">Đang tải...</span>}
-            </div>
-            <textarea
-              value={noteInput}
-              onChange={e => setNoteInput(e.target.value)}
-              placeholder="Điền thông tin: loại đơn vị, ghi chú đặc biệt..."
-              rows={2}
-              className="w-full text-xs border border-bdr2 rounded-xl px-3 py-2 bg-surf text-tx placeholder-mu focus:outline-none focus:ring-1 focus:ring-wn disabled:opacity-50 resize-none"
-              disabled={savingNote || loadingNote}
-            />
-            <div className="flex items-center justify-between mt-2">
-              <div>
-                {noteError && <p className="text-xs text-dgr">{noteError}</p>}
-                {noteSuccess && (
-                  <p className="text-xs text-ok font-semibold flex items-center gap-1">
-                    <CheckCircle2 size={12} /> Đã lưu ghi chú thành công!
-                  </p>
+            {/* Room Facilities & Equipment Inventory */}
+            {roomFacility ? (
+              <div className="rounded-2xl bg-act/45 border border-bdr p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-tx">
+                    Trang thiết bị &amp; Cơ sở vật chất
+                  </span>
+                  <span className="text-[11px] font-semibold text-mu font-tabular">
+                    {roomFacility.giuong || 0} chỗ
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { label: 'Giường tầng', val: `${roomFacility.so_bo_giuong ?? Math.ceil((roomFacility.giuong || 0) / 2)} bộ` },
+                    { label: 'Điều hòa', val: `${roomFacility.dieu_hoa ?? 0}` },
+                    { label: 'Tủ cá nhân', val: `${roomFacility.tu ?? 0}` },
+                    { label: 'Quạt', val: `${roomFacility.quat ?? 0}` },
+                    { label: 'Bóng đèn', val: `${roomFacility.bong_tuyp ?? 0}` },
+                    { label: 'Ổ cắm điện', val: `${roomFacility.o_cam_dien ?? 0}` },
+                  ].map(eq => (
+                    <div key={eq.label} className="rounded-xl bg-surf border border-bdr px-3 py-2">
+                      <p className="text-[10.5px] text-mu">{eq.label}</p>
+                      <p className="text-sm font-bold text-tx font-tabular mt-0.5">{eq.val}</p>
+                    </div>
+                  ))}
+                </div>
+                {hasIssueNote && (
+                  <div className="flex items-start gap-2 px-3 py-2 rounded-xl tint-wn border border-wn/35 text-xs text-wn font-medium">
+                    <Wrench size={14} className="shrink-0 mt-0.5" />
+                    <span className="break-words">Sự cố CSVC: {roomFacility.ghi_chu}</span>
+                  </div>
                 )}
               </div>
-              <button
-                onClick={handleSaveRoomNote}
-                disabled={savingNote || loadingNote}
-                className="flex-shrink-0 px-3.5 py-1.5 rounded-lg bg-wn hover:opacity-90 text-wn-fg text-xs font-bold transition-colors disabled:opacity-50 shadow-sm cursor-pointer"
-              >
-                {savingNote ? 'Đang lưu...' : 'Lưu ghi chú'}
-              </button>
-            </div>
+            ) : (
+              <div className="rounded-2xl bg-act/35 border border-bdr p-4 text-xs text-mu">
+                Chưa có bản ghi trang thiết bị CSVC cho phòng này.
+              </div>
+            )}
           </div>
         )}
-
-        {/* Legend */}
-        <div className="flex items-center gap-3 px-5 py-2.5 border-b border-bdr bg-act/35 text-[11px] text-mu flex-wrap">
-          <StatusTag tone="teal" icon={CheckCircle2}>
-            Đủ hồ sơ
-          </StatusTag>
-          <StatusTag tone="rose" icon={AlertCircle}>
-            Thiếu CCCD/SĐT
-          </StatusTag>
-          <StatusTag tone="amber" icon={Clock}>
-            Chưa phân phòng
-          </StatusTag>
-        </div>
-
-        {/* Worker list */}
-        <div className="flex-1 overflow-y-auto scrollbar-thin">
-          {workers.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-center p-8">
-              <div className="w-14 h-14 rounded-2xl craft-icon-slate flex items-center justify-center mb-3">
-                <Users size={26} />
-              </div>
-              <p className="text-sm font-bold text-tx">Phòng trống</p>
-              <p className="text-xs text-mu mt-1">Chưa có công nhân nào được xếp vào phòng này</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-bdr">
-              {workers.map((w, idx) => {
-                const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
-                const isFemaleWorker =
-                  (w.gioiTinh || '').toLowerCase().includes('nữ') || (w.gioiTinh || '').toLowerCase() === 'nu';
-                return (
-                  <div key={w.id} className="px-5 py-3 hover:bg-act/60 transition-colors">
-                    <div className="flex items-start gap-3">
-                      <div className="flex items-center gap-2 flex-shrink-0 mt-0.5">
-                        <span className="text-xs text-ic w-5 text-right font-mono font-tabular">{idx + 1}</span>
-                        <StatusDot worker={w} />
-                        <div
-                          className={`w-8 h-8 rounded-lg border flex items-center justify-center text-xs font-bold ${
-                            isFemaleWorker
-                              ? 'tint-pink border-pink-tint text-pink-tone'
-                              : 'bg-bdg border-bdr2 text-lnk'
-                          }`}
-                        >
-                          {w.hoVaTen.split(' ').pop()?.charAt(0) ?? '?'}
-                        </div>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <Link
-                              href={`/worker-management?view=${encodeURIComponent(w.id)}`}
-                              onClick={onClose}
-                              className="text-sm font-bold text-tx hover:text-lnk hover:underline whitespace-normal break-words leading-tight transition-colors"
-                              title="Bấm để mở hồ sơ chi tiết công nhân"
-                            >
-                              {w.hoVaTen}
-                            </Link>
-                            <StatusTag tone={isFemaleWorker ? 'pink' : 'blue'}>
-                              {isFemaleWorker ? 'Nữ' : 'Nam'}
-                            </StatusTag>
-                          </div>
-                          {w.tieuDoan && (
-                            <StatusTag tone="blue" icon={Shield}>
-                              TD {w.tieuDoan}
-                            </StatusTag>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                          {w.maNV ? (
-                            <MonoChip>#{w.maNV}</MonoChip>
-                          ) : (
-                            <span className="text-xs text-mu italic">Chưa có mã NV</span>
-                          )}
-                          {w.giuong && <MonoChip tone="blue">Giường {w.giuong}</MonoChip>}
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                          {w.soDienThoai && (
-                            <a
-                              href={`tel:${w.soDienThoai.replace(/\s+/g, '')}`}
-                              className="flex items-center gap-1 text-lnk hover:underline font-mono font-tabular whitespace-nowrap"
-                              title={`Gọi nhanh ${w.soDienThoai}`}
-                            >
-                              <Phone size={11} className="shrink-0" />
-                              {w.soDienThoai}
-                            </a>
-                          )}
-                          {w.cccd && (
-                            <span className="flex items-center gap-1 text-mu font-mono font-tabular whitespace-nowrap">
-                              <CreditCard size={11} className="text-ic shrink-0" />
-                              {w.cccd.slice(0, 3)}****{w.cccd.slice(-3)}
-                            </span>
-                          )}
-                          {w.hoKhauTinh && (
-                            <span className="flex items-center gap-1 text-mu whitespace-nowrap">
-                              <MapPin size={11} className="text-ic shrink-0" />
-                              {w.hoKhauTinh}
-                            </span>
-                          )}
-                          {soNgay !== null && (
-                            <span className="flex items-center gap-1 text-ok font-semibold font-tabular whitespace-nowrap">
-                              <Calendar size={11} className="text-ok shrink-0" />
-                              {soNgay} ngày
-                            </span>
-                          )}
-                        </div>
-                        {w.toTruong && <p className="text-xs text-mu mt-1">Tổ trưởng: {w.toTruong}</p>}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
       </div>
     </>
   );

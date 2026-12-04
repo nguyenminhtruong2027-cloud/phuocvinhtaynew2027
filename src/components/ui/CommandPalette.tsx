@@ -32,6 +32,7 @@ import {
   Sparkles,
   RotateCcw,
   ClipboardCheck,
+  Wand2,
 } from 'lucide-react';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
@@ -219,6 +220,14 @@ export default function CommandPalette() {
           icon: Building2,
           onSelect: () => navigate('/facilities'),
         },
+        {
+          id: 'route-shift-handover',
+          group: 'route',
+          label: 'Sổ Giao Ca & Trực Ban 24/7',
+          sublabel: 'Chốt số liệu ca trực, bàn giao tồn đọng & ký nhận ca',
+          icon: ClipboardCheck,
+          onSelect: () => navigate('/shift-handover'),
+        },
       ];
     }
 
@@ -240,12 +249,28 @@ export default function CommandPalette() {
         onSelect: () => navigate('/report-dashboard'),
       },
       {
+        id: 'route-shift-handover',
+        group: 'route',
+        label: 'Sổ Giao Ca & Trực Ban 24/7',
+        sublabel: 'Chốt số liệu theo ca, bàn giao tồn đọng, ký nhận & in biên bản A4',
+        icon: ClipboardCheck,
+        onSelect: () => navigate('/shift-handover'),
+      },
+      {
         id: 'route-workers',
         group: 'route',
         label: 'Quản Lý Công Nhân',
         sublabel: `${workers.length.toLocaleString('vi-VN')} hồ sơ đang lưu`,
         icon: Users,
         onSelect: () => navigate('/worker-management'),
+      },
+      {
+        id: 'route-batch-assign',
+        group: 'route',
+        label: 'Xếp Phòng Hàng Loạt Thông Minh',
+        sublabel: 'Gom nhóm theo tổ đội/giới tính, tránh phòng hỏng, gửi Zalo & xuất Excel',
+        icon: Wand2,
+        onSelect: () => navigate('/batch-assign'),
       },
       {
         id: 'route-teams',

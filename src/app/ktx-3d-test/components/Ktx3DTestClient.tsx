@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   BedDouble,
   Box,
   Building2,
@@ -31,6 +32,7 @@ import {
   Minimize2,
   Moon,
   Orbit,
+  Palette,
   Pencil,
   QrCode,
   RefreshCw,
@@ -107,6 +109,7 @@ import {
   moveRoomToStart,
   resetBuildingRoomOrder,
   saveBuildingRoomOrder,
+  swapRoomsInSequence,
   type RoomOrderMap,
 } from '@/lib/roomOrder';
 import {
@@ -134,7 +137,9 @@ import {
 import {
   CAMPUS_BLUEPRINT_CONFIG,
   fetchCampusBlueprintConfig,
+  findBuildingBlueprint,
   saveCampusBlueprintConfig,
+  type BuildingRoomDirection,
   type CampusBlueprintConfig,
 } from '../scene/campusLayoutConfig';
 import type {
@@ -322,6 +327,12 @@ export default function Ktx3DTestClient() {
   const deepLinkAppliedRef = useRef(false);
   const roomBedsCacheRef = useRef<Map<string, { rows: RawBedRow[]; fetchedAt: number }>>(new Map());
 
+  // Direct 3D Click-to-Swap Arrange Mode + 3-Tab Bottom Dock
+  const [arrangeMode, setArrangeMode] = useState(false);
+  const [swapSourceRoomKey, setSwapSourceRoomKey] = useState<string | null>(null);
+  const preArrangeHideRoofsRef = useRef<boolean>(false);
+  const [dockTab, setDockTab] = useState<'colors' | 'layers' | 'camera'>('colors');
+
   // Camera & HUD controls
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [navMode, setNavMode] = useState<CameraNavMode>('orbit');
@@ -443,7 +454,12 @@ export default function Ktx3DTestClient() {
       } else if (e.key === '0') {
         setCameraPresetReq(prev => ({ preset: 'overview', seq: (prev?.seq || 0) + 1 }));
       } else if (e.key === 'Escape') {
-        if (searchOpen) {
+        if (swapSourceRoomKey) {
+          setSwapSourceRoomKey(null);
+        } else if (arrangeMode) {
+          setArrangeMode(false);
+          setHideRoofs(preArrangeHideRoofsRef.current);
+        } else if (searchOpen) {
           setSearchOpen(false);
           setSearchQuery('');
         } else if (labelManagerOpen) {
@@ -480,6 +496,8 @@ export default function Ktx3DTestClient() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    swapSourceRoomKey,
+    arrangeMode,
     searchOpen,
     labelManagerOpen,
     roomLabelPanelOpen,
@@ -739,9 +757,14 @@ export default function Ktx3DTestClient() {
 
       const buildings: CampusBuildingNode[] = dayNamesSorted.map(day => {
         const rMap = bMap.get(day)!;
-        const roomEntries = Array.from(rMap.entries()).sort((a, b) =>
-          compareRoomsInBuilding(ktx, day, a[1], b[1], roomOrderMap)
-        );
+        const roomEntries = Array.from(rMap.entries()).sort((a, b) => {
+          const facA = facilityByKey.get(`${ktx}||${day}||${a[0]}`);
+          const facB = facilityByKey.get(`${ktx}||${day}||${b[0]}`);
+          return compareRoomsInBuilding(ktx, day, a[1], b[1], roomOrderMap, {
+            a: facA?.room_type === 'functional' ? 'functional' : 'accommodation',
+            b: facB?.room_type === 'functional' ? 'functional' : 'accommodation',
+          });
+        });
 
         const rooms: CampusRoomNode[] = roomEntries.map(([roomNorm, roomRaw]) => {
           const key = `${ktx}||${day}||${roomNorm}`;
@@ -1844,12 +1867,70 @@ export default function Ktx3DTestClient() {
       ...blueprintConfig,
       mode: 'vincons',
       buildings: [],
+      functionalZones: [],
       landmarks: [],
     };
     setBlueprintConfig(resetCfg);
     await saveCampusBlueprintConfig(resetCfg);
     toast.success('Đã khôi phục bố cục sa bàn 3D theo bản vẽ Vincons');
   }, [isAdmin, blueprintConfig]);
+
+  const getBuildingDirection = useCallback(
+    (ktx: string, day: string): BuildingRoomDirection => {
+      const found = findBuildingBlueprint(blueprintConfig, ktx, day);
+      return found?.direction === 'west_to_east' ? 'west_to_east' : 'east_to_west';
+    },
+    [blueprintConfig]
+  );
+
+  const handleToggleBuildingDirection = useCallback(
+    async (ktx: string, day: string) => {
+      const canWrite =
+        isAdmin || (isTechnician ? canAccessMaintenanceBlock(day, ktx) : canWriteBlock(day, ktx));
+      if (!canWrite) {
+        toast.error('Bạn không có quyền đảo chiều dãy nhà này');
+        return;
+      }
+      const existing = findBuildingBlueprint(blueprintConfig, ktx, day);
+      const nextDir: BuildingRoomDirection =
+        existing?.direction === 'west_to_east' ? 'east_to_west' : 'west_to_east';
+      const filtered = blueprintConfig.buildings.filter(
+        b =>
+          !(
+            b.ktx.trim().toLowerCase() === ktx.trim().toLowerCase() &&
+            b.day.trim().toLowerCase() === day.trim().toLowerCase()
+          )
+      );
+      const nextEntry = existing
+        ? { ...existing, direction: nextDir }
+        : {
+            ktx,
+            day,
+            x: 0,
+            z: 0,
+            rotationDeg: 0,
+            floors: 1,
+            useCustomPos: false,
+            direction: nextDir,
+          };
+      const nextCfg: CampusBlueprintConfig = {
+        ...blueprintConfig,
+        buildings: [...filtered, nextEntry],
+      };
+      setBlueprintConfig(nextCfg);
+      try {
+        await saveCampusBlueprintConfig(nextCfg);
+        toast.success(
+          nextDir === 'west_to_east'
+            ? `Đã đảo chiều ${day}: Đầu dãy chuyển sang phía Tây`
+            : `Đã đặt lại chiều ${day}: Đầu dãy hướng trục chính (Đông → Tây)`
+        );
+      } catch {
+        toast.error('Không thể lưu hướng dãy nhà');
+      }
+    },
+    [blueprintConfig, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]
+  );
 
 
   const ensureBedDbRow = useCallback(
@@ -2339,6 +2420,78 @@ export default function Ktx3DTestClient() {
       await handleReorderBuildingRoomsIn3D(room.ktx, room.day, nextSeq);
     },
     [visibleCampusBuildings, handleReorderBuildingRoomsIn3D]
+  );
+
+  const handleToggleArrangeMode = useCallback(() => {
+    setArrangeMode(prev => {
+      if (!prev) {
+        preArrangeHideRoofsRef.current = hideRoofs;
+        setHideRoofs(true);
+        setSwapSourceRoomKey(null);
+        setFocusedRoomKey(null);
+        setSelectedLandmark(null);
+        setLabelManagerOpen(false);
+        setBlueprintEditorOpen(false);
+        setSearchOpen(false);
+        toast.info('Chế độ Sắp xếp 3D: Bấm lần lượt 2 phòng trong cùng 1 dãy để đổi vị trí');
+        return true;
+      }
+      setSwapSourceRoomKey(null);
+      setHideRoofs(preArrangeHideRoofsRef.current);
+      return false;
+    });
+  }, [hideRoofs]);
+
+  const handleViewportSelectRoom = useCallback(
+    (room: CampusRoomNode) => {
+      if (!arrangeMode) {
+        handleSelectRoomOnCampus(room);
+        return;
+      }
+      if (!room.hasWriteAccess) {
+        toast.error('Bạn không có quyền sắp xếp phòng thuộc dãy này');
+        return;
+      }
+      if (!swapSourceRoomKey) {
+        setSwapSourceRoomKey(room.key);
+        return;
+      }
+      if (swapSourceRoomKey === room.key) {
+        setSwapSourceRoomKey(null);
+        return;
+      }
+      const sourceRoom = roomByKeyMap.get(swapSourceRoomKey);
+      if (!sourceRoom || sourceRoom.ktx !== room.ktx || sourceRoom.day !== room.day) {
+        setSwapSourceRoomKey(room.key);
+        toast.info(`Đã chuyển sang ${room.day} · ${room.roomRaw}. Chọn 1 phòng khác cùng dãy để đổi chỗ.`);
+        return;
+      }
+      const parentBld = visibleCampusBuildings.find(
+        b => b.ktx === room.ktx && b.day === room.day
+      );
+      if (!parentBld) {
+        setSwapSourceRoomKey(null);
+        return;
+      }
+      const currentNames = parentBld.rooms.map(r => r.roomRaw);
+      const nextSeq = swapRoomsInSequence(currentNames, sourceRoom.roomRaw, room.roomRaw);
+      setSwapSourceRoomKey(null);
+      void handleReorderBuildingRoomsIn3D(room.ktx, room.day, nextSeq);
+      toast.success(`Đã đổi vị trí ${sourceRoom.roomRaw} ↔ ${room.roomRaw} (${room.day})`);
+    },
+    [
+      arrangeMode,
+      swapSourceRoomKey,
+      roomByKeyMap,
+      visibleCampusBuildings,
+      handleSelectRoomOnCampus,
+      handleReorderBuildingRoomsIn3D,
+    ]
+  );
+
+  const swapSourceRoom = useMemo(
+    () => (swapSourceRoomKey ? roomByKeyMap.get(swapSourceRoomKey) || null : null),
+    [swapSourceRoomKey, roomByKeyMap]
   );
 
   const handleQuickChangeRoomGender = useCallback(
@@ -2919,6 +3072,7 @@ export default function Ktx3DTestClient() {
           assignedOnlyFilter={assignedOnlyFilter}
           focusedRoomKey={focusedRoomKey}
           focusedBuildingKey={focusedBuildingKey}
+          swapSourceRoomKey={swapSourceRoomKey}
           hiddenBuildingKeys={hiddenBuildingKeys}
           hideRoofs={hideRoofs}
           showRoofLabels={showRoofLabels}
@@ -2935,7 +3089,7 @@ export default function Ktx3DTestClient() {
           focusLandmarkRequest={focusLandmarkReq}
           focusBedRequest={focusBedReq}
           zoomRequest={zoomReq}
-          onSelectRoom={handleSelectRoomOnCampus}
+          onSelectRoom={handleViewportSelectRoom}
           onSelectBuilding={handleSelectBuildingSignboard}
           onSelectLandmark={handleSelectLandmarkOnCampus}
           onSelectEquipment={handleSelectEquipmentInRoom}
@@ -3110,43 +3264,44 @@ export default function Ktx3DTestClient() {
               </button>
 
               {viewLevel === 'campus' && canRenameAnyVisibleBuilding && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLabelManagerOpen(prev => !prev);
-                    setSearchOpen(false);
-                    setBlueprintEditorOpen(false);
-                  }}
-                  title="Đặt tên phòng/dãy, chỉnh màu Nam/Nữ và di dời vị trí các phòng trong dãy"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                    labelManagerOpen
-                      ? 'bg-amber-600 border-amber-500 text-white'
-                      : isLight
-                        ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
-                        : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
-                  }`}
-                >
-                  <Pencil size={13} />
-                  <span>Đặt tên · Vị trí</span>
-                </button>
-              )}
+                <>
+                  <button
+                    type="button"
+                    onClick={handleToggleArrangeMode}
+                    title="Bật chế độ Hoán đổi 3D: bấm lần lượt 2 phòng trên mô hình để đổi vị trí ngay"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      arrangeMode
+                        ? 'bg-amber-600 border-amber-500 text-white'
+                        : isLight
+                          ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                          : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
+                    }`}
+                  >
+                    <ArrowLeftRight size={13} />
+                    <span>{arrangeMode ? 'Đang sắp xếp' : 'Sắp xếp 3D'}</span>
+                  </button>
 
-              {viewLevel === 'campus' && isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBlueprintEditorOpen(prev => !prev);
-                    setSearchOpen(false);
-                    setLabelManagerOpen(false);
-                  }}
-                  title="Chỉnh vị trí dãy nhà & công trình phụ theo bản vẽ (Quản trị)"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${
-                    blueprintEditorOpen ? 'bg-blue-600 border-blue-500 text-white' : hudSubtleBtn
-                  }`}
-                >
-                  <SlidersHorizontal size={13} />
-                  <span className="hidden md:inline">Mặt bằng</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (arrangeMode) {
+                        setArrangeMode(false);
+                        setSwapSourceRoomKey(null);
+                        setHideRoofs(preArrangeHideRoofsRef.current);
+                      }
+                      setLabelManagerOpen(prev => !prev);
+                      setSearchOpen(false);
+                      setBlueprintEditorOpen(false);
+                    }}
+                    title="Chỉnh bố cục 3D: sắp xếp thứ tự phòng, đảo chiều dãy, di chuyển & xoay Dãy/Nhà ăn, đặt tên"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      labelManagerOpen ? 'bg-blue-600 border-blue-500 text-white' : hudSubtleBtn
+                    }`}
+                  >
+                    <SlidersHorizontal size={13} />
+                    <span className="hidden md:inline">Chỉnh bố cục</span>
+                  </button>
+                </>
               )}
 
               {viewLevel === 'room' && (
@@ -3291,16 +3446,87 @@ export default function Ktx3DTestClient() {
             </div>
           </div>
 
-          {/* ── Top-Bar Custom Naming & Male/Female Manager Panel (Campus View) ── */}
+          {/* ── Direct 3D Click-to-Swap Instruction Banner ── */}
+          {viewLevel === 'campus' && arrangeMode && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs shadow-lg ${
+                isLight
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-[#1c1917] border-amber-500/60 text-amber-100'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <ArrowLeftRight size={14} className="text-amber-500 shrink-0" />
+                <span className="truncate">
+                  {swapSourceRoom ? (
+                    <>
+                      Đang chọn <strong>{swapSourceRoom.day} · {swapSourceRoom.roomRaw}</strong> — bấm phòng khác cùng dãy để đổi chỗ (ESC để bỏ chọn)
+                    </>
+                  ) : (
+                    <>
+                      <strong>Chế độ Sắp xếp 3D:</strong> Bấm chọn phòng thứ 1 cần đổi vị trí ngay trên sơ đồ
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {swapSourceRoom && (
+                  <button
+                    type="button"
+                    onClick={() => setSwapSourceRoomKey(null)}
+                    className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${hudSubtleBtn}`}
+                  >
+                    Bỏ chọn
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleToggleArrangeMode}
+                  className="px-2.5 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Xong
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ── Unified Chỉnh bố cục 3D Studio Panel (Room Order + Direction + Move/Rotate + Naming) ── */}
           {viewLevel === 'campus' && labelManagerOpen && canRenameAnyVisibleBuilding && (
             <Ktx3DLabelManagerPanel
               buildings={visibleCampusBuildings}
+              initialTab="positions"
               initialBuildingKey={focusedBuildingKey}
               roomGenderMap={roomGenderMap}
               hasCustomOrderForBuilding={(k, d) => {
                 const list = roomOrderMap[makeBuildingOrderKey(k, d)];
                 return Array.isArray(list) && list.length > 0;
               }}
+              getBuildingDirection={getBuildingDirection}
+              onToggleBuildingDirection={handleToggleBuildingDirection}
+              campusLayoutNode={
+                isAdmin ? (
+                  <BlueprintEditorPanel
+                    embedded
+                    config={blueprintConfig}
+                    allKtxNodes={allKtxNodes}
+                    isLight={isLight}
+                    saving={savingBlueprint}
+                    getBuiltBuildingPositions={() => viewportRef.current?.getBuiltBuildingPositions() || {}}
+                    getBuiltFunctionalZonePositions={() =>
+                      viewportRef.current?.getBuiltFunctionalZonePositions() || {}
+                    }
+                    onChange={setBlueprintConfig}
+                    onSave={handleSaveBlueprint}
+                    onResetAuto={handleResetBlueprintAuto}
+                    onClose={() => setLabelManagerOpen(false)}
+                    onFocusBuilding={buildingKey =>
+                      setFocusBuildingReq(prev => ({ buildingKey, seq: (prev?.seq || 0) + 1 }))
+                    }
+                    onFocusLandmark={handleJumpToLandmark}
+                    onToggleBuildingDirection={handleToggleBuildingDirection}
+                  />
+                ) : undefined
+              }
               isLight={isLight}
               hudCard={hudCard}
               hudMuted={hudMuted}
@@ -4203,7 +4429,7 @@ export default function Ktx3DTestClient() {
           )}
         </div>
 
-        {/* ── Admin Visual Blueprint Editor (Top-Right, Campus view only) ── */}
+        {/* ── Standalone Admin Visual Blueprint Editor (Fallback) ── */}
         {viewLevel === 'campus' && isAdmin && blueprintEditorOpen && (
           <BlueprintEditorPanel
             config={blueprintConfig}
@@ -4211,6 +4437,9 @@ export default function Ktx3DTestClient() {
             isLight={isLight}
             saving={savingBlueprint}
             getBuiltBuildingPositions={() => viewportRef.current?.getBuiltBuildingPositions() || {}}
+            getBuiltFunctionalZonePositions={() =>
+              viewportRef.current?.getBuiltFunctionalZonePositions() || {}
+            }
             onChange={setBlueprintConfig}
             onSave={handleSaveBlueprint}
             onResetAuto={handleResetBlueprintAuto}
@@ -4218,6 +4447,8 @@ export default function Ktx3DTestClient() {
             onFocusBuilding={buildingKey =>
               setFocusBuildingReq(prev => ({ buildingKey, seq: (prev?.seq || 0) + 1 }))
             }
+            onFocusLandmark={handleJumpToLandmark}
+            onToggleBuildingDirection={handleToggleBuildingDirection}
           />
         )}
 
@@ -4667,620 +4898,84 @@ export default function Ktx3DTestClient() {
           <div className={`pointer-events-auto w-full rounded-2xl border px-3.5 py-2.5 space-y-2 ${hudCard}`}>
             {viewLevel === 'campus' ? (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {/* KTX Scope Selector */}
-                  <div className="flex items-center gap-1.5">
-                    <Filter size={13} className={`${hudMuted} shrink-0`} />
-                    <select
-                      value={selectedKtxFilter}
-                      onChange={e => {
-                        setSelectedKtxFilter(e.target.value);
-                        setFocusedRoomKey(null);
-                      }}
-                      className={`rounded-lg border px-2 py-1.5 text-xs font-semibold focus:outline-none focus:border-blue-500 ${hudSelect}`}
-                    >
-                      <option value="all">Tất cả KTX ({allKtxNodes.length})</option>
-                      {allKtxNodes.map(n => (
-                        <option key={n.ktx} value={n.ktx}>
-                          {n.ktx} ({n.totalRooms} phòng)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Color / X-Ray Layer Mode */}
+                {/* Compact 3-Tab Header Strip + KTX Scope */}
+                <div className={`flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b ${hudDivider}`}>
                   <div
-                    className={`flex items-center gap-0.5 rounded-xl border p-0.5 text-[11px] overflow-x-auto max-w-full ${
-                      isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-900/90 border-slate-800'
+                    className={`inline-flex items-center gap-0.5 rounded-xl border p-0.5 text-[11px] ${
+                      isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-900 border-slate-800'
                     }`}
                   >
-                    {(
-                      [
-                        { id: 'occupancy', label: 'Lấp đầy' },
-                        { id: 'gender', label: 'Nam / Nữ' },
-                        { id: 'contractor', label: 'Nhà thầu' },
-                        { id: 'maintenance', label: 'Sự cố & SLA' },
-                        { id: 'tam_tru', label: 'Tạm trú' },
-                        { id: 'vacant_only', label: 'Còn trống' },
-                        { id: 'overloaded_only', label: 'Quá tải' },
-                      ] as { id: CampusColorMode; label: string }[]
-                    ).map(opt => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setColorMode(opt.id);
-                          setUnitXRayFilter(null);
-                        }}
-                        className={`px-2 py-1 rounded-lg font-semibold whitespace-nowrap transition-colors ${
-                          colorMode === opt.id
-                            ? opt.id === 'maintenance'
-                              ? 'bg-orange-600 text-white'
-                              : opt.id === 'contractor'
-                                ? 'bg-violet-600 text-white'
-                                : 'bg-blue-600 text-white'
-                            : `${hudMuted} hover:text-blue-500`
-                        }`}
-                      >
-                        {opt.label}
-                        {opt.id === 'maintenance' && campusTotals.maintenanceIssueRooms > 0
-                          ? ` (${campusTotals.maintenanceIssueRooms})`
-                          : ''}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* X-Ray Platoon / Unit Filter Dropdown */}
-                  <select
-                    value={unitXRayFilter ? `${unitXRayFilter.type}::${unitXRayFilter.value}` : ''}
-                    onChange={e => handleXRaySelectChange(e.target.value)}
-                    title="Lọc X-quang theo Tiểu đoàn hoặc Đơn vị"
-                    className={`rounded-lg border px-2 py-1.5 text-xs font-medium focus:outline-none focus:border-blue-500 max-w-[185px] ${
-                      colorMode === 'unit_xray'
-                        ? 'border-sky-500 ring-1 ring-sky-500/40 ' + hudSelect
-                        : hudSelect
-                    }`}
-                  >
-                    <option value="">X-quang Tiểu đoàn / ĐV...</option>
-                    {xrayOptions.platoons.length > 0 && (
-                      <optgroup label="Tiểu đoàn">
-                        {xrayOptions.platoons.map(p => (
-                          <option key={`pl-${p.value}`} value={`platoon::${p.value}`}>
-                            {p.label} ({p.count})
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {xrayOptions.units.length > 0 && (
-                      <optgroup label="Đơn vị">
-                        {xrayOptions.units.map(u => (
-                          <option key={`un-${u.value}`} value={`unit::${u.value}`}>
-                            {u.label} ({u.count})
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
-
-                  {/* Free 360° Steering: Orbit/Pan Mode + Compass + Rotate ↺/↻ + Presets + Zoom */}
-                  <div className="flex flex-wrap items-center gap-1">
-                    {/* Left-Drag Mode Toggle: Free 360° Orbit vs Hand Pan */}
-                    <div
-                      className={`flex items-center gap-0.5 rounded-lg border p-0.5 text-[11px] ${
-                        isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-900/90 border-slate-800'
+                    <button
+                      type="button"
+                      onClick={() => setDockTab('colors')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                        dockTab === 'colors'
+                          ? 'bg-blue-600 text-white'
+                          : `${hudMuted} hover:text-blue-500`
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setNavMode('orbit')}
-                        title="Chuột trái: Xoay tự do 360° · Chuột phải: Kéo bản đồ"
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-semibold transition-colors ${
-                          navMode === 'orbit'
-                            ? 'bg-blue-600 text-white'
-                            : `${hudMuted} hover:text-blue-500`
-                        }`}
-                      >
-                        <Orbit size={11} />
-                        <span>Xoay 360°</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setNavMode('pan')}
-                        title="Chuột trái: Kéo trượt mặt bằng · Chuột phải: Xoay 360°"
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-semibold transition-colors ${
-                          navMode === 'pan'
-                            ? 'bg-blue-600 text-white'
-                            : `${hudMuted} hover:text-blue-500`
-                        }`}
-                      >
-                        <Hand size={11} />
-                        <span>Kéo</span>
-                      </button>
-                    </div>
-
-                    {/* Live Compass Heading (Click to align North 0°) */}
-                    <button
-                      type="button"
-                      onClick={() => viewportRef.current?.resetNorth()}
-                      title="La bàn hướng nhìn — Bấm để xoay thẳng về hướng Bắc (0°)"
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-mono font-semibold font-tabular transition-colors ${hudSubtleBtn}`}
-                    >
-                      <Compass
-                        size={12}
-                        className="text-sky-500 transition-transform duration-150"
-                        style={{ transform: `rotate(${-compassHeading}deg)` }}
-                      />
-                      <span>{compassHeading}°</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => viewportRef.current?.orbitStep(-45, 0)}
-                      title="Xoay góc nhìn sang trái 45° (Phím Q)"
-                      className={`p-1.5 rounded-lg border transition-colors ${hudSubtleBtn}`}
-                      aria-label="Xoay trái 45 độ"
-                    >
-                      <RotateCcw size={12} />
+                      <Palette size={12} />
+                      <span>Xem màu</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => viewportRef.current?.orbitStep(45, 0)}
-                      title="Xoay góc nhìn sang phải 45° (Phím E)"
-                      className={`p-1.5 rounded-lg border transition-colors ${hudSubtleBtn}`}
-                      aria-label="Xoay phải 45 độ"
+                      onClick={() => setDockTab('layers')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                        dockTab === 'layers'
+                          ? 'bg-blue-600 text-white'
+                          : `${hudMuted} hover:text-blue-500`
+                      }`}
                     >
-                      <RotateCw size={12} />
-                    </button>
-
-                    {(
-                      [
-                        { id: 'overview', label: '3/4' },
-                        { id: 'top', label: 'Trên cao' },
-                        { id: 'low', label: 'Góc thấp' },
-                      ] as { id: CameraPreset; label: string }[]
-                    ).map(cam => (
-                      <button
-                        key={cam.id}
-                        type="button"
-                        onClick={() => triggerCameraPreset(cam.id)}
-                        className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${hudSubtleBtn}`}
-                      >
-                        {cam.label}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => triggerZoom(0.78)}
-                      title="Phóng to (+)"
-                      className={`p-1.5 rounded-lg border transition-colors ${hudSubtleBtn}`}
-                      aria-label="Phóng to"
-                    >
-                      <ZoomIn size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => triggerZoom(1.28)}
-                      title="Thu nhỏ (-)"
-                      className={`p-1.5 rounded-lg border transition-colors ${hudSubtleBtn}`}
-                      aria-label="Thu nhỏ"
-                    >
-                      <ZoomOut size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFocusedRoomKey(null);
-                        setFocusedBuildingKey(null);
-                        setSelectedLandmark(null);
-                        triggerCameraPreset('overview');
-                      }}
-                      title="Đặt lại toàn cảnh mặc định (Phím 0)"
-                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${hudSubtleBtn}`}
-                    >
-                      Reset
-                    </button>
-                  </div>
-                </div>
-
-                {/* Per-Row (Dãy) Focus-Zoom, Phased Operation (GĐ 1 / GĐ 2) & Hide/Show Strip */}
-                {visibleCampusBuildings.length > 0 && (
-                  <div className={`flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t text-[11px] ${hudDivider}`}>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={`inline-flex items-center gap-1 font-semibold mr-0.5 ${hudMuted}`}>
-                        <Layers size={12} />
-                        <span>Dãy:</span>
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => handleApplyPhasePreset('all')}
-                        title="Hiện toàn bộ các dãy và quay lại góc nhìn toàn khu"
-                        className={`px-2 py-0.5 rounded-md border font-semibold transition-colors ${
-                          !focusedBuildingKey && activePhasePreset === 'all'
-                            ? 'bg-blue-600 border-blue-500 text-white'
-                            : hudSubtleBtn
-                        }`}
-                      >
-                        Toàn khu
-                      </button>
-
-                      {visibleCampusBuildings.length >= 4 &&
-                        phaseSplit.phase1.length > 0 &&
-                        phaseSplit.phase2.length > 0 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleApplyPhasePreset('phase1')}
-                              title="Mở cuốn chiếu Giai đoạn 1: chỉ hiện Dãy 1–3, tạm ẩn Dãy 4–6"
-                              className={`px-2 py-0.5 rounded-md border font-semibold transition-colors ${
-                                activePhasePreset === 'phase1'
-                                  ? 'bg-sky-600 border-sky-500 text-white'
-                                  : hudSubtleBtn
-                              }`}
-                            >
-                              GĐ 1 (1–3)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleApplyPhasePreset('phase2')}
-                              title="Mở cuốn chiếu Giai đoạn 2: chỉ hiện Dãy 4–6, tạm ẩn Dãy 1–3"
-                              className={`px-2 py-0.5 rounded-md border font-semibold transition-colors ${
-                                activePhasePreset === 'phase2'
-                                  ? 'bg-sky-600 border-sky-500 text-white'
-                                  : hudSubtleBtn
-                              }`}
-                            >
-                              GĐ 2 (4–6)
-                            </button>
-                          </>
-                        )}
-
-                      {visibleCampusBuildings.map(bld => {
-                        const isHidden = hiddenBuildingSet.has(bld.key);
-                        const isFocused = focusedBuildingKey === bld.key;
-                        return (
-                          <div
-                            key={bld.key}
-                            className={`inline-flex items-center rounded-md border overflow-hidden transition-colors ${
-                              isFocused
-                                ? 'bg-blue-600 border-blue-500 text-white shadow-sm'
-                                : isHidden
-                                  ? isLight
-                                    ? 'bg-slate-100/70 border-slate-300 text-slate-400'
-                                    : 'bg-slate-900/70 border-slate-800 text-slate-500'
-                                  : hudSubtleBtn
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleFocusBuilding(bld)}
-                              title={`Bấm để zoom & tập trung quan sát ${bld.day}${
-                                isHidden ? ' (tự động hiện lại dãy)' : ''
-                              }`}
-                              className={`px-2 py-0.5 font-semibold transition-opacity hover:opacity-90 ${
-                                isHidden ? 'line-through opacity-75' : ''
-                              }`}
-                            >
-                              {bld.day}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation();
-                                handleToggleBuildingVisibility(bld);
-                              }}
-                              title={isHidden ? `Hiện lại ${bld.day}` : `Ẩn ${bld.day} khỏi sơ đồ 3D`}
-                              aria-label={isHidden ? `Hiện ${bld.day}` : `Ẩn ${bld.day}`}
-                              className={`px-1.5 py-0.5 border-l transition-colors ${
-                                isFocused
-                                  ? 'border-blue-400/50 hover:bg-blue-700'
-                                  : isLight
-                                    ? 'border-slate-300/80 hover:bg-slate-200'
-                                    : 'border-slate-700/80 hover:bg-slate-700'
-                              }`}
-                            >
-                              {isHidden ? <EyeOff size={11} /> : <Eye size={11} />}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <Layers size={12} />
+                      <span>Dãy &amp; Lớp</span>
                       {hiddenVisibleBuildingsCount > 0 && (
-                        <span className={`font-tabular text-[11px] font-semibold ${hudMuted}`}>
-                          Mở {openCampusTotals.openCount}/{openCampusTotals.totalCount}:{' '}
-                          <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
-                            {openCampusTotals.occupied.toLocaleString('vi-VN')}/
-                            {openCampusTotals.capacity.toLocaleString('vi-VN')}
-                          </strong>{' '}
-                          ({openCampusTotals.fillPct}%)
+                        <span className="px-1 py-0.2 rounded bg-sky-500/25 text-[10px] font-tabular">
+                          {openCampusTotals.openCount}/{openCampusTotals.totalCount}
                         </span>
                       )}
-
-                      {focusedBuilding && visibleCampusBuildings.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleIsolateBuilding(focusedBuilding)}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold transition-colors ${
-                            isFocusedBuildingIsolated
-                              ? 'bg-emerald-600 border-emerald-500 text-white'
-                              : 'bg-blue-600/20 border-blue-500/45 text-blue-400 hover:bg-blue-600/30'
-                          }`}
-                        >
-                          {isFocusedBuildingIsolated ? <Eye size={11} /> : <EyeOff size={11} />}
-                          <span>
-                            {isFocusedBuildingIsolated ? 'Hiện hết dãy' : 'Cô lập dãy'}
-                          </span>
-                        </button>
-                      )}
-
-                      {hiddenVisibleBuildingsCount > 0 && !isFocusedBuildingIsolated && (
-                        <button
-                          type="button"
-                          onClick={handleShowAllBuildings}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/45 bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 font-semibold transition-colors"
-                        >
-                          <Eye size={11} />
-                          <span>Hiện tất cả ({hiddenVisibleBuildingsCount} ẩn)</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Legend + Quick Room Jump + Render Stats */}
-                <div className={`flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t text-[11px] ${hudDivider} ${hudMuted}`}>
-                  <div className="flex flex-wrap items-center gap-3">
-                    {colorMode === 'unit_xray' && unitXRayFilter ? (
-                      <>
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-sky-500">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" />
-                          Có {unitXRayFilter.label} ({campusTotals.xrayMatchedRooms} phòng)
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/50" />
-                          Phòng khác
-                        </span>
-                      </>
-                    ) : colorMode === 'tam_tru' ? (
-                      <>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
-                          Đủ tạm trú
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
-                          Thiếu &lt;50%
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
-                          Thiếu ≥50%
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-slate-500" />
-                          Trống
-                        </span>
-                      </>
-                    ) : colorMode === 'contractor' ? (
-                      <>
-                        {contractorLegend.length > 0 ? (
-                          contractorLegend.map(c => (
-                            <span key={c.name} className="inline-flex items-center gap-1.5">
-                              <span
-                                className="w-2.5 h-2.5 rounded-sm shrink-0"
-                                style={{ backgroundColor: c.color }}
-                              />
-                              <span className="truncate max-w-[140px]">{c.name}</span>
-                              <span className="opacity-70 font-tabular">({c.roomCount}P)</span>
-                            </span>
-                          ))
-                        ) : (
-                          <span>Chưa có dữ liệu nhà thầu</span>
-                        )}
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/60" />
-                          Trống
-                        </span>
-                      </>
-                    ) : colorMode === 'maintenance' ? (
-                      <>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
-                          Khẩn cấp / Quá SLA / ≥2G
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-orange-500" />
-                          Sự cố CSVC / 1G bảo trì
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/50" />
-                          Ổn định
-                        </span>
-                      </>
-                    ) : colorMode === 'gender' ? (
-                      <>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-blue-500" />
-                          Phòng Nam
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-pink-500" />
-                          Phòng Nữ
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
-                          Hỗn hợp
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-slate-500" />
-                          Trống
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-blue-500" />
-                          Phòng Nam
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-pink-500" />
-                          Phòng Nữ
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
-                          Hỗn hợp / Đầy
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
-                          Quá tải
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-sm bg-slate-500" />
-                          Trống
-                        </span>
-                      </>
-                    )}
-                    {showFunctionalRooms && campusTotals.functionalCount > 0 && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-violet-500" />
-                        Chức năng ({campusTotals.functionalCount})
-                      </span>
-                    )}
-                    {showHiddenRooms && campusTotals.hiddenCount > 0 && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/40 border border-dashed border-slate-400" />
-                        Đang ẩn ({campusTotals.hiddenCount})
-                      </span>
-                    )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDockTab('camera')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                        dockTab === 'camera'
+                          ? 'bg-blue-600 text-white'
+                          : `${hudMuted} hover:text-blue-500`
+                      }`}
+                    >
+                      <Compass size={12} />
+                      <span>Góc nhìn</span>
+                    </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {hasStaffAssignedBlocks && (
-                      <button
-                        type="button"
-                        onClick={() => setAssignedOnlyFilter(prev => !prev)}
-                        title="Làm nổi bật các dãy nhà bạn được phân công phụ trách"
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
-                          assignedOnlyFilter
-                            ? 'bg-emerald-600 border-emerald-500 text-white'
-                            : hudSubtleBtn
-                        }`}
-                      >
-                        <ShieldCheck size={11} />
-                        <span>Dãy phụ trách</span>
-                      </button>
-                    )}
-
+                  {/* Always-accessible KTX Scope + Quick Roof Toggle */}
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setHideRoofs(prev => !prev)}
-                      title="Ẩn/hiện mái tôn các dãy nhà để quan sát mặt bằng từ trên cao"
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                      title="Ẩn/hiện mái tôn các dãy nhà để quan sát rõ từng phòng"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
                         hideRoofs ? 'bg-blue-600 border-blue-500 text-white' : hudSubtleBtn
                       }`}
                     >
-                      <EyeOff size={11} />
+                      {hideRoofs ? <Eye size={11} /> : <EyeOff size={11} />}
                       <span>{hideRoofs ? 'Hiện mái' : 'Ẩn mái'}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (hideRoofs) {
-                          setHideRoofs(false);
-                          setShowRoofLabels(true);
-                        } else {
-                          setShowRoofLabels(prev => !prev);
-                        }
-                      }}
-                      title="Bật/tắt bảng thông tin từng dãy & nhà ăn hiển thị trực tiếp trên mái"
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
-                        !hideRoofs && showRoofLabels
-                          ? 'bg-sky-600 border-sky-500 text-white'
-                          : hudSubtleBtn
-                      }`}
-                    >
-                      <Tag size={11} />
-                      <span>Nhãn mái</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowFunctionalRooms(prev => !prev)}
-                      title="Bật/tắt hiển thị các Phòng chức năng & Khu chức năng trên bản đồ 3D"
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
-                        showFunctionalRooms
-                          ? 'bg-violet-600 border-violet-500 text-white'
-                          : hudSubtleBtn
-                      }`}
-                    >
-                      <Building2 size={11} />
-                      <span>
-                        Khu CN
-                        {campusTotals.functionalCount > 0 ? ` (${campusTotals.functionalCount})` : ''}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowHiddenRooms(prev => !prev)}
-                      title="Bật/tắt hiển thị mờ các phòng đang bị ẩn để dễ quan sát & khôi phục"
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
-                        showHiddenRooms && campusTotals.hiddenCount > 0
-                          ? 'bg-slate-600 border-slate-500 text-white'
-                          : showHiddenRooms
-                            ? hudSubtleBtn
-                            : 'bg-amber-500/15 border-amber-500/40 text-amber-500'
-                      }`}
-                    >
-                      {showHiddenRooms ? <Eye size={11} /> : <EyeOff size={11} />}
-                      <span>
-                        Phòng ẩn
-                        {campusTotals.hiddenCount > 0 ? ` (${campusTotals.hiddenCount})` : ''}
-                      </span>
-                    </button>
-
-                    {availableLandmarks.length > 0 && (
-                      <div className="flex items-center gap-1">
-                        <MapPin size={12} className="shrink-0 text-sky-500" />
-                        <select
-                          value={selectedLandmark?.id || ''}
-                          onChange={e => {
-                            if (e.target.value) handleJumpToLandmark(e.target.value);
-                          }}
-                          title="Bay camera tới các hạng mục hạ tầng phụ trợ Vincons (3 → 20)"
-                          className={`rounded-md border px-2 py-0.5 text-[11px] font-medium focus:outline-none max-w-[168px] ${hudSelect}`}
-                        >
-                          <option value="">Hạ tầng Vincons...</option>
-                          {availableLandmarks.map(lm => (
-                            <option key={lm.id} value={lm.id}>
-                              {lm.code} {lm.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-
                     <div className="flex items-center gap-1">
-                      <DoorOpen size={12} className="shrink-0" />
+                      <Filter size={12} className={`${hudMuted} shrink-0`} />
                       <select
-                        value=""
+                        value={selectedKtxFilter}
                         onChange={e => {
-                          const room = roomByKeyMap.get(e.target.value);
-                          if (room) handleSelectRoomOnCampus(room);
+                          setSelectedKtxFilter(e.target.value);
+                          setFocusedRoomKey(null);
                         }}
-                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium focus:outline-none max-w-[175px] ${hudSelect}`}
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-semibold focus:outline-none focus:border-blue-500 ${hudSelect}`}
                       >
-                        <option value="">Mở nhanh phòng...</option>
-                        {visibleRoomsFlat.map(r => (
-                          <option key={r.key} value={r.key}>
-                            {r.ktx} · {r.day} · {r.roomLabel}{' '}
-                            {!r.isVisible
-                              ? '[Đang ẩn]'
-                              : r.roomType === 'functional'
-                                ? '[Chức năng]'
-                                : `(${r.occupied}/${r.capacity})`}
+                        <option value="all">Tất cả KTX ({allKtxNodes.length})</option>
+                        {allKtxNodes.map(n => (
+                          <option key={n.ktx} value={n.ktx}>
+                            {n.ktx} ({n.totalRooms} phòng)
                           </option>
                         ))}
                       </select>
@@ -5288,14 +4983,579 @@ export default function Ktx3DTestClient() {
                   </div>
                 </div>
 
-                {/* Concise Free-Angle Controls Guide */}
-                <div className={`hidden sm:flex items-center justify-between text-[10px] pt-0.5 ${hudMuted}`}>
-                  <span>
-                    {navMode === 'orbit'
-                      ? 'Kéo trái: Xoay tự do 360° · Kéo phải / WASD: Di chuyển · Q/E: Xoay · R/F: Nghiêng · Nháy đúp mặt đất: Đổi tâm xoay · Cuộn: Zoom theo chuột'
-                      : 'Kéo trái / WASD: Kéo trượt mặt bằng · Kéo phải / Q/E: Xoay tự do 360° · R/F: Nghiêng · Nháy đúp mặt đất: Đổi tâm xoay · Cuộn: Zoom theo chuột'}
-                  </span>
-                </div>
+                {/* TAB 1: XEM MÀU (Color Modes + Unit X-Ray + Single-Line Active Legend) */}
+                {dockTab === 'colors' && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div
+                        className={`flex items-center gap-0.5 rounded-xl border p-0.5 text-[11px] overflow-x-auto max-w-full ${
+                          isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-900/90 border-slate-800'
+                        }`}
+                      >
+                        {(
+                          [
+                            { id: 'occupancy', label: 'Lấp đầy' },
+                            { id: 'gender', label: 'Nam / Nữ' },
+                            { id: 'contractor', label: 'Nhà thầu' },
+                            { id: 'maintenance', label: 'Sự cố & SLA' },
+                            { id: 'tam_tru', label: 'Tạm trú' },
+                            { id: 'vacant_only', label: 'Còn trống' },
+                            { id: 'overloaded_only', label: 'Quá tải' },
+                          ] as { id: CampusColorMode; label: string }[]
+                        ).map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setColorMode(opt.id);
+                              setUnitXRayFilter(null);
+                            }}
+                            className={`px-2 py-1 rounded-lg font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                              colorMode === opt.id
+                                ? opt.id === 'maintenance'
+                                  ? 'bg-orange-600 text-white'
+                                  : opt.id === 'contractor'
+                                    ? 'bg-violet-600 text-white'
+                                    : 'bg-blue-600 text-white'
+                                : `${hudMuted} hover:text-blue-500`
+                            }`}
+                          >
+                            {opt.label}
+                            {opt.id === 'maintenance' && campusTotals.maintenanceIssueRooms > 0
+                              ? ` (${campusTotals.maintenanceIssueRooms})`
+                              : ''}
+                          </button>
+                        ))}
+                      </div>
+
+                      <select
+                        value={unitXRayFilter ? `${unitXRayFilter.type}::${unitXRayFilter.value}` : ''}
+                        onChange={e => handleXRaySelectChange(e.target.value)}
+                        title="Lọc X-quang theo Tiểu đoàn hoặc Đơn vị"
+                        className={`rounded-lg border px-2 py-1 text-xs font-medium focus:outline-none focus:border-blue-500 max-w-[190px] ${
+                          colorMode === 'unit_xray'
+                            ? 'border-sky-500 ring-1 ring-sky-500/40 ' + hudSelect
+                            : hudSelect
+                        }`}
+                      >
+                        <option value="">X-quang Tiểu đoàn / ĐV...</option>
+                        {xrayOptions.platoons.length > 0 && (
+                          <optgroup label="Tiểu đoàn">
+                            {xrayOptions.platoons.map(p => (
+                              <option key={`pl-${p.value}`} value={`platoon::${p.value}`}>
+                                {p.label} ({p.count})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {xrayOptions.units.length > 0 && (
+                          <optgroup label="Đơn vị">
+                            {xrayOptions.units.map(u => (
+                              <option key={`un-${u.value}`} value={`unit::${u.value}`}>
+                                {u.label} ({u.count})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
+
+                    {/* Dynamic 1-Line Legend Matching Active Color Mode */}
+                    <div className={`flex flex-wrap items-center gap-3 text-[11px] ${hudMuted}`}>
+                      {colorMode === 'unit_xray' && unitXRayFilter ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-sky-500">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" />
+                            Có {unitXRayFilter.label} ({campusTotals.xrayMatchedRooms} phòng)
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/50" />
+                            Phòng khác
+                          </span>
+                        </>
+                      ) : colorMode === 'tam_tru' ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+                            Đủ tạm trú
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
+                            Thiếu &lt;50%
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
+                            Thiếu ≥50%
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-slate-500" />
+                            Trống
+                          </span>
+                        </>
+                      ) : colorMode === 'contractor' ? (
+                        <>
+                          {contractorLegend.length > 0 ? (
+                            contractorLegend.map(c => (
+                              <span key={c.name} className="inline-flex items-center gap-1.5">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-sm shrink-0"
+                                  style={{ backgroundColor: c.color }}
+                                />
+                                <span className="truncate max-w-[140px]">{c.name}</span>
+                                <span className="opacity-70 font-tabular">({c.roomCount}P)</span>
+                              </span>
+                            ))
+                          ) : (
+                            <span>Chưa có dữ liệu nhà thầu</span>
+                          )}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/60" />
+                            Trống
+                          </span>
+                        </>
+                      ) : colorMode === 'maintenance' ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
+                            Khẩn cấp / Quá SLA / ≥2G
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-orange-500" />
+                            Sự cố CSVC / 1G bảo trì
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/50" />
+                            Ổn định
+                          </span>
+                        </>
+                      ) : colorMode === 'gender' ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-blue-500" />
+                            Phòng Nam
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-pink-500" />
+                            Phòng Nữ
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
+                            Hỗn hợp
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-slate-500" />
+                            Trống
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-blue-500" />
+                            Phòng Nam
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-pink-500" />
+                            Phòng Nữ
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
+                            Hỗn hợp / Đầy
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
+                            Quá tải
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-slate-500" />
+                            Trống
+                          </span>
+                        </>
+                      )}
+                      {showFunctionalRooms && campusTotals.functionalCount > 0 && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-violet-500" />
+                          Chức năng ({campusTotals.functionalCount})
+                        </span>
+                      )}
+                      {showHiddenRooms && campusTotals.hiddenCount > 0 && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/40 border border-dashed border-slate-400" />
+                          Đang ẩn ({campusTotals.hiddenCount})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 2: DÃY & LỚP (Buildings, Phases, Layer Toggles & Quick Jump) */}
+                {dockTab === 'layers' && (
+                  <div className="space-y-2 text-[11px]">
+                    {visibleCampusBuildings.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleApplyPhasePreset('all')}
+                            className={`px-2 py-0.5 rounded-md border font-semibold transition-colors cursor-pointer ${
+                              !focusedBuildingKey && activePhasePreset === 'all'
+                                ? 'bg-blue-600 border-blue-500 text-white'
+                                : hudSubtleBtn
+                            }`}
+                          >
+                            Toàn khu
+                          </button>
+
+                          {visibleCampusBuildings.length >= 4 &&
+                            phaseSplit.phase1.length > 0 &&
+                            phaseSplit.phase2.length > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyPhasePreset('phase1')}
+                                  className={`px-2 py-0.5 rounded-md border font-semibold transition-colors cursor-pointer ${
+                                    activePhasePreset === 'phase1'
+                                      ? 'bg-sky-600 border-sky-500 text-white'
+                                      : hudSubtleBtn
+                                  }`}
+                                >
+                                  GĐ 1 (1–3)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyPhasePreset('phase2')}
+                                  className={`px-2 py-0.5 rounded-md border font-semibold transition-colors cursor-pointer ${
+                                    activePhasePreset === 'phase2'
+                                      ? 'bg-sky-600 border-sky-500 text-white'
+                                      : hudSubtleBtn
+                                  }`}
+                                >
+                                  GĐ 2 (4–6)
+                                </button>
+                              </>
+                            )}
+
+                          {visibleCampusBuildings.map(bld => {
+                            const isHidden = hiddenBuildingSet.has(bld.key);
+                            const isFocused = focusedBuildingKey === bld.key;
+                            return (
+                              <div
+                                key={bld.key}
+                                className={`inline-flex items-center rounded-md border overflow-hidden transition-colors ${
+                                  isFocused
+                                    ? 'bg-blue-600 border-blue-500 text-white shadow-sm'
+                                    : isHidden
+                                      ? isLight
+                                        ? 'bg-slate-100/70 border-slate-300 text-slate-400'
+                                        : 'bg-slate-900/70 border-slate-800 text-slate-500'
+                                      : hudSubtleBtn
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleFocusBuilding(bld)}
+                                  className={`px-2 py-0.5 font-semibold cursor-pointer ${
+                                    isHidden ? 'line-through opacity-75' : ''
+                                  }`}
+                                >
+                                  {bld.day}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleToggleBuildingVisibility(bld);
+                                  }}
+                                  title={isHidden ? `Hiện lại ${bld.day}` : `Ẩn ${bld.day}`}
+                                  aria-label={isHidden ? `Hiện ${bld.day}` : `Ẩn ${bld.day}`}
+                                  className={`px-1.5 py-0.5 border-l cursor-pointer ${
+                                    isFocused
+                                      ? 'border-blue-400/50 hover:bg-blue-700'
+                                      : isLight
+                                        ? 'border-slate-300/80 hover:bg-slate-200'
+                                        : 'border-slate-700/80 hover:bg-slate-700'
+                                  }`}
+                                >
+                                  {isHidden ? <EyeOff size={11} /> : <Eye size={11} />}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                          {focusedBuilding && visibleCampusBuildings.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleIsolateBuilding(focusedBuilding)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold transition-colors cursor-pointer ${
+                                isFocusedBuildingIsolated
+                                  ? 'bg-emerald-600 border-emerald-500 text-white'
+                                  : 'bg-blue-600/20 border-blue-500/45 text-blue-400 hover:bg-blue-600/30'
+                              }`}
+                            >
+                              {isFocusedBuildingIsolated ? <Eye size={11} /> : <EyeOff size={11} />}
+                              <span>{isFocusedBuildingIsolated ? 'Hiện hết' : 'Cô lập dãy'}</span>
+                            </button>
+                          )}
+                          {hiddenVisibleBuildingsCount > 0 && !isFocusedBuildingIsolated && (
+                            <button
+                              type="button"
+                              onClick={handleShowAllBuildings}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/45 bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 font-semibold cursor-pointer"
+                            >
+                              <Eye size={11} />
+                              <span>Hiện tất cả ({hiddenVisibleBuildingsCount} ẩn)</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Layer Toggles & Quick Jump Dropdowns */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {hasStaffAssignedBlocks && (
+                          <button
+                            type="button"
+                            onClick={() => setAssignedOnlyFilter(prev => !prev)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                              assignedOnlyFilter
+                                ? 'bg-emerald-600 border-emerald-500 text-white'
+                                : hudSubtleBtn
+                            }`}
+                          >
+                            <ShieldCheck size={11} />
+                            <span>Dãy phụ trách</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (hideRoofs) {
+                              setHideRoofs(false);
+                              setShowRoofLabels(true);
+                            } else {
+                              setShowRoofLabels(prev => !prev);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                            !hideRoofs && showRoofLabels
+                              ? 'bg-sky-600 border-sky-500 text-white'
+                              : hudSubtleBtn
+                          }`}
+                        >
+                          <Tag size={11} />
+                          <span>Nhãn mái</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowFunctionalRooms(prev => !prev)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                            showFunctionalRooms
+                              ? 'bg-violet-600 border-violet-500 text-white'
+                              : hudSubtleBtn
+                          }`}
+                        >
+                          <Building2 size={11} />
+                          <span>
+                            Khu CN
+                            {campusTotals.functionalCount > 0 ? ` (${campusTotals.functionalCount})` : ''}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowHiddenRooms(prev => !prev)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                            showHiddenRooms && campusTotals.hiddenCount > 0
+                              ? 'bg-slate-600 border-slate-500 text-white'
+                              : showHiddenRooms
+                                ? hudSubtleBtn
+                                : 'bg-amber-500/15 border-amber-500/40 text-amber-500'
+                          }`}
+                        >
+                          {showHiddenRooms ? <Eye size={11} /> : <EyeOff size={11} />}
+                          <span>
+                            Phòng ẩn
+                            {campusTotals.hiddenCount > 0 ? ` (${campusTotals.hiddenCount})` : ''}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {availableLandmarks.length > 0 && (
+                          <div className="flex items-center gap-1">
+                            <MapPin size={12} className="shrink-0 text-sky-500" />
+                            <select
+                              value={selectedLandmark?.id || ''}
+                              onChange={e => {
+                                if (e.target.value) handleJumpToLandmark(e.target.value);
+                              }}
+                              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium focus:outline-none max-w-[168px] ${hudSelect}`}
+                            >
+                              <option value="">Hạ tầng Vincons...</option>
+                              {availableLandmarks.map(lm => (
+                                <option key={lm.id} value={lm.id}>
+                                  {lm.code} {lm.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-1">
+                          <DoorOpen size={12} className="shrink-0" />
+                          <select
+                            value=""
+                            onChange={e => {
+                              const room = roomByKeyMap.get(e.target.value);
+                              if (room) handleSelectRoomOnCampus(room);
+                            }}
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium focus:outline-none max-w-[175px] ${hudSelect}`}
+                          >
+                            <option value="">Mở nhanh phòng...</option>
+                            {visibleRoomsFlat.map(r => (
+                              <option key={r.key} value={r.key}>
+                                {r.ktx} · {r.day} · {r.roomLabel}{' '}
+                                {!r.isVisible
+                                  ? '[Đang ẩn]'
+                                  : r.roomType === 'functional'
+                                    ? '[Chức năng]'
+                                    : `(${r.occupied}/${r.capacity})`}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 3: GÓC NHÌN (Camera Orbit/Pan, Compass, Presets, Zoom & Shortcuts) */}
+                {dockTab === 'camera' && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div
+                          className={`flex items-center gap-0.5 rounded-lg border p-0.5 text-[11px] ${
+                            isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-900/90 border-slate-800'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setNavMode('orbit')}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
+                              navMode === 'orbit'
+                                ? 'bg-blue-600 text-white'
+                                : `${hudMuted} hover:text-blue-500`
+                            }`}
+                          >
+                            <Orbit size={11} />
+                            <span>Xoay 360°</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNavMode('pan')}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
+                              navMode === 'pan'
+                                ? 'bg-blue-600 text-white'
+                                : `${hudMuted} hover:text-blue-500`
+                            }`}
+                          >
+                            <Hand size={11} />
+                            <span>Kéo trượt</span>
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => viewportRef.current?.resetNorth()}
+                          title="La bàn hướng nhìn — Bấm để xoay thẳng hướng Bắc (0°)"
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-mono font-semibold font-tabular cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          <Compass
+                            size={12}
+                            className="text-sky-500 transition-transform duration-150"
+                            style={{ transform: `rotate(${-compassHeading}deg)` }}
+                          />
+                          <span>{compassHeading}°</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => viewportRef.current?.orbitStep(-45, 0)}
+                          title="Xoay trái 45° (Q)"
+                          className={`p-1.5 rounded-lg border cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          <RotateCcw size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => viewportRef.current?.orbitStep(45, 0)}
+                          title="Xoay phải 45° (E)"
+                          className={`p-1.5 rounded-lg border cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          <RotateCw size={12} />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            { id: 'overview', label: '3/4' },
+                            { id: 'top', label: 'Trên cao' },
+                            { id: 'low', label: 'Góc thấp' },
+                          ] as { id: CameraPreset; label: string }[]
+                        ).map(cam => (
+                          <button
+                            key={cam.id}
+                            type="button"
+                            onClick={() => triggerCameraPreset(cam.id)}
+                            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${hudSubtleBtn}`}
+                          >
+                            {cam.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => triggerZoom(0.78)}
+                          title="Phóng to (+)"
+                          className={`p-1.5 rounded-lg border cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          <ZoomIn size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => triggerZoom(1.28)}
+                          title="Thu nhỏ (-)"
+                          className={`p-1.5 rounded-lg border cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          <ZoomOut size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFocusedRoomKey(null);
+                            setFocusedBuildingKey(null);
+                            setSelectedLandmark(null);
+                            triggerCameraPreset('overview');
+                          }}
+                          title="Đặt lại toàn cảnh mặc định (0)"
+                          className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${hudSubtleBtn}`}
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className={`hidden sm:flex items-center justify-between text-[10px] ${hudMuted}`}>
+                      <span>
+                        {navMode === 'orbit'
+                          ? 'Kéo trái: Xoay 360° · Kéo phải / WASD: Di chuyển · Q/E: Xoay · R/F: Nghiêng · Nháy đúp đất: Đổi tâm · H: Ẩn/Hiện thanh'
+                          : 'Kéo trái / WASD: Kéo mặt bằng · Kéo phải / Q/E: Xoay 360° · R/F: Nghiêng · Nháy đúp đất: Đổi tâm · H: Ẩn/Hiện thanh'}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </>
             ) : (
               <>

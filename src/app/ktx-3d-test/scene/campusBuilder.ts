@@ -49,6 +49,14 @@ export interface InfrastructureVisualHandle {
   cameraOffset: THREE.Vector3;
 }
 
+export interface FunctionalZoneTransform {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  rotationDeg: number;
+}
+
 export interface CampusBuildResult {
   group: THREE.Group;
   roofsGroup: THREE.Group;
@@ -62,6 +70,7 @@ export interface CampusBuildResult {
   functionalLookup: Map<string, FunctionalAreaNode>;
   buildingVisuals: Map<string, BuildingVisualHandle>;
   infrastructureVisuals: Map<string, InfrastructureVisualHandle>;
+  functionalZoneTransforms?: Record<string, FunctionalZoneTransform>;
   boundsCenter: THREE.Vector3;
   boundsRadius: number;
 }
@@ -408,34 +417,46 @@ export function applyCampusColorMode(
   unitFilter: UnitXRayFilter | null,
   theme: SceneTheme,
   assignedOnly = false,
-  focusedBuildingKey: string | null = null
+  focusedBuildingKey: string | null = null,
+  swapSourceRoomKey: string | null = null
 ): void {
+  const swapSourceHandle = swapSourceRoomKey ? roomVisuals.get(swapSourceRoomKey) : null;
+  const swapSourceBldKey = swapSourceHandle
+    ? `${swapSourceHandle.room.ktx}||${swapSourceHandle.room.day}`
+    : null;
+
   roomVisuals.forEach((handle, key) => {
     const spec = resolveRoomColor(handle.room, mode, unitFilter, theme, assignedOnly);
     const isHovered = key === hoveredKey;
     const isFocused = key === focusedKey;
+    const isSwapSource = Boolean(swapSourceRoomKey && key === swapSourceRoomKey);
     const roomBldKey = `${handle.room.ktx}||${handle.room.day}`;
-    const isOtherBuildingDimmed = Boolean(focusedBuildingKey && roomBldKey !== focusedBuildingKey);
+    const isSwapOtherBuildingDimmed = Boolean(swapSourceBldKey && roomBldKey !== swapSourceBldKey);
+    const isOtherBuildingDimmed =
+      isSwapOtherBuildingDimmed || Boolean(focusedBuildingKey && roomBldKey !== focusedBuildingKey);
     const isFocusedBuilding = Boolean(focusedBuildingKey && roomBldKey === focusedBuildingKey);
 
     const effectiveOpacity =
-      isHovered || isFocused
+      isSwapSource || isHovered || isFocused
         ? 1
         : isOtherBuildingDimmed
           ? Math.min(spec.opacity, theme === 'light' ? 0.24 : 0.18)
           : spec.opacity;
 
-    handle.bodyMat.color.setHex(spec.color);
+    handle.bodyMat.color.setHex(isSwapSource ? 0xf59e0b : spec.color);
     handle.bodyMat.opacity = effectiveOpacity;
     handle.bodyMat.transparent = effectiveOpacity < 0.99;
     handle.bodyMat.depthWrite = effectiveOpacity >= 0.99;
 
-    if (isFocused) {
+    if (isSwapSource) {
+      handle.bodyMat.emissive.setHex(0xf59e0b);
+      handle.bodyMat.emissiveIntensity = 0.78;
+    } else if (isFocused) {
       handle.bodyMat.emissive.setHex(0x38bdf8);
       handle.bodyMat.emissiveIntensity = 0.65;
     } else if (isHovered) {
-      handle.bodyMat.emissive.setHex(0x7dd3fc);
-      handle.bodyMat.emissiveIntensity = 0.48;
+      handle.bodyMat.emissive.setHex(swapSourceBldKey && !isSwapOtherBuildingDimmed ? 0xfbbf24 : 0x7dd3fc);
+      handle.bodyMat.emissiveIntensity = 0.52;
     } else if (isOtherBuildingDimmed) {
       handle.bodyMat.emissive.setHex(0x000000);
       handle.bodyMat.emissiveIntensity = 0;
@@ -453,10 +474,22 @@ export function applyCampusColorMode(
       handle.room.roomType === 'accommodation' &&
       handle.room.capacity > 0 &&
       handle.room.occupied === handle.room.capacity;
-    const stripHex = isFocused || isHovered ? 0x7dd3fc : isFullNormal ? PALETTE.full : spec.color;
+    const stripHex = isSwapSource
+      ? 0xfde047
+      : isFocused || isHovered
+        ? 0x7dd3fc
+        : isFullNormal
+          ? PALETTE.full
+          : spec.color;
     handle.stripMat.color.setHex(stripHex);
     handle.stripMat.emissive.setHex(
-      isFocused || isHovered ? 0x38bdf8 : isOtherBuildingDimmed ? 0x000000 : stripHex
+      isSwapSource
+        ? 0xf59e0b
+        : isFocused || isHovered
+          ? 0x38bdf8
+          : isOtherBuildingDimmed
+            ? 0x000000
+            : stripHex
     );
     handle.stripMat.emissiveIntensity =
       isFocused || isHovered

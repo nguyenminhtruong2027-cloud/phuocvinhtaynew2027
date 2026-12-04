@@ -53,6 +53,8 @@ export const AUDIT_ACTION_META: Record<AuditAction, AuditActionMeta> = {
   SWAP_BEDS: { action: 'SWAP_BEDS', labelVi: 'Hoán đổi giường 2 công nhân', shortVi: 'Hoán đổi giường', category: 'bed', severity: 'warning' },
   RESERVE_BED: { action: 'RESERVE_BED', labelVi: 'Đặt giữ chỗ giường cho đoàn', shortVi: 'Giữ chỗ giường', category: 'bed', severity: 'normal' },
   CANCEL_RESERVE_BED: { action: 'CANCEL_RESERVE_BED', labelVi: 'Hủy giữ chỗ giường', shortVi: 'Hủy giữ chỗ', category: 'bed', severity: 'normal' },
+  SHIFT_HANDOVER_CREATE: { action: 'SHIFT_HANDOVER_CREATE', labelVi: 'Lập biên bản giao ca 24/7', shortVi: 'Giao ca 24/7', category: 'facility', severity: 'normal' },
+  SHIFT_HANDOVER_ACK: { action: 'SHIFT_HANDOVER_ACK', labelVi: 'Ký xác nhận nhận ca trực', shortVi: 'Nhận ca 24/7', category: 'facility', severity: 'normal' },
 };
 
 export const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all' | 'anomaly'>, AuditAction[]> = {
@@ -67,6 +69,8 @@ export const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all' | 'anomaly'>,
     'MAINTENANCE_TICKET_UPDATE',
     'MAINTENANCE_TICKET_RESOLVE',
     'MAINTENANCE_TICKET_DELETE',
+    'SHIFT_HANDOVER_CREATE',
+    'SHIFT_HANDOVER_ACK',
   ],
   account: ['USER_PASSWORD_RESET', 'AUDIT_ARCHIVE_PURGE', 'SYSTEM_BACKUP', 'SYSTEM_RESTORE'],
 };

@@ -46,6 +46,10 @@ export interface Ktx3DViewportHandle {
     string,
     { x: number; z: number; rotationDeg: number }
   >;
+  getBuiltFunctionalZonePositions: () => Record<
+    string,
+    { x: number; z: number; rotationDeg: number }
+  >;
 }
 
 interface Ktx3DViewportProps {
@@ -60,6 +64,7 @@ interface Ktx3DViewportProps {
   assignedOnlyFilter: boolean;
   focusedRoomKey: string | null;
   focusedBuildingKey: string | null;
+  swapSourceRoomKey?: string | null;
   hiddenBuildingKeys: string[];
   hideRoofs: boolean;
   showRoofLabels?: boolean;
@@ -176,6 +181,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     assignedOnlyFilter,
     focusedRoomKey,
     focusedBuildingKey,
+    swapSourceRoomKey = null,
     hiddenBuildingKeys,
     hideRoofs,
     showRoofLabels = true,
@@ -241,6 +247,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     assignedOnlyFilter,
     focusedRoomKey,
     focusedBuildingKey,
+    swapSourceRoomKey,
     hideRoofs,
     showRoofLabels,
     showFunctionalRooms,
@@ -257,6 +264,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     assignedOnlyFilter,
     focusedRoomKey,
     focusedBuildingKey,
+    swapSourceRoomKey,
     hideRoofs,
     showRoofLabels,
     showFunctionalRooms,
@@ -287,6 +295,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     functionalLookup: Map<string, FunctionalAreaNode>;
     buildingVisuals: Map<string, BuildingVisualHandle>;
     infrastructureVisuals: Map<string, InfrastructureVisualHandle>;
+    functionalZoneTransforms: Record<string, { x: number; z: number; rotationDeg: number }>;
     bedVisuals: Map<string, BedVisualHandle>;
     boundsCenter: THREE.Vector3;
     boundsRadius: number;
@@ -374,6 +383,11 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
           };
         });
         return result;
+      },
+      getBuiltFunctionalZonePositions: () => {
+        const eng = engineRef.current;
+        if (!eng) return {};
+        return { ...eng.functionalZoneTransforms };
       },
     }),
     []
@@ -753,7 +767,8 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
             stateRef.current.unitXRayFilter,
             stateRef.current.sceneTheme,
             stateRef.current.assignedOnlyFilter,
-            stateRef.current.focusedBuildingKey
+            stateRef.current.focusedBuildingKey,
+            stateRef.current.swapSourceRoomKey
           );
           requestRender();
         }
@@ -869,7 +884,8 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
           stateRef.current.unitXRayFilter,
           stateRef.current.sceneTheme,
           stateRef.current.assignedOnlyFilter,
-          stateRef.current.focusedBuildingKey
+          stateRef.current.focusedBuildingKey,
+          stateRef.current.swapSourceRoomKey
         );
         requestRender();
       }
@@ -1041,6 +1057,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
       functionalLookup: new Map(),
       buildingVisuals: new Map(),
       infrastructureVisuals: new Map(),
+      functionalZoneTransforms: {},
       bedVisuals: new Map(),
       boundsCenter: new THREE.Vector3(0, 1, 0),
       boundsRadius: 20,
@@ -1196,6 +1213,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
       eng.functionalLookup = built.functionalLookup;
       eng.buildingVisuals = built.buildingVisuals;
       eng.infrastructureVisuals = built.infrastructureVisuals;
+      eng.functionalZoneTransforms = built.functionalZoneTransforms || {};
       eng.boundsCenter.copy(built.boundsCenter);
       eng.boundsRadius = built.boundsRadius;
 
@@ -1225,7 +1243,8 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
         stateRef.current.unitXRayFilter,
         sceneTheme,
         stateRef.current.assignedOnlyFilter,
-        stateRef.current.focusedBuildingKey
+        stateRef.current.focusedBuildingKey,
+        stateRef.current.swapSourceRoomKey
       );
 
       if (shouldResetCamera) {
@@ -1345,7 +1364,8 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
       unitXRayFilter,
       sceneTheme,
       assignedOnlyFilter,
-      focusedBuildingKey
+      focusedBuildingKey,
+      swapSourceRoomKey
     );
     eng.requestRender();
   }, [
@@ -1354,6 +1374,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     assignedOnlyFilter,
     focusedRoomKey,
     focusedBuildingKey,
+    swapSourceRoomKey,
     viewLevel,
     sceneTheme,
   ]);

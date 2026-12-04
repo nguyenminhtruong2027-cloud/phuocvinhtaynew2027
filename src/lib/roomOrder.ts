@@ -176,14 +176,16 @@ export async function resetBuildingRoomOrder(
 
 /**
  * Comparator for two rooms within the same (ktx, day).
- * Respects saved custom order first, falling back to naturalSortCompare.
+ * Respects saved custom order first; when no custom order is saved, places functional rooms
+ * at the head of the row before accommodation rooms (Phòng 1, 2, 3...) via naturalSortCompare.
  */
 export function compareRoomsInBuilding(
   ktx: string,
   day: string,
   roomA: string,
   roomB: string,
-  orderMap: RoomOrderMap
+  orderMap: RoomOrderMap,
+  roomTypes?: { a?: 'accommodation' | 'functional'; b?: 'accommodation' | 'functional' }
 ): number {
   const list = orderMap[makeBuildingOrderKey(ktx, day)];
   if (list && list.length > 0) {
@@ -197,7 +199,38 @@ export function compareRoomsInBuilding(
       return 1;
     }
   }
+  if (roomTypes) {
+    const aFunc = roomTypes.a === 'functional' ? 0 : 1;
+    const bFunc = roomTypes.b === 'functional' ? 0 : 1;
+    if (aFunc !== bFunc) return aFunc - bFunc;
+  }
   return naturalSortCompare(roomA || '', roomB || '');
+}
+
+/**
+ * Swaps two rooms in-place within a building's room sequence (used by 3D Click-to-Swap).
+ */
+export function swapRoomsInSequence(
+  currentRooms: string[],
+  roomA: string,
+  roomB: string
+): string[] {
+  const normList: string[] = [];
+  const seen = new Set<string>();
+  for (const r of currentRooms) {
+    const n = normalizeRoomLabel(r);
+    if (!n || seen.has(n)) continue;
+    seen.add(n);
+    normList.push(n);
+  }
+  const idxA = normList.indexOf(normalizeRoomLabel(roomA));
+  const idxB = normList.indexOf(normalizeRoomLabel(roomB));
+  if (idxA === -1 || idxB === -1 || idxA === idxB) return normList;
+  const next = [...normList];
+  const tmp = next[idxA];
+  next[idxA] = next[idxB];
+  next[idxB] = tmp;
+  return next;
 }
 
 /**
