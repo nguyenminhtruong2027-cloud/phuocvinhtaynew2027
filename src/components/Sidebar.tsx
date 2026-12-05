@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard, Users, Users2, ChevronLeft, ChevronRight, LogOut, BarChart2,
-  ClipboardList, ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, ShieldAlert, Search, Box, Wrench, Wand2
+  ClipboardList, ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, ShieldAlert, Search, Box, Wrench, Wand2, Database
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
@@ -51,6 +51,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'nav-security', label: 'An Ninh & Kỷ Luật', href: '/security', icon: ShieldAlert, group: 'operations' },
   { id: 'nav-user-mgmt', label: 'Quản Lý Tài Khoản', href: '/user-management', icon: UserCog, adminOnly: true, group: 'admin' },
   { id: 'nav-audit', label: 'Nhật Ký Hệ Thống', href: '/audit-log', icon: ClipboardList, adminOnly: true, group: 'admin' },
+  { id: 'nav-db-health', label: 'Sức Khỏe CSDL', href: '/db-health', icon: Database, adminOnly: true, group: 'admin' },
 ];
 
 const TECHNICIAN_NAV_IDS = new Set(['nav-maintenance', 'nav-ktx-3d', 'nav-facilities', 'nav-shift-handover']);

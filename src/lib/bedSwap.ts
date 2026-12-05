@@ -68,7 +68,70 @@ export async function swapWorkerBeds(
     };
   }
 
-  // Step 1: Temporarily clear worker references on both beds so no unique constraint conflict occurs
+  const buildSuccessResult = (): BedSwapResult => {
+    const locA = formatSlotShort(workerA);
+    const locB = formatSlotShort(workerB);
+    const summaryText = `Hoán đổi giường: ${workerA.hoVaTen} (${locA}) ⇄ ${workerB.hoVaTen} (${locB})`;
+    const auditDetailJson = JSON.stringify({
+      event: 'SWAP_BEDS',
+      worker_a: {
+        id: workerA.id,
+        ho_va_ten: workerA.hoVaTen,
+        ma_nv: workerA.maNV || '',
+        from: locA,
+        to: locB,
+      },
+      worker_b: {
+        id: workerB.id,
+        ho_va_ten: workerB.hoVaTen,
+        ma_nv: workerB.maNV || '',
+        from: locB,
+        to: locA,
+      },
+      ho_va_ten: `${workerA.hoVaTen} ⇄ ${workerB.hoVaTen}`,
+      before: `${workerA.hoVaTen}: ${locA} | ${workerB.hoVaTen}: ${locB}`,
+      after: `${workerA.hoVaTen}: ${locB} | ${workerB.hoVaTen}: ${locA}`,
+      is_swap: true,
+      summary: summaryText,
+    });
+    return { ok: true, summaryText, auditDetailJson };
+  };
+
+  // Primary path: Single atomic row-locked PostgreSQL transaction RPC
+  const { data: rpcData, error: rpcErr } = await supabase.rpc('swap_worker_beds_atomic', {
+    p_worker_a_id: workerA.id,
+    p_worker_b_id: workerB.id,
+  });
+
+  const isMissingRpc =
+    rpcErr &&
+    (rpcErr.code === 'PGRST202' ||
+      rpcErr.code === '42883' ||
+      String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
+
+  if (!rpcErr && rpcData && typeof rpcData === 'object') {
+    const res = rpcData as { ok?: boolean; error?: string };
+    if (res.ok) {
+      return buildSuccessResult();
+    }
+    return {
+      ok: false,
+      error: res.error || 'Hoán đổi giường thất bại.',
+      summaryText: '',
+      auditDetailJson: '',
+    };
+  }
+
+  if (!isMissingRpc && rpcErr) {
+    return {
+      ok: false,
+      error: `Hoán đổi thất bại: ${rpcErr.message}`,
+      summaryText: '',
+      auditDetailJson: '',
+    };
+  }
+
+  // Legacy fallback if comprehensive DB migration hasn't been applied yet
   const { error: clearErr } = await supabase
     .from('beds')
     .update({ status: 'empty', worker_id: null, ma_nv: null, ho_va_ten: null })
@@ -109,7 +172,6 @@ export async function swapWorkerBeds(
   const [resA, resB] = await Promise.all([updateA, updateB]);
 
   if (resA.error || resB.error) {
-    // Attempt rollback of whichever succeeded
     if (!resA.error && resB.error) {
       await supabase
         .from('workers')
@@ -145,31 +207,5 @@ export async function swapWorkerBeds(
   // Step 3: Reconcile `beds` table so both bed rows reflect their swapped occupants accurately
   await reconcileBedsWithWorkers(supabase);
 
-  const locA = formatSlotShort(workerA);
-  const locB = formatSlotShort(workerB);
-  const summaryText = `Hoán đổi giường: ${workerA.hoVaTen} (${locA}) ⇄ ${workerB.hoVaTen} (${locB})`;
-  const auditDetailJson = JSON.stringify({
-    event: 'SWAP_BEDS',
-    worker_a: {
-      id: workerA.id,
-      ho_va_ten: workerA.hoVaTen,
-      ma_nv: workerA.maNV || '',
-      from: locA,
-      to: locB,
-    },
-    worker_b: {
-      id: workerB.id,
-      ho_va_ten: workerB.hoVaTen,
-      ma_nv: workerB.maNV || '',
-      from: locB,
-      to: locA,
-    },
-    ho_va_ten: `${workerA.hoVaTen} ⇄ ${workerB.hoVaTen}`,
-    before: `${workerA.hoVaTen}: ${locA} | ${workerB.hoVaTen}: ${locB}`,
-    after: `${workerA.hoVaTen}: ${locB} | ${workerB.hoVaTen}: ${locA}`,
-    is_swap: true,
-    summary: summaryText,
-  });
-
-  return { ok: true, summaryText, auditDetailJson };
+  return buildSuccessResult();
 }

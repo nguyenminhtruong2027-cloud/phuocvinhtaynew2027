@@ -278,16 +278,38 @@ export default function AttendancePage() {
     const load = async () => {
       setSessionLoading(true);
       try {
-        const { data, error } = await supabase
-          .from('attendance_sessions')
-          .select('id, session_date, is_active, zone_ktx, zone_day, zone_phong')
-          .eq('session_date', sessionDate)
-          .eq('zone_ktx', zoneKtx)
-          .eq('zone_day', zoneDay)
-          .eq('zone_phong', zonePhong)
-          .maybeSingle();
-        if (!error && data) setSession(data as SessionInfo);
-        else setSession(null);
+        const { data: rpcRows, error: rpcErr } = await supabase.rpc('lookup_attendance_session_public', {
+          p_session_date: sessionDate,
+          p_zone_ktx: zoneKtx,
+          p_zone_day: zoneDay,
+          p_zone_phong: zonePhong,
+        });
+        const isMissingRpc =
+          rpcErr &&
+          (rpcErr.code === 'PGRST202' ||
+            rpcErr.code === '42883' ||
+            String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
+
+        if (!rpcErr) {
+          const first = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+          setSession(first ? (first as SessionInfo) : null);
+          return;
+        }
+
+        if (isMissingRpc) {
+          const { data, error } = await supabase
+            .from('attendance_sessions')
+            .select('id, session_date, is_active, zone_ktx, zone_day, zone_phong')
+            .eq('session_date', sessionDate)
+            .eq('zone_ktx', zoneKtx)
+            .eq('zone_day', zoneDay)
+            .eq('zone_phong', zonePhong)
+            .maybeSingle();
+          if (!error && data) setSession(data as SessionInfo);
+          else setSession(null);
+        } else {
+          setSession(null);
+        }
       } catch {
         setSession(null);
       } finally {
@@ -444,7 +466,56 @@ export default function AttendancePage() {
 
       const finalMaNv = (wInfo.ma_nv || trimmedCode).trim();
 
-      // Check for duplicate check-in
+      // Primary path: secure zero-PII SECURITY DEFINER RPC (works even with locked RLS)
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('submit_public_attendance_checkin', {
+        p_session_id: session.id,
+        p_ma_nv: finalMaNv,
+        p_ho_va_ten: wInfo.ho_va_ten || hoVaTen.trim(),
+        p_ktx: wInfo.ktx || '',
+        p_day: wInfo.day || '',
+        p_phong_so: wInfo.phong_so || '',
+      });
+
+      const isMissingRpc =
+        rpcErr &&
+        (rpcErr.code === 'PGRST202' ||
+          rpcErr.code === '42883' ||
+          String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
+
+      if (!rpcErr && rpcRes && typeof rpcRes === 'object') {
+        const resObj = rpcRes as {
+          ok?: boolean;
+          already_checked_in?: boolean;
+          checked_in_at?: string;
+          error?: string;
+        };
+        if (!resObj.ok) {
+          setErrorMsg(resObj.error || 'Không thể ghi nhận điểm danh.');
+          setPageState('error');
+          return;
+        }
+        const timeStr = new Date(resObj.checked_in_at || Date.now()).toLocaleTimeString('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        setWorkerInfo(wInfo);
+        if (resObj.already_checked_in) {
+          setAlreadyCheckedInTime(timeStr);
+          setPageState('already_checked_in');
+        } else {
+          setCheckedInTime(timeStr);
+          setPageState('success');
+        }
+        return;
+      }
+
+      if (!isMissingRpc && rpcErr) {
+        setErrorMsg(rpcErr.message || 'Không thể ghi nhận điểm danh.');
+        setPageState('error');
+        return;
+      }
+
+      // Legacy fallback before comprehensive DB migration is applied
       const { data: existingRecord } = await supabase
         .from('attendance_records')
         .select('id, checked_in_at, status')

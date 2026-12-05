@@ -33,6 +33,7 @@ import {
   RotateCcw,
   ClipboardCheck,
   Wand2,
+  Database,
 } from 'lucide-react';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
@@ -370,6 +371,14 @@ export default function CommandPalette() {
           sublabel: 'Audit Log truy vết thao tác',
           icon: ClipboardList,
           onSelect: () => navigate('/audit-log'),
+        },
+        {
+          id: 'route-db-health',
+          group: 'route',
+          label: 'Trung Tâm Sức Khỏe CSDL',
+          sublabel: 'Kiểm toán bảo mật RLS, sửa lệch giường, Snapshot ngày & Lịch sử lưu trú',
+          icon: Database,
+          onSelect: () => navigate('/db-health'),
         }
       );
     }

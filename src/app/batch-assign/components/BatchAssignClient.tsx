@@ -505,42 +505,69 @@ export default function BatchAssignClient() {
     let failCount = 0;
 
     try {
-      for (let i = 0; i < assignedItems.length; i++) {
-        const item = assignedItems[i];
-        const a = item.assigned!;
-        const prevWorker = workerById.get(item.workerId);
-        setCommitProgress(`Đang đồng bộ ${i + 1}/${assignedItems.length} giường...`);
+      setCommitProgress(`Đang đồng bộ nguyên tử ${assignedItems.length} công nhân...`);
+      const rpcPayload = assignedItems.map(item => ({
+        worker_id: item.workerId,
+        ktx: item.assigned!.ktx,
+        day: item.assigned!.day,
+        phong_so: item.assigned!.room,
+        giuong: item.assigned!.bed,
+      }));
 
-        const { error } = await supabase
-          .from('workers')
-          .update({
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('batch_assign_workers_atomic', {
+        p_assignments: rpcPayload,
+      });
+
+      const isMissingRpc =
+        rpcErr &&
+        (rpcErr.code === 'PGRST202' ||
+          rpcErr.code === '42883' ||
+          String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
+
+      if (!rpcErr && rpcRes && typeof rpcRes === 'object' && (rpcRes as { ok?: boolean }).ok) {
+        successCount = Number((rpcRes as { assigned_count?: number }).assigned_count ?? assignedItems.length);
+      } else if (!isMissingRpc && rpcErr) {
+        toast.error(rpcErr.message || 'Xếp phòng hàng loạt bị hủy để bảo toàn dữ liệu.');
+        return;
+      } else {
+        // Fallback when atomic RPC migration hasn't been executed yet
+        for (let i = 0; i < assignedItems.length; i++) {
+          const item = assignedItems[i];
+          const a = item.assigned!;
+          const prevWorker = workerById.get(item.workerId);
+          setCommitProgress(`Đang đồng bộ ${i + 1}/${assignedItems.length} giường...`);
+
+          const { error } = await supabase
+            .from('workers')
+            .update({
+              ktx: a.ktx,
+              day: a.day,
+              phong_so: a.room,
+              giuong: a.bed,
+              khoa_tra_cuu: `${a.ktx}|${a.day}|${a.room}`,
+            })
+            .eq('id', item.workerId);
+
+          if (error) {
+            failCount++;
+            console.warn('[batch-assign] worker update failed:', item.workerName, error.message);
+            continue;
+          }
+
+          const nextWorkerPayload: Worker = {
+            ...(prevWorker || ({} as Worker)),
+            id: item.workerId,
+            maNV: prevWorker?.maNV || item.maNV || '',
+            hoVaTen: item.workerName,
             ktx: a.ktx,
             day: a.day,
-            phong_so: a.room,
+            phongSo: a.room,
             giuong: a.bed,
-            khoa_tra_cuu: `${a.ktx}|${a.day}|${a.room}`,
-          })
-          .eq('id', item.workerId);
+          };
+          await syncBedForWorkerSave(supabase, prevWorker, nextWorkerPayload);
 
-        if (error) {
-          failCount++;
-          console.warn('[batch-assign] worker update failed:', item.workerName, error.message);
-          continue;
+          successCount++;
         }
-
-        const nextWorkerPayload: Worker = {
-          ...(prevWorker || ({} as Worker)),
-          id: item.workerId,
-          maNV: prevWorker?.maNV || item.maNV || '',
-          hoVaTen: item.workerName,
-          ktx: a.ktx,
-          day: a.day,
-          phongSo: a.room,
-          giuong: a.bed,
-        };
-        await syncBedForWorkerSave(supabase, prevWorker, nextWorkerPayload);
-
-        successCount++;
       }
 
       if (successCount > 0) {

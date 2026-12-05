@@ -68,7 +68,12 @@ export default function QuickReentryModal({ activeWorkers, onSelectReentry, onCl
       setLoading(true);
       try {
         const supabase = createClient();
-        const [delRes, blRes] = await Promise.all([
+        const [historyRes, delRes, blRes] = await Promise.all([
+          supabase
+            .from('worker_stay_history')
+            .select('*')
+            .order('archived_at', { ascending: false })
+            .limit(300),
           supabase
             .from('worker_deletion_log')
             .select('*')
@@ -82,37 +87,48 @@ export default function QuickReentryModal({ activeWorkers, onSelectReentry, onCl
 
         const seen = new Map<string, FormerWorkerEntry>();
 
-        // 1. From worker_deletion_log
+        const pushArchiveRow = (row: Record<string, unknown>, dateField: 'archived_at' | 'deleted_at') => {
+          const name = String(row.ho_va_ten || row.full_name || '').trim();
+          if (!name) return;
+          const cccd = String(row.cccd || row.id_card || '').trim();
+          const maNV = String(row.ma_nv || row.worker_code || '').trim();
+          const key = cccd.replace(/\D/g, '') || `${removeAccents(name).toLowerCase()}|${maNV.toLowerCase()}`;
+          if (seen.has(key)) return;
+
+          const ktx = String(row.ktx || '').trim();
+          const day = String(row.day || '').trim();
+          const phong = String(row.phong_so || '').trim();
+          const lastLocation = [ktx, day, phong ? `P.${phong}` : ''].filter(Boolean).join(' · ');
+
+          seen.set(key, {
+            key,
+            hoVaTen: name,
+            maNV,
+            cccd,
+            soDienThoai: String(row.so_dien_thoai || row.phone || '').trim(),
+            donVi: String(row.don_vi || row.company || '').trim(),
+            tieuDoan: String(row.tieu_doan || row.battalion || '').trim(),
+            gioiTinh: String(row.gioi_tinh || row.gender || 'Nam').trim(),
+            ngaySinh: String(row.ngay_sinh || row.birth_date || '').trim(),
+            hoKhauTinh: String(row.ho_khau_tinh || row.hometown || '').trim(),
+            toTruong: String(row.to_truong || row.team_leader || '').trim(),
+            sdtToTruong: String(row.sdt_to_truong || row.team_leader_phone || '').trim(),
+            lastLocation,
+            leftAt: String(row.ngay_ra_ktx || row[dateField] || '').slice(0, 10),
+          });
+        };
+
+        // 1. Prioritize full-profile worker_stay_history (auto-archived via BEFORE DELETE trigger)
+        if (!historyRes.error && Array.isArray(historyRes.data)) {
+          for (const row of historyRes.data as Record<string, unknown>[]) {
+            pushArchiveRow(row, 'archived_at');
+          }
+        }
+
+        // 2. Fallback / older checkouts from worker_deletion_log
         if (!delRes.error && Array.isArray(delRes.data)) {
           for (const row of delRes.data as Record<string, unknown>[]) {
-            const name = String(row.ho_va_ten || row.full_name || '').trim();
-            if (!name) continue;
-            const cccd = String(row.cccd || row.id_card || '').trim();
-            const maNV = String(row.ma_nv || row.worker_code || '').trim();
-            const key = cccd.replace(/\D/g, '') || `${removeAccents(name).toLowerCase()}|${maNV.toLowerCase()}`;
-            if (seen.has(key)) continue;
-
-            const ktx = String(row.ktx || '').trim();
-            const day = String(row.day || '').trim();
-            const phong = String(row.phong_so || '').trim();
-            const lastLocation = [ktx, day, phong ? `P.${phong}` : ''].filter(Boolean).join(' · ');
-
-            seen.set(key, {
-              key,
-              hoVaTen: name,
-              maNV,
-              cccd,
-              soDienThoai: String(row.so_dien_thoai || row.phone || '').trim(),
-              donVi: String(row.don_vi || row.company || '').trim(),
-              tieuDoan: String(row.tieu_doan || row.battalion || '').trim(),
-              gioiTinh: String(row.gioi_tinh || row.gender || 'Nam').trim(),
-              ngaySinh: String(row.ngay_sinh || row.birth_date || '').trim(),
-              hoKhauTinh: String(row.ho_khau_tinh || row.hometown || '').trim(),
-              toTruong: String(row.to_truong || row.team_leader || '').trim(),
-              sdtToTruong: String(row.sdt_to_truong || row.team_leader_phone || '').trim(),
-              lastLocation,
-              leftAt: String(row.deleted_at || row.ngay_ra_ktx || '').slice(0, 10),
-            });
+            pushArchiveRow(row, 'deleted_at');
           }
         }
 
