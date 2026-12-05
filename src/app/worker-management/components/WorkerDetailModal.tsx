@@ -26,6 +26,9 @@ import {
   Copy,
   Check,
   BedDouble,
+  ShieldCheck,
+  FileBadge2,
+  AlertTriangle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
@@ -34,6 +37,13 @@ import { escapeHtml, printHtmlViaIframe } from '@/lib/printHtml';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import { StatusTag, MonoChip } from '@/components/ui/StatusTag';
 import { normalizeBedLabel } from '@/lib/bedSync';
+import {
+  TAM_TRU_TYPES,
+  getDateExpiryStatus,
+  getTodayDDMMYYYY,
+  addMonthsToDateDDMMYYYY,
+  type TamTruLoai,
+} from '@/lib/cccdHelpers';
 
 interface Props {
   worker: Worker;
@@ -134,46 +144,92 @@ function formatHistoryTime(iso: string): string {
 
 export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete, canEdit = true }: Props) {
   const router = useRouter();
-  const { updateTamTruStatus } = useWorkers();
+  const { updateTamTruStatus, updateTamTruDetails } = useWorkers();
   const [activeTab, setActiveTab] = useState<'info' | 'history'>('info');
   const [events, setEvents] = useState<TimelineEvent[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [lazyAvatar, setLazyAvatar] = useState<string | undefined>(w.avatar);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
+
   const [localTamTru, setLocalTamTru] = useState<'registered' | 'unregistered'>(
     w.tamTruStatus === 'registered' ? 'registered' : 'unregistered'
   );
+  const [localTamTruLoai, setLocalTamTruLoai] = useState<TamTruLoai>(w.tamTruLoai === 'luu_tru' ? 'luu_tru' : 'tam_tru');
+  const [localTamTruNgayDK, setLocalTamTruNgayDK] = useState<string>(w.tamTruNgayDK || '');
+  const [localTamTruHetHan, setLocalTamTruHetHan] = useState<string>(w.tamTruHetHan || '');
+  const [localTamTruMaHoSo, setLocalTamTruMaHoSo] = useState<string>(w.tamTruMaHoSo || '');
+  const [showTamTruQuickForm, setShowTamTruQuickForm] = useState(false);
   const [togglingTamTru, setTogglingTamTru] = useState(false);
 
   useEffect(() => {
     setLocalTamTru(w.tamTruStatus === 'registered' ? 'registered' : 'unregistered');
-  }, [w.id, w.tamTruStatus]);
+    setLocalTamTruLoai(w.tamTruLoai === 'luu_tru' ? 'luu_tru' : 'tam_tru');
+    setLocalTamTruNgayDK(w.tamTruNgayDK || '');
+    setLocalTamTruHetHan(w.tamTruHetHan || '');
+    setLocalTamTruMaHoSo(w.tamTruMaHoSo || '');
+    setShowTamTruQuickForm(false);
+  }, [w.id, w.tamTruStatus, w.tamTruLoai, w.tamTruNgayDK, w.tamTruHetHan, w.tamTruMaHoSo]);
 
-  const handleQuickToggleTamTru = async () => {
+  const cccdExpiryInfo = getDateExpiryStatus(w.cccdNgayHetHan, 30);
+  const tamTruExpiryInfo = localTamTru === 'registered'
+    ? getDateExpiryStatus(localTamTruHetHan, 15)
+    : { state: 'unknown' as const, daysLeft: null, label: '' };
+
+  const handleOpenTamTruQuickForm = () => {
     if (!canEdit || togglingTamTru) return;
+    if (localTamTru === 'registered') {
+      // Quick toggle back to unregistered with Undo
+      void handleRevertTamTru();
+      return;
+    }
+    const today = localTamTruNgayDK || getTodayDDMMYYYY();
+    setLocalTamTruNgayDK(today);
+    if (!localTamTruHetHan) {
+      setLocalTamTruHetHan(addMonthsToDateDDMMYYYY(today, 12));
+    }
+    setShowTamTruQuickForm(true);
+  };
+
+  const handleRevertTamTru = async () => {
     const prevStatus = localTamTru;
-    const nextStatus = prevStatus === 'registered' ? 'unregistered' : 'registered';
     setTogglingTamTru(true);
-    setLocalTamTru(nextStatus);
+    setLocalTamTru('unregistered');
     try {
-      await updateTamTruStatus(w.id, nextStatus);
-      toast.success(
-        nextStatus === 'registered'
-          ? `Đã đánh dấu ${w.hoVaTen}: Đã ĐK tạm trú`
-          : `Đã chuyển ${w.hoVaTen} về Chưa ĐK tạm trú`,
-        {
-          duration: 6000,
-          action: {
-            label: 'Hoàn tác',
-            onClick: () => {
-              setLocalTamTru(prevStatus);
-              void updateTamTruStatus(w.id, prevStatus);
-            },
+      await updateTamTruStatus(w.id, 'unregistered');
+      toast.success(`Đã chuyển ${w.hoVaTen} về Chưa ĐK tạm trú`, {
+        duration: 6000,
+        action: {
+          label: 'Hoàn tác',
+          onClick: () => {
+            setLocalTamTru(prevStatus);
+            void updateTamTruStatus(w.id, prevStatus);
           },
-        }
-      );
+        },
+      });
     } catch {
       setLocalTamTru(prevStatus);
       toast.error('Không thể cập nhật trạng thái tạm trú.');
+    } finally {
+      setTogglingTamTru(false);
+    }
+  };
+
+  const handleConfirmTamTruDetails = async () => {
+    if (!canEdit || togglingTamTru) return;
+    setTogglingTamTru(true);
+    try {
+      await updateTamTruDetails(w.id, {
+        tamTruStatus: 'registered',
+        tamTruLoai: localTamTruLoai,
+        tamTruNgayDK: localTamTruNgayDK.trim() || getTodayDDMMYYYY(),
+        tamTruHetHan: localTamTruHetHan.trim(),
+        tamTruMaHoSo: localTamTruMaHoSo.trim(),
+      });
+      setLocalTamTru('registered');
+      setShowTamTruQuickForm(false);
+      toast.success(`Đã ghi nhận Đã ĐK tạm trú cho ${w.hoVaTen}`);
+    } catch {
+      toast.error('Không thể lưu thông tin tạm trú.');
     } finally {
       setTogglingTamTru(false);
     }
@@ -183,13 +239,19 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
     const loc = [w.ktx, w.day, w.phongSo ? `P.${w.phongSo}` : '', w.giuong ? `G${normalizeBedLabel(w.giuong)}` : '']
       .filter(Boolean)
       .join(' · ');
+    const tamTruSummary =
+      localTamTru === 'registered'
+        ? `Đã đăng ký${localTamTruHetHan ? ` (hạn ${localTamTruHetHan})` : ''}`
+        : 'Chưa đăng ký';
     const text = [
       `👤 ${w.hoVaTen}${w.maNV ? ` (#${w.maNV})` : ''}`,
-      w.cccd ? `🪪 CCCD: ${w.cccd}` : '',
+      w.cccd ? `🪪 CCCD: ${w.cccd}${w.cccdNgayCap ? ` (Cấp ${w.cccdNgayCap})` : ''}` : '',
+      w.cccdNgayHetHan ? `⏳ Hạn CCCD: ${w.cccdNgayHetHan}` : '',
       w.soDienThoai ? `📞 SĐT: ${w.soDienThoai}` : '',
+      w.hoKhauTinh ? `🏠 Thường trú: ${w.hoKhauTinh}` : '',
       w.donVi ? `🏢 Đơn vị: ${w.donVi}${w.tieuDoan ? ` (TD ${w.tieuDoan})` : ''}` : '',
       loc ? `🛏️ Vị trí: ${loc}` : '',
-      `📋 Tạm trú: ${localTamTru === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký'}`,
+      `📋 Tạm trú: ${tamTruSummary}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -465,11 +527,28 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
               </StatusTag>
               {locLabel && <MonoChip tone="blue">{locLabel}</MonoChip>}
               <StatusTag
-                tone={w.tamTruStatus === 'registered' ? 'teal' : 'amber'}
-                icon={w.tamTruStatus === 'registered' ? CheckCircle2 : Clock}
+                tone={localTamTru === 'registered' ? 'teal' : 'amber'}
+                icon={localTamTru === 'registered' ? CheckCircle2 : Clock}
               >
-                {w.tamTruStatus === 'registered' ? 'Đã ĐK tạm trú' : 'Chưa ĐK'}
+                {localTamTru === 'registered'
+                  ? (localTamTruLoai === 'luu_tru' ? 'Đã TB lưu trú' : 'Đã ĐK tạm trú')
+                  : 'Chưa ĐK'}
               </StatusTag>
+              {cccdExpiryInfo.state === 'expired' && (
+                <StatusTag tone="rose" icon={AlertTriangle}>
+                  CCCD hết hạn
+                </StatusTag>
+              )}
+              {tamTruExpiryInfo.state === 'expired' && (
+                <StatusTag tone="rose" icon={AlertTriangle}>
+                  Hết hạn tạm trú
+                </StatusTag>
+              )}
+              {tamTruExpiryInfo.state === 'expiring' && (
+                <StatusTag tone="amber" icon={Clock}>
+                  Tạm trú {tamTruExpiryInfo.label}
+                </StatusTag>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-1 flex-shrink-0">
@@ -510,17 +589,22 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
       <div class="row"><span class="lbl">Họ và tên:</span><span class="val">${escapeHtml(w.hoVaTen)}</span></div>
       <div class="row"><span class="lbl">Mã nhân viên:</span><span class="val">${escapeHtml(w.maNV || '—')}</span></div>
       <div class="row"><span class="lbl">Giới tính / Ngày sinh:</span><span class="val">${escapeHtml(w.gioiTinh || '—')} · ${escapeHtml(w.ngaySinh || '—')}</span></div>
+      <div class="row"><span class="lbl">Dân tộc / Quốc tịch:</span><span class="val">${escapeHtml(w.danToc || 'Kinh')} · ${escapeHtml(w.quocTich || 'Việt Nam')}</span></div>
       <div class="row"><span class="lbl">Số CCCD:</span><span class="val">${escapeHtml(w.cccd || '—')}</span></div>
+      <div class="row"><span class="lbl">Ngày cấp / Hạn CCCD:</span><span class="val">${escapeHtml(w.cccdNgayCap || '—')} · ${escapeHtml(w.cccdNgayHetHan || '—')}</span></div>
+      <div class="row"><span class="lbl">Nơi cấp CCCD:</span><span class="val">${escapeHtml(w.cccdNoiCap || '—')}</span></div>
       <div class="row"><span class="lbl">Số điện thoại:</span><span class="val">${escapeHtml(w.soDienThoai || '—')}</span></div>
-      <div class="row"><span class="lbl">Quê quán:</span><span class="val">${escapeHtml(w.hoKhauTinh || '—')}</span></div>
+      <div class="row"><span class="lbl">Địa chỉ thường trú:</span><span class="val">${escapeHtml(w.hoKhauTinh || '—')}</span></div>
     </div>
     <div class="box">
       <h4>Thông tin lưu trú &amp; đơn vị</h4>
       <div class="row"><span class="lbl">Đơn vị / Tiểu đoàn:</span><span class="val">${escapeHtml(w.donVi || '—')}${w.tieuDoan ? ` (TD ${escapeHtml(w.tieuDoan)})` : ''}</span></div>
+      <div class="row"><span class="lbl">Nghề nghiệp:</span><span class="val">${escapeHtml(w.ngheNghiep || 'Công nhân')}</span></div>
       <div class="row"><span class="lbl">Vị trí phòng giường:</span><span class="val">${escapeHtml([w.ktx, w.day, w.phongSo ? `Phòng ${w.phongSo}` : '', w.giuong ? `Giường ${w.giuong}` : ''].filter(Boolean).join(' · '))}</span></div>
       <div class="row"><span class="lbl">Ngày vào / ra KTX:</span><span class="val">${escapeHtml(w.ngayVaoKTX || '—')} → ${escapeHtml(w.ngayRaKTX || 'Đang ở')}</span></div>
       <div class="row"><span class="lbl">Số ngày lưu trú:</span><span class="val">${days !== null ? `${days} ngày` : '—'}</span></div>
-      <div class="row"><span class="lbl">Trạng thái tạm trú:</span><span class="val">${escapeHtml(tamTruText)}</span></div>
+      <div class="row"><span class="lbl">Trạng thái tạm trú:</span><span class="val">${escapeHtml(tamTruText)}${localTamTruHetHan ? ` (hạn ${escapeHtml(localTamTruHetHan)})` : ''}</span></div>
+      <div class="row"><span class="lbl">Mã hồ sơ DVC:</span><span class="val">${escapeHtml(localTamTruMaHoSo || '—')}</span></div>
       <div class="row"><span class="lbl">Tổ trưởng:</span><span class="val">${escapeHtml(w.toTruong || '—')} (${escapeHtml(w.sdtToTruong || '—')})</span></div>
     </div>
   </div>
@@ -587,7 +671,7 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
               <button
                 type="button"
                 disabled={togglingTamTru}
-                onClick={handleQuickToggleTamTru}
+                onClick={handleOpenTamTruQuickForm}
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
                   localTamTru === 'registered'
                     ? 'bg-okbg/40 text-ok border-ok2/40 hover:bg-okbg/60'
@@ -596,6 +680,16 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
               >
                 {localTamTru === 'registered' ? <CheckCircle2 size={12} /> : <Clock size={12} />}
                 <span>{localTamTru === 'registered' ? 'Đã ĐK tạm trú' : 'Đánh dấu Đã ĐK tạm trú'}</span>
+              </button>
+            )}
+            {canEdit && localTamTru === 'registered' && !showTamTruQuickForm && (
+              <button
+                type="button"
+                onClick={() => setShowTamTruQuickForm(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-surf border border-bdr2 text-lnk hover:bg-act transition-colors cursor-pointer"
+              >
+                <FileBadge2 size={12} />
+                <span>Sửa hạn ĐK</span>
               </button>
             )}
             {w.soDienThoai && (
@@ -638,6 +732,105 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
               </button>
             )}
           </div>
+
+          {/* Compact Inline Quick TamTru Registration Panel */}
+          {canEdit && showTamTruQuickForm && (
+            <div className="p-3 rounded-xl bg-act/60 border border-bdr2 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-tx flex items-center gap-1.5">
+                  <FileBadge2 size={13} className="text-pri2" />
+                  Ghi nhận thông tin Đăng ký Tạm trú / Lưu trú
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowTamTruQuickForm(false)}
+                  className="text-mu hover:text-tx cursor-pointer"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="col-span-2">
+                  <label className="text-[11px] text-mu block mb-0.5">Hình thức</label>
+                  <select
+                    value={localTamTruLoai}
+                    onChange={e => setLocalTamTruLoai(e.target.value as TamTruLoai)}
+                    className="input-field text-xs py-1.5"
+                  >
+                    {TAM_TRU_TYPES.map(t => (
+                      <option key={t.value} value={t.value}>{t.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-mu block mb-0.5">Ngày đăng ký</label>
+                  <input
+                    type="text"
+                    value={localTamTruNgayDK}
+                    onChange={e => setLocalTamTruNgayDK(e.target.value)}
+                    placeholder="DD/MM/YYYY"
+                    className="input-field text-xs py-1.5 font-tabular"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-0.5">
+                    <label className="text-[11px] text-mu">Hạn tạm trú</label>
+                    <div className="flex gap-1">
+                      {[
+                        { l: '+6T', m: 6 },
+                        { l: '+1N', m: 12 },
+                        { l: '+2N', m: 24 },
+                      ].map(p => (
+                        <button
+                          key={p.l}
+                          type="button"
+                          onClick={() => setLocalTamTruHetHan(addMonthsToDateDDMMYYYY(localTamTruNgayDK, p.m))}
+                          className="text-[10px] font-bold text-lnk hover:underline cursor-pointer"
+                        >
+                          {p.l}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={localTamTruHetHan}
+                    onChange={e => setLocalTamTruHetHan(e.target.value)}
+                    placeholder="DD/MM/YYYY"
+                    className="input-field text-xs py-1.5 font-tabular"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="text-[11px] text-mu block mb-0.5">Mã hồ sơ DVC / Biên nhận (tùy chọn)</label>
+                  <input
+                    type="text"
+                    value={localTamTruMaHoSo}
+                    onChange={e => setLocalTamTruMaHoSo(e.target.value)}
+                    placeholder="VD: H21.15-261205-0012"
+                    className="input-field text-xs py-1.5 font-mono"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowTamTruQuickForm(false)}
+                  className="btn-secondary text-[11px] py-1 px-2.5"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingTamTru}
+                  onClick={handleConfirmTamTruDetails}
+                  className="btn-glow-primary text-[11px] font-bold py-1 px-3 rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {togglingTamTru ? <Loader2 size={11} className="animate-spin" /> : <Check size={11} />}
+                  <span>Xác nhận Đã ĐK</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Body */}
@@ -645,24 +838,59 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
           {activeTab === 'info' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
               <div>
-                <p className="text-[11px] font-bold text-ic uppercase tracking-wider mb-1 mt-1">Thông tin cá nhân</p>
+                <p className="text-[11px] font-bold text-ic uppercase tracking-wider mb-1 mt-1">Thông tin cá nhân &amp; CCCD</p>
                 <DetailRow label="Họ và Tên" value={w.hoVaTen} icon={User} copyable />
                 <DetailRow label="Mã nhân viên" value={w.maNV} icon={CreditCard} mono copyable />
                 <DetailRow label="Giới tính" value={w.gioiTinh} />
                 <DetailRow label="Ngày sinh" value={w.ngaySinh} icon={Calendar} mono />
+                <DetailRow label="Dân tộc / Quốc tịch" value={`${w.danToc || 'Kinh'} · ${w.quocTich || 'Việt Nam'}`} />
                 <DetailRow label="Số điện thoại" value={w.soDienThoai} icon={Phone} mono copyable tel />
-                <DetailRow label="CCCD" value={w.cccd} icon={CreditCard} mono copyable />
-                <DetailRow label="Hộ khẩu Tỉnh/TP" value={w.hoKhauTinh} icon={MapPin} />
+                <DetailRow label="Số CCCD" value={w.cccd} icon={CreditCard} mono copyable />
+                {w.cmndCu && <DetailRow label="CMND cũ (9 số)" value={w.cmndCu} mono copyable />}
+                <DetailRow label="Ngày cấp CCCD" value={w.cccdNgayCap} icon={Calendar} mono />
+                <div className="flex items-start gap-3 py-2.5 border-b border-bdr">
+                  <Calendar size={14} className="text-ic mt-0.5 flex-shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs text-mu font-medium">Có giá trị đến (Hạn CCCD)</p>
+                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                      <span className="text-sm text-tx font-mono font-tabular">
+                        {w.cccdNgayHetHan || <span className="text-mu italic text-xs font-normal font-sans">Chưa có thông tin</span>}
+                      </span>
+                      {w.cccdNgayHetHan && cccdExpiryInfo.state !== 'unknown' && (
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          cccdExpiryInfo.state === 'expired'
+                            ? 'tint-dgr text-dgr'
+                            : cccdExpiryInfo.state === 'expiring'
+                            ? 'tint-wn text-wn'
+                            : 'bg-okbg text-ok'
+                        }`}>
+                          {cccdExpiryInfo.label}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <DetailRow label="Nơi cấp CCCD" value={w.cccdNoiCap} icon={ShieldCheck} />
+                {w.queQuan && <DetailRow label="Quê quán" value={w.queQuan} icon={MapPin} />}
+                <DetailRow label="Địa chỉ thường trú" value={w.hoKhauTinh} icon={MapPin} copyable />
+                {w.ngheNghiep && <DetailRow label="Nghề nghiệp" value={w.ngheNghiep} />}
+
+                {/* Legacy avatar preview (if present on older records) */}
                 {lazyAvatar && (
                   <div className="py-2.5 border-b border-bdr">
-                    <p className="text-xs text-mu font-medium mb-1.5">Ảnh CCCD</p>
-                    <a href={lazyAvatar} target="_blank" rel="noopener noreferrer">
+                    <p className="text-xs text-mu font-medium mb-1.5">Ảnh hồ sơ (bấm để phóng to)</p>
+                    <button
+                      type="button"
+                      onClick={() => setLightboxImage({ url: lazyAvatar, title: `Ảnh hồ sơ — ${w.hoVaTen}` })}
+                      className="group relative rounded-xl overflow-hidden border border-bdr2 bg-act max-w-[200px] cursor-pointer"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={lazyAvatar}
-                        alt={`Ảnh CCCD của ${w.hoVaTen}`}
-                        className="w-full max-w-[180px] rounded-xl border border-bdr2 object-cover hover:opacity-90 transition-opacity cursor-pointer"
+                        alt={`Ảnh hồ sơ của ${w.hoVaTen}`}
+                        className="w-full rounded-xl object-cover hover:opacity-90 transition-opacity"
                       />
-                    </a>
+                    </button>
                   </div>
                 )}
               </div>
@@ -676,11 +904,48 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                 <DetailRow label="Số giường" value={w.giuong || '—'} mono />
                 <DetailRow label="Ngày vào KTX" value={w.ngayVaoKTX} icon={Calendar} mono />
                 <DetailRow label="Ngày ra KTX" value={w.ngayRaKTX || 'Đang ở'} mono />
+                {w.ngayDuKienRa && <DetailRow label="Dự kiến lưu trú đến" value={w.ngayDuKienRa} icon={Calendar} mono />}
                 <DetailRow
                   label="Số ngày lưu trú"
                   value={calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX) !== null ? `${calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX)} ngày` : '—'}
                   mono
                 />
+
+                <p className="text-[11px] font-bold text-ic uppercase tracking-wider mb-1 mt-3">Pháp lý Tạm trú (CT01 / ASM)</p>
+                <DetailRow
+                  label="Trạng thái"
+                  value={localTamTru === 'registered' ? 'Đã đăng ký tạm trú / lưu trú' : 'Chưa đăng ký'}
+                  icon={FileBadge2}
+                />
+                <DetailRow
+                  label="Hình thức"
+                  value={localTamTruLoai === 'luu_tru' ? 'Thông báo lưu trú (< 30 ngày)' : 'Đăng ký tạm trú (≥ 30 ngày)'}
+                />
+                <DetailRow label="Ngày ĐK tạm trú" value={localTamTruNgayDK} icon={Calendar} mono />
+                <div className="flex items-start gap-3 py-2.5 border-b border-bdr">
+                  <Calendar size={14} className="text-ic mt-0.5 flex-shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs text-mu font-medium">Hạn tạm trú đến ngày</p>
+                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                      <span className="text-sm text-tx font-mono font-tabular">
+                        {localTamTruHetHan || <span className="text-mu italic text-xs font-normal font-sans">Chưa cập nhật</span>}
+                      </span>
+                      {localTamTru === 'registered' && localTamTruHetHan && tamTruExpiryInfo.state !== 'unknown' && (
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          tamTruExpiryInfo.state === 'expired'
+                            ? 'tint-dgr text-dgr'
+                            : tamTruExpiryInfo.state === 'expiring'
+                            ? 'tint-wn text-wn'
+                            : 'bg-okbg text-ok'
+                        }`}>
+                          {tamTruExpiryInfo.label}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {localTamTruMaHoSo && <DetailRow label="Mã hồ sơ DVC" value={localTamTruMaHoSo} mono copyable />}
+
                 <p className="text-[11px] font-bold text-ic uppercase tracking-wider mb-1 mt-3">Tổ trưởng</p>
                 <DetailRow label="Họ tên tổ trưởng" value={w.toTruong} icon={Users} />
                 <DetailRow label="SĐT tổ trưởng" value={w.sdtToTruong} icon={Phone} mono copyable tel />
@@ -794,6 +1059,41 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
           </div>
         </div>
       </div>
+
+      {/* Safe in-modal CCCD Lightbox Viewer */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/85 flex items-center justify-center p-4"
+          onClick={e => {
+            e.stopPropagation();
+            setLightboxImage(null);
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-surf border border-bdr2 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-bdr">
+              <span className="text-sm font-bold text-tx truncate">{lightboxImage.title}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-tx cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-3 bg-black/90 flex items-center justify-center max-h-[75vh]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.title}
+                className="max-w-full max-h-[70vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

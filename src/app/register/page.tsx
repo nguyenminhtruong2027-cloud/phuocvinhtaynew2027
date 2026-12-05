@@ -12,7 +12,16 @@ import {
 import { CheckCircle2, AlertCircle, Loader2, User, X, QrCode, Home, ScanLine, CheckCircle, AlertTriangle, ImagePlus } from 'lucide-react';
 import { checkBlacklistPublic } from '@/lib/disciplineService';
 import { extractRoomNumber, formatRoomDisplay } from '@/lib/facilityCapacity';
-import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR } from '@/lib/cccdQrDecoder';
+import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR, type DecodedCCCDData } from '@/lib/cccdQrDecoder';
+import {
+  VN_ETHNIC_GROUPS,
+  VN_NATIONALITIES,
+  CCCD_ISSUING_AUTHORITIES,
+  OCCUPATION_SUGGESTIONS,
+  suggestCccdExpiryDate,
+  suggestCccdIssuingAuthority,
+  isMissingColumnError,
+} from '@/lib/cccdHelpers';
 
 interface RegistrationForm {
   ma_nv: string;
@@ -21,6 +30,13 @@ interface RegistrationForm {
   ngay_sinh: string;
   so_dien_thoai: string;
   so_cccd: string;
+  cmnd_cu: string;
+  cccd_ngay_cap: string;
+  cccd_ngay_het_han: string;
+  cccd_noi_cap: string;
+  dan_toc: string;
+  quoc_tich: string;
+  nghe_nghiep: string;
   ho_khau_tinh: string;
   ktx: string;
   tieu_doan: string;
@@ -29,6 +45,7 @@ interface RegistrationForm {
   giuong: string;
   don_vi: string;
   ngay_vao_ktx: string;
+  ngay_du_kien_ra: string;
   to_truong: string;
   sdt_to_truong: string;
   ghi_chu: string;
@@ -36,8 +53,12 @@ interface RegistrationForm {
 
 const INITIAL_FORM: RegistrationForm = {
   ma_nv: '', ho_va_ten: '', gioi_tinh: '', ngay_sinh: '',
-  so_dien_thoai: '', so_cccd: '', ho_khau_tinh: '',
-  ktx: '', tieu_doan: '', day: '', phong_so: '', giuong: '', don_vi: '', ngay_vao_ktx: '',
+  so_dien_thoai: '', so_cccd: '', cmnd_cu: '',
+  cccd_ngay_cap: '', cccd_ngay_het_han: '', cccd_noi_cap: '',
+  dan_toc: 'Kinh', quoc_tich: 'Việt Nam', nghe_nghiep: 'Công nhân xây dựng',
+  ho_khau_tinh: '',
+  ktx: '', tieu_doan: '', day: '', phong_so: '', giuong: '', don_vi: '',
+  ngay_vao_ktx: '', ngay_du_kien_ra: '',
   to_truong: '', sdt_to_truong: '',
   ghi_chu: '',
 };
@@ -94,30 +115,7 @@ function recordLocalRecentRegistration(cccd: string): void {
   }
 }
 
-interface CCCDData {
-  cccd: string;
-  hoVaTen: string;
-  ngaySinh: string;
-  gioiTinh: string;
-  hoKhauTinh: string;
-}
-
-function parseCCCDQR(raw: string): CCCDData | null {
-  const parts = raw.split('|');
-  if (parts.length < 7) return null;
-  const cccd = parts[0].trim();
-  if (!/^\d{9,12}$/.test(cccd)) return null;
-  const hoVaTen = parts[2].trim();
-  const dobRaw = parts[3].trim();
-  let ngaySinh = dobRaw;
-  if (/^\d{8}$/.test(dobRaw)) {
-    ngaySinh = `${dobRaw.slice(0, 2)}/${dobRaw.slice(2, 4)}/${dobRaw.slice(4)}`;
-  }
-  const genderRaw = parts[4].trim().toLowerCase();
-  const gioiTinh = genderRaw === 'nam' || genderRaw === '0' || genderRaw === 'male' ? 'Nam' : 'Nữ';
-  const hoKhauTinh = parts[5].trim();
-  return { cccd, hoVaTen, ngaySinh, gioiTinh, hoKhauTinh };
-}
+type CCCDData = DecodedCCCDData;
 
 /** QR Scanner for register page */
 function CCCDQRScanner({ onScanned, onClose }: {
@@ -173,7 +171,7 @@ function CCCDQRScanner({ onScanned, onClose }: {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           const raw = await decodeQrTextFromCanvas(canvas, ctx);
           if (raw) {
-            const parsed = parseVietnameseCCCDQR(raw) || parseCCCDQR(raw);
+            const parsed = parseVietnameseCCCDQR(raw);
             if (parsed) {
               onScanned(parsed);
               return;
@@ -517,10 +515,14 @@ export default function RegisterPage() {
       setForm(f => ({
         ...f,
         so_cccd: parsed.cccd || f.so_cccd,
+        cmnd_cu: parsed.cmndCu || f.cmnd_cu,
         ho_va_ten: parsed.hoVaTen || f.ho_va_ten,
         ngay_sinh: parsed.ngaySinh || f.ngay_sinh,
         gioi_tinh: parsed.gioiTinh || f.gioi_tinh,
         ho_khau_tinh: parsed.hoKhauTinh || f.ho_khau_tinh,
+        cccd_ngay_cap: parsed.cccdNgayCap || f.cccd_ngay_cap,
+        cccd_ngay_het_han: parsed.cccdNgayHetHan || f.cccd_ngay_het_han,
+        cccd_noi_cap: parsed.cccdNoiCap || f.cccd_noi_cap,
       }));
       setScanSuccess(true);
       setTimeout(() => setScanSuccess(false), 3000);
@@ -636,7 +638,7 @@ export default function RegisterPage() {
         return;
       }
 
-      const { error: insertErr } = await supabase.from('worker_registrations').insert({
+      const basePayload = {
         ma_nv: form.ma_nv.trim(),
         ho_va_ten: form.ho_va_ten.trim(),
         so_cccd: cleanCccd,
@@ -656,7 +658,25 @@ export default function RegisterPage() {
         ngay_vao_ktx: form.ngay_vao_ktx.trim(),
         ghi_chu: form.ghi_chu.trim(),
         status: 'pending',
-      });
+      };
+
+      const extendedPayload = {
+        ...basePayload,
+        cmnd_cu: form.cmnd_cu.trim(),
+        cccd_ngay_cap: form.cccd_ngay_cap.trim(),
+        cccd_ngay_het_han: form.cccd_ngay_het_han.trim(),
+        cccd_noi_cap: form.cccd_noi_cap.trim(),
+        dan_toc: form.dan_toc.trim() || 'Kinh',
+        quoc_tich: form.quoc_tich.trim() || 'Việt Nam',
+        nghe_nghiep: form.nghe_nghiep.trim(),
+        ngay_du_kien_ra: form.ngay_du_kien_ra.trim(),
+      };
+
+      let { error: insertErr } = await supabase.from('worker_registrations').insert(extendedPayload);
+      if (insertErr && isMissingColumnError(insertErr)) {
+        const fallback = await supabase.from('worker_registrations').insert(basePayload);
+        insertErr = fallback.error;
+      }
       if (insertErr) throw new Error(insertErr.message);
       recordLocalRecentRegistration(cleanCccd);
       setSubmitted(true);
@@ -850,21 +870,137 @@ export default function RegisterPage() {
                 </div>
               </div>
 
-              <div>
-                <label className={labelCls}>Số CCCD <span className="text-dgr">*</span></label>
-                <input
-                  type="text"
-                  value={form.so_cccd}
-                  onChange={handleField('so_cccd')}
-                  required
-                  placeholder="012345678901"
-                  className={inputCls}
-                  suppressHydrationWarning
-                />
+              <div className="grid grid-cols-2 gap-3" suppressHydrationWarning>
+                <div>
+                  <label className={labelCls}>Số CCCD <span className="text-dgr">*</span></label>
+                  <input
+                    type="text"
+                    value={form.so_cccd}
+                    onChange={handleField('so_cccd')}
+                    required
+                    placeholder="012345678901"
+                    className={`${inputCls} font-mono`}
+                    maxLength={12}
+                    suppressHydrationWarning
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Ngày cấp CCCD</label>
+                  <input
+                    type="text"
+                    value={form.cccd_ngay_cap}
+                    onChange={handleField('cccd_ngay_cap')}
+                    onBlur={() => {
+                      const cap = form.cccd_ngay_cap.trim();
+                      if (!cap) return;
+                      const exp = suggestCccdExpiryDate(form.ngay_sinh, cap);
+                      const auth = suggestCccdIssuingAuthority(cap);
+                      setForm(f => ({
+                        ...f,
+                        cccd_ngay_het_han: f.cccd_ngay_het_han.trim() || exp,
+                        cccd_noi_cap: f.cccd_noi_cap.trim() || auth,
+                      }));
+                    }}
+                    placeholder="DD/MM/YYYY"
+                    className={inputCls}
+                    suppressHydrationWarning
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3" suppressHydrationWarning>
+                <div>
+                  <label className={labelCls}>Có giá trị đến (Hết hạn)</label>
+                  <input
+                    type="text"
+                    value={form.cccd_ngay_het_han}
+                    onChange={handleField('cccd_ngay_het_han')}
+                    placeholder="DD/MM/YYYY"
+                    className={inputCls}
+                    suppressHydrationWarning
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Nơi cấp CCCD</label>
+                  <input
+                    type="text"
+                    list="reg-cccd-authority-list"
+                    value={form.cccd_noi_cap}
+                    onChange={handleField('cccd_noi_cap')}
+                    placeholder="Cục CS QLHC / Bộ Công an"
+                    className={inputCls}
+                    suppressHydrationWarning
+                  />
+                  <datalist id="reg-cccd-authority-list">
+                    {CCCD_ISSUING_AUTHORITIES.map(a => <option key={a} value={a} />)}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3" suppressHydrationWarning>
+                <div>
+                  <label className={labelCls}>Dân tộc</label>
+                  <input
+                    type="text"
+                    list="reg-ethnic-list"
+                    value={form.dan_toc}
+                    onChange={handleField('dan_toc')}
+                    placeholder="Kinh"
+                    className={inputCls}
+                    suppressHydrationWarning
+                  />
+                  <datalist id="reg-ethnic-list">
+                    {VN_ETHNIC_GROUPS.map(g => <option key={g} value={g} />)}
+                  </datalist>
+                </div>
+                <div>
+                  <label className={labelCls}>Quốc tịch</label>
+                  <input
+                    type="text"
+                    list="reg-nationality-list"
+                    value={form.quoc_tich}
+                    onChange={handleField('quoc_tich')}
+                    placeholder="Việt Nam"
+                    className={inputCls}
+                    suppressHydrationWarning
+                  />
+                  <datalist id="reg-nationality-list">
+                    {VN_NATIONALITIES.map(n => <option key={n} value={n} />)}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3" suppressHydrationWarning>
+                <div>
+                  <label className={labelCls}>Nghề nghiệp</label>
+                  <input
+                    type="text"
+                    list="reg-occupation-list"
+                    value={form.nghe_nghiep}
+                    onChange={handleField('nghe_nghiep')}
+                    placeholder="Công nhân xây dựng"
+                    className={inputCls}
+                    suppressHydrationWarning
+                  />
+                  <datalist id="reg-occupation-list">
+                    {OCCUPATION_SUGGESTIONS.map(o => <option key={o} value={o} />)}
+                  </datalist>
+                </div>
+                <div>
+                  <label className={labelCls}>Dự kiến lưu trú đến</label>
+                  <input
+                    type="text"
+                    value={form.ngay_du_kien_ra}
+                    onChange={handleField('ngay_du_kien_ra')}
+                    placeholder="DD/MM/YYYY (nếu có)"
+                    className={inputCls}
+                    suppressHydrationWarning
+                  />
+                </div>
               </div>
 
               <div>
-                <label className={labelCls}>Địa chỉ thường trú / Hộ khẩu (đủ 63 tỉnh thành) <span className="text-dgr">*</span></label>
+                <label className={labelCls}>Địa chỉ thường trú (theo CCCD — khai báo tạm trú) <span className="text-dgr">*</span></label>
                 <input
                   type="text"
                   list="vn-provinces-list"

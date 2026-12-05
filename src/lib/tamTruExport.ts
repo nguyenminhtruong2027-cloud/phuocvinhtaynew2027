@@ -2,13 +2,30 @@ import { Worker, naturalSortCompare } from '@/data/workers';
 import { exportToExcel } from '@/lib/exportExcel';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import {
+  getDateExpiryStatus,
+  normalizeToDDMMYYYY,
+  validateWorkerForTamTru,
+  type TamTruExportTemplate,
+  type TamTruValidationItem,
+} from '@/lib/cccdHelpers';
 
-export type TamTruExportScope = 'unregistered' | 'overdue' | 'today' | 'all';
+export type TamTruExportScope = 'unregistered' | 'overdue' | 'expiring' | 'today' | 'all';
+export type { TamTruExportTemplate };
 
 export interface TamTruExportResult {
   ok: boolean;
   count: number;
   fileName: string;
+}
+
+export interface TamTruValidationSummary {
+  total: number;
+  readyCount: number;
+  missingCount: number;
+  cccdExpiredCount: number;
+  topMissingFields: Array<{ field: string; count: number }>;
+  incompleteItems: TamTruValidationItem[];
 }
 
 function isCheckedOut(w: Worker): boolean {
@@ -54,6 +71,12 @@ export function filterWorkersForTamTru(
       const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
       return days !== null && days > 7;
     });
+  } else if (scope === 'expiring') {
+    filtered = active.filter(w => {
+      if (w.tamTruStatus !== 'registered') return false;
+      const status = getDateExpiryStatus(w.tamTruHetHan, 15);
+      return status.state === 'expired' || status.state === 'expiring';
+    });
   } else if (scope === 'today') {
     filtered = active.filter(w => matchesEnteredToday(w, todayVN));
   } else {
@@ -69,63 +92,146 @@ export function filterWorkersForTamTru(
   });
 }
 
+export function summarizeTamTruValidation(
+  list: Worker[],
+  template: TamTruExportTemplate
+): TamTruValidationSummary {
+  const fieldCounts = new Map<string, number>();
+  const incompleteItems: TamTruValidationItem[] = [];
+  let cccdExpiredCount = 0;
+
+  for (const w of list) {
+    const res = validateWorkerForTamTru(w, template);
+    if (res.cccdExpired) cccdExpiredCount++;
+    if (res.missingFields.length > 0) {
+      incompleteItems.push(res);
+      for (const f of res.missingFields) {
+        fieldCounts.set(f, (fieldCounts.get(f) ?? 0) + 1);
+      }
+    }
+  }
+
+  const topMissingFields = Array.from(fieldCounts.entries())
+    .map(([field, count]) => ({ field, count }))
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    total: list.length,
+    readyCount: list.length - incompleteItems.length,
+    missingCount: incompleteItems.length,
+    cccdExpiredCount,
+    topMissingFields,
+    incompleteItems,
+  };
+}
+
 /**
- * Exports standard Vietnamese temporary-residence declaration Excel sheet
- * for submission to local police (Công an xã Phước Vĩnh Tây).
+ * Exports standard Vietnamese temporary-residence declaration Excel sheet:
+ * - template = 'ct01': Full CT01 / Local Police submission sheet
+ * - template = 'asm': ASM / Cổng DVC Cư trú import-ready sheet
  */
 export function exportTamTruDeclaration(
   workers: Worker[],
   scope: TamTruExportScope,
-  ktxFilter?: string
+  ktxFilter?: string,
+  template: TamTruExportTemplate = 'ct01'
 ): TamTruExportResult {
   const todayVN = getVNDateString();
   const list = filterWorkersForTamTru(workers, scope, ktxFilter);
 
   const scopeSlug =
     scope === 'unregistered'
-      ? 'ChuaDK_TamTru'
+      ? 'ChuaDK'
       : scope === 'overdue'
-      ? 'QuaHan7Ngay_TamTru'
+      ? 'QuaHan7Ngay'
+      : scope === 'expiring'
+      ? 'SapHetHanTamTru'
       : scope === 'today'
-      ? 'VaoMoiHomNay_TamTru'
-      : 'ToanBo_TamTru';
+      ? 'VaoMoiHomNay'
+      : 'ToanBo';
 
-  const fileName = `KhaiBao_TamTru_${scopeSlug}_${todayVN}.xlsx`;
+  const tplPrefix = template === 'asm' ? 'ASM_LuuTru' : 'CT01_TamTru';
+  const fileName = `${tplPrefix}_${scopeSlug}_${todayVN}.xlsx`;
 
   if (list.length === 0) {
     return { ok: false, count: 0, fileName };
   }
 
-  const rows = list.map((w, idx) => {
+  if (template === 'asm') {
+    const asmRows = list.map((w, idx) => {
+      const roomLabel = [w.day, w.phongSo ? formatRoomDisplay(w.phongSo) : '']
+        .filter(Boolean)
+        .join(' - ');
+      return {
+        'STT': idx + 1,
+        'Họ và tên': w.hoVaTen || '',
+        'Ngày sinh': normalizeToDDMMYYYY(w.ngaySinh),
+        'Giới tính': w.gioiTinh || '',
+        'Số định danh cá nhân / CCCD': w.cccd || w.soCCCD || '',
+        'Ngày cấp': normalizeToDDMMYYYY(w.cccdNgayCap),
+        'Dân tộc': (w.danToc || '').trim() || 'Kinh',
+        'Quốc tịch': (w.quocTich || '').trim() || 'Việt Nam',
+        'Số điện thoại': w.soDienThoai || '',
+        'Địa chỉ thường trú': w.hoKhauTinh || '',
+        'Từ ngày': normalizeToDDMMYYYY(w.ngayVaoKTX),
+        'Đến ngày': normalizeToDDMMYYYY(w.ngayDuKienRa || w.tamTruHetHan),
+        'Lý do lưu trú': (w.ngheNghiep || '').trim() || 'Công nhân làm việc',
+        'Số phòng': roomLabel,
+      };
+    });
+    const ok = exportToExcel(asmRows, fileName, 'ASM_LuuTru');
+    return { ok, count: list.length, fileName };
+  }
+
+  const ct01Rows = list.map((w, idx) => {
     const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
     const isOverdue = w.tamTruStatus !== 'registered' && stayDays !== null && stayDays > 7;
+    const tamTruExpiry = w.tamTruStatus === 'registered' ? getDateExpiryStatus(w.tamTruHetHan, 15) : null;
+
+    let statusText = 'Chưa đăng ký';
+    if (w.tamTruStatus === 'registered') {
+      if (tamTruExpiry?.state === 'expired') statusText = `Đã ĐK (${tamTruExpiry.label})`;
+      else if (tamTruExpiry?.state === 'expiring') statusText = `Đã ĐK (${tamTruExpiry.label})`;
+      else statusText = 'Đã đăng ký';
+    } else if (isOverdue) {
+      statusText = `Quá hạn (${stayDays} ngày)`;
+    }
+
     return {
       'STT': idx + 1,
       'Họ và tên': w.hoVaTen || '',
-      'Ngày sinh': w.ngaySinh || '',
+      'Ngày sinh': normalizeToDDMMYYYY(w.ngaySinh),
       'Giới tính': w.gioiTinh || '',
-      'Số CCCD / CMND': w.cccd || '',
+      'Dân tộc': (w.danToc || '').trim() || 'Kinh',
+      'Quốc tịch': (w.quocTich || '').trim() || 'Việt Nam',
+      'Số CCCD / ĐDCN': w.cccd || w.soCCCD || '',
+      'CMND cũ': w.cmndCu || '',
+      'Ngày cấp CCCD': normalizeToDDMMYYYY(w.cccdNgayCap),
+      'Có giá trị đến': normalizeToDDMMYYYY(w.cccdNgayHetHan),
+      'Nơi cấp CCCD': w.cccdNoiCap || '',
       'Số điện thoại': w.soDienThoai || '',
-      'Hộ khẩu thường trú (Tỉnh/TP)': w.hoKhauTinh || '',
+      'Quê quán': w.queQuan || '',
+      'Địa chỉ thường trú': w.hoKhauTinh || '',
+      'Nghề nghiệp': (w.ngheNghiep || '').trim() || '',
       'Nơi tạm trú (KTX)': w.ktx || 'KTX Phước Vĩnh Tây',
       'Dãy nhà': w.day || '',
       'Phòng': w.phongSo ? formatRoomDisplay(w.phongSo) : '',
       'Giường': w.giuong || '',
-      'Ngày vào KTX': w.ngayVaoKTX || '',
+      'Hình thức lưu trú': w.tamTruLoai === 'luu_tru' ? 'Thông báo lưu trú (<30N)' : 'Đăng ký tạm trú (≥30N)',
+      'Ngày vào KTX': normalizeToDDMMYYYY(w.ngayVaoKTX),
+      'Dự kiến lưu trú đến': normalizeToDDMMYYYY(w.ngayDuKienRa),
       'Số ngày lưu trú': stayDays !== null ? stayDays : '',
+      'Ngày ĐK tạm trú': normalizeToDDMMYYYY(w.tamTruNgayDK),
+      'Hạn tạm trú': normalizeToDDMMYYYY(w.tamTruHetHan),
+      'Mã hồ sơ DVC': w.tamTruMaHoSo || '',
       'Mã NV': w.maNV || '',
       'Đơn vị / Nhà thầu': w.donVi || '',
       'Tiểu đoàn / Đội': w.tieuDoan || '',
-      'Trạng thái tạm trú':
-        w.tamTruStatus === 'registered'
-          ? 'Đã đăng ký'
-          : isOverdue
-          ? `Quá hạn (${stayDays} ngày)`
-          : 'Chưa đăng ký',
+      'Trạng thái tạm trú': statusText,
       'Ghi chú': w.ghiChu || '',
     };
   });
 
-  const ok = exportToExcel(rows, fileName, 'KhaiBaoTamTru');
+  const ok = exportToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01');
   return { ok, count: list.length, fileName };
 }

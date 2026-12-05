@@ -75,6 +75,7 @@ import {
 import { Worker } from '@/data/workers';
 import { suggestOptimalRooms } from '@/lib/smartRoomAssign';
 import { isDiningZoneLabel } from '@/lib/dayOrder';
+import { isMissingColumnError } from '@/lib/cccdHelpers';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function toValidWorkerUuid(candidate?: string | null): string {
@@ -110,6 +111,15 @@ interface WorkerRegistration {
   giuong: string;
   ngay_vao_ktx: string;
   cccd_image_url: string | null;
+  cccd_ngay_cap?: string;
+  cccd_ngay_het_han?: string;
+  cccd_noi_cap?: string;
+  cmnd_cu?: string;
+  dan_toc?: string;
+  quoc_tich?: string;
+  nghe_nghiep?: string;
+  tam_tru_loai?: string;
+  ngay_du_kien_ra?: string;
   status: 'pending' | 'approved' | 'rejected';
   reviewed_by: string | null;
   reviewed_at: string | null;
@@ -1557,7 +1567,7 @@ export default function QRPortalClient({
       }
 
       // 1. Insert/upsert into `workers` FIRST using valid UUID so registration is not marked approved if insert fails
-      const { error: insertErr } = await supabase.from('workers').upsert({
+      const baseWorkerPayload = {
         id: workerId,
         stt: nextStt,
         ho_va_ten: regToApprove.ho_va_ten || '',
@@ -1581,7 +1591,26 @@ export default function QRPortalClient({
         khoa_tra_cuu: `${ktxVal}|${dayVal}|${roomVal}`,
         avatar: regToApprove.cccd_image_url || '',
         tam_tru_status: tamTruStatus,
-      }, { onConflict: 'id' });
+      };
+      const extendedWorkerPayload = {
+        ...baseWorkerPayload,
+        cccd_ngay_cap: regToApprove.cccd_ngay_cap || '',
+        cccd_ngay_het_han: regToApprove.cccd_ngay_het_han || '',
+        cccd_noi_cap: regToApprove.cccd_noi_cap || '',
+        cmnd_cu: regToApprove.cmnd_cu || '',
+        dan_toc: regToApprove.dan_toc || 'Kinh',
+        quoc_tich: regToApprove.quoc_tich || 'Việt Nam',
+        que_quan: regToApprove.que_quan || '',
+        nghe_nghiep: regToApprove.nghe_nghiep || '',
+        tam_tru_loai: regToApprove.tam_tru_loai === 'luu_tru' ? 'luu_tru' : 'tam_tru',
+        ngay_du_kien_ra: regToApprove.ngay_du_kien_ra || '',
+      };
+
+      let { error: insertErr } = await supabase.from('workers').upsert(extendedWorkerPayload, { onConflict: 'id' });
+      if (insertErr && isMissingColumnError(insertErr)) {
+        const fallback = await supabase.from('workers').upsert(baseWorkerPayload, { onConflict: 'id' });
+        insertErr = fallback.error;
+      }
 
       if (insertErr) {
         throw new Error(`Không thể thêm vào danh sách công nhân: ${insertErr.message}`);

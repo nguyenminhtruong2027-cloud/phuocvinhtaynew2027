@@ -20,8 +20,33 @@ import {
 } from '@/lib/bedSync';
 import { useAuth } from '@/context/AuthContext';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
+import { isMissingColumnError } from '@/lib/cccdHelpers';
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue'];
+
+const EXTENDED_WORKER_DB_KEYS = [
+  'cccd_ngay_cap',
+  'cccd_ngay_het_han',
+  'cccd_noi_cap',
+  'cmnd_cu',
+  'dan_toc',
+  'quoc_tich',
+  'que_quan',
+  'nghe_nghiep',
+  'tam_tru_loai',
+  'tam_tru_ngay_dk',
+  'tam_tru_het_han',
+  'ngay_du_kien_ra',
+  'tam_tru_ma_ho_so',
+] as const;
+
+function stripExtendedColumns(row: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...row };
+  for (const key of EXTENDED_WORKER_DB_KEYS) {
+    delete copy[key];
+  }
+  return copy;
+}
 
 // ─── DB row ↔ Worker mapping ───────────────────────────────────────────────
 
@@ -57,6 +82,19 @@ function dbRowToWorker(row: Record<string, unknown>): Worker {
     khoaTraCuu: String(row.khoa_tra_cuu ?? ''),
     avatar: row.avatar ? String(row.avatar) : undefined,
     tamTruStatus: (row.status ?? row.tam_tru_status ?? 'unregistered') as 'registered' | 'unregistered',
+    cccdNgayCap: row.cccd_ngay_cap ? String(row.cccd_ngay_cap) : '',
+    cccdNgayHetHan: row.cccd_ngay_het_han ? String(row.cccd_ngay_het_han) : '',
+    cccdNoiCap: row.cccd_noi_cap ? String(row.cccd_noi_cap) : '',
+    cmndCu: row.cmnd_cu ? String(row.cmnd_cu) : '',
+    danToc: row.dan_toc ? String(row.dan_toc) : '',
+    quocTich: row.quoc_tich ? String(row.quoc_tich) : '',
+    queQuan: row.que_quan ? String(row.que_quan) : '',
+    ngheNghiep: row.nghe_nghiep ? String(row.nghe_nghiep) : '',
+    tamTruLoai: (row.tam_tru_loai === 'luu_tru' ? 'luu_tru' : 'tam_tru') as 'tam_tru' | 'luu_tru',
+    tamTruNgayDK: row.tam_tru_ngay_dk ? String(row.tam_tru_ngay_dk) : '',
+    tamTruHetHan: row.tam_tru_het_han ? String(row.tam_tru_het_han) : '',
+    ngayDuKienRa: row.ngay_du_kien_ra ? String(row.ngay_du_kien_ra) : '',
+    tamTruMaHoSo: row.tam_tru_ma_ho_so ? String(row.tam_tru_ma_ho_so) : '',
     createdAt: row.created_at ? String(row.created_at) : undefined,
     deletedAt: row.deleted_at ? String(row.deleted_at) : undefined,
   };
@@ -85,6 +123,19 @@ function workerToDbRow(w: Worker, options?: { includeEmptyAvatar?: boolean }): R
     ghi_chu: w.ghiChu,
     khoa_tra_cuu: w.khoaTraCuu || `${w.ktx}|${w.day}|${w.phongSo}`,
     tam_tru_status: w.tamTruStatus ?? 'unregistered',
+    cccd_ngay_cap: w.cccdNgayCap ?? '',
+    cccd_ngay_het_han: w.cccdNgayHetHan ?? '',
+    cccd_noi_cap: w.cccdNoiCap ?? '',
+    cmnd_cu: w.cmndCu ?? '',
+    dan_toc: w.danToc ?? 'Kinh',
+    quoc_tich: w.quocTich ?? 'Việt Nam',
+    que_quan: w.queQuan ?? '',
+    nghe_nghiep: w.ngheNghiep ?? '',
+    tam_tru_loai: w.tamTruLoai ?? 'tam_tru',
+    tam_tru_ngay_dk: w.tamTruNgayDK ?? '',
+    tam_tru_het_han: w.tamTruHetHan ?? '',
+    ngay_du_kien_ra: w.ngayDuKienRa ?? '',
+    tam_tru_ma_ho_so: w.tamTruMaHoSo ?? '',
   };
 
   if (w.avatar !== undefined) {
@@ -116,6 +167,16 @@ interface WorkerContextValue {
   deleteAllWorkers: () => Promise<void>;
   importWorkers: (rows: Worker[]) => Promise<void>;
   updateTamTruStatus: (id: string, status: 'registered' | 'unregistered') => Promise<void>;
+  updateTamTruDetails: (
+    id: string,
+    details: {
+      tamTruStatus: 'registered' | 'unregistered';
+      tamTruLoai?: 'tam_tru' | 'luu_tru';
+      tamTruNgayDK?: string;
+      tamTruHetHan?: string;
+      tamTruMaHoSo?: string;
+    }
+  ) => Promise<void>;
   bulkUpdateKtx: (ids: string[], ktxValue: string) => Promise<void>;
   bulkUpdateWorkers: (
     ids: string[],
@@ -137,8 +198,10 @@ const WorkerContext = createContext<WorkerContextValue | null>(null);
 
 const FETCH_PAGE_SIZE = 1000;
 const RECENTLY_DELETED_TTL_MS = 30_000;
-const WORKER_LIST_COLUMNS =
+const WORKER_LIST_COLUMNS_BASE =
   'id, stt, ho_va_ten, ma_nv, tieu_doan, ktx, don_vi, gioi_tinh, ngay_sinh, so_dien_thoai, day, phong_so, giuong, cccd, ho_khau_tinh, to_truong, sdt_to_truong, ngay_vao_ktx, ngay_ra_ktx, ghi_chu, khoa_tra_cuu, tam_tru_status, created_at';
+const WORKER_LIST_COLUMNS_EXTENDED =
+  `${WORKER_LIST_COLUMNS_BASE}, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, que_quan, nghe_nghiep, tam_tru_loai, tam_tru_ngay_dk, tam_tru_het_han, ngay_du_kien_ra, tam_tru_ma_ho_so`;
 
 export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const { currentUser, isAdmin, isTechnician, canWriteBlock, loading: authLoading } = useAuth();
@@ -154,6 +217,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const lastFetchedAtRef = useRef<number>(0);
   const fetchSeqRef = useRef<number>(0);
   const recentlyDeletedIdsRef = useRef<Map<string, number>>(new Map());
+  const supportsExtendedSchemaRef = useRef<boolean>(true);
 
   const pruneRecentlyDeleted = useCallback(() => {
     const now = Date.now();
@@ -217,17 +281,35 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
 
       while (hasMore) {
         const to = from + FETCH_PAGE_SIZE - 1;
-        const { data, error } = await supabase
+        const selectCols: string = supportsExtendedSchemaRef.current
+          ? WORKER_LIST_COLUMNS_EXTENDED
+          : WORKER_LIST_COLUMNS_BASE;
+
+        const primaryRes = await supabase
           .from('workers')
-          .select(WORKER_LIST_COLUMNS)
+          .select(selectCols)
           .order('id', { ascending: true })
           .range(from, to);
 
-        if (error) {
-          throw new Error(error.message);
+        let rowsData: Record<string, unknown>[] = ((primaryRes.data ?? []) as unknown as Record<string, unknown>[]);
+        let queryError = primaryRes.error;
+
+        if (queryError && supportsExtendedSchemaRef.current && isMissingColumnError(queryError)) {
+          supportsExtendedSchemaRef.current = false;
+          const fallback = await supabase
+            .from('workers')
+            .select(WORKER_LIST_COLUMNS_BASE)
+            .order('id', { ascending: true })
+            .range(from, to);
+          rowsData = ((fallback.data ?? []) as unknown as Record<string, unknown>[]);
+          queryError = fallback.error;
         }
 
-        const batch = (data ?? []).map(dbRowToWorker);
+        if (queryError) {
+          throw new Error(queryError.message);
+        }
+
+        const batch = rowsData.map(dbRowToWorker);
         allRows.push(...batch);
 
         if (batch.length < FETCH_PAGE_SIZE) {
@@ -350,19 +432,33 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   }, [fetchWorkers]);
 
   const addWorker = useCallback(async (worker: Worker) => {
-    const dbRow = workerToDbRow(worker, { includeEmptyAvatar: true });
-    const id = dbRow.id ? String(dbRow.id) : generateWorkerId();
-    dbRow.id = id;
-    const { data: insertedRow, error } = await supabase
+    const fullRow = workerToDbRow(worker, { includeEmptyAvatar: true });
+    const id = fullRow.id ? String(fullRow.id) : generateWorkerId();
+    fullRow.id = id;
+    const payload = supportsExtendedSchemaRef.current ? fullRow : stripExtendedColumns(fullRow);
+
+    let { data: insertedRow, error } = await supabase
       .from('workers')
-      .insert(dbRow)
+      .insert(payload)
       .select('created_at')
       .maybeSingle();
+
+    if (error && isMissingColumnError(error)) {
+      supportsExtendedSchemaRef.current = false;
+      const fallback = await supabase
+        .from('workers')
+        .insert(stripExtendedColumns(fullRow))
+        .select('created_at')
+        .maybeSingle();
+      insertedRow = fallback.data;
+      error = fallback.error;
+    }
+
     if (error) throw new Error(error.message);
     const savedWorker: Worker = {
       ...worker,
       id,
-      khoaTraCuu: String(dbRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
+      khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
       createdAt: insertedRow?.created_at ? String(insertedRow.created_at) : (worker.createdAt || new Date().toISOString()),
     };
     await syncBedForWorkerSave(supabase, undefined, savedWorker);
@@ -379,12 +475,26 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Hồ sơ công nhân này đã bị xóa khỏi hệ thống ở phiên khác, không thể ghi đè khôi phục.');
     }
     const prevWorker = workerMetaByIdRef.current.get(worker.id) || workers.find(w => w.id === worker.id);
-    const dbRow = workerToDbRow(worker);
-    const { data: updatedRows, error } = await supabase
+    const fullRow = workerToDbRow(worker);
+    const payload = supportsExtendedSchemaRef.current ? fullRow : stripExtendedColumns(fullRow);
+
+    let { data: updatedRows, error } = await supabase
       .from('workers')
-      .update(dbRow)
+      .update(payload)
       .eq('id', worker.id)
       .select('id');
+
+    if (error && isMissingColumnError(error)) {
+      supportsExtendedSchemaRef.current = false;
+      const fallback = await supabase
+        .from('workers')
+        .update(stripExtendedColumns(fullRow))
+        .eq('id', worker.id)
+        .select('id');
+      updatedRows = fallback.data;
+      error = fallback.error;
+    }
+
     if (error) throw new Error(error.message);
     if (!updatedRows || updatedRows.length === 0) {
       markWorkersDeleted([worker.id]);
@@ -394,7 +504,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     const updatedWorker: Worker = {
       ...prevWorker,
       ...worker,
-      khoaTraCuu: String(dbRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
+      khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
     };
     workerMetaByIdRef.current.set(worker.id, updatedWorker);
     setWorkers(prev => prev.map(w => (w.id === worker.id ? updatedWorker : w)));
@@ -639,10 +749,20 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     // Batch size of 500 rows using upsert on the primary key
     const BATCH = 500;
     for (let i = 0; i < dbRows.length; i += BATCH) {
-      const batch = dbRows.slice(i, i + BATCH);
-      const { error } = await supabase
+      const rawBatch = dbRows.slice(i, i + BATCH);
+      const batch = supportsExtendedSchemaRef.current
+        ? rawBatch
+        : rawBatch.map(stripExtendedColumns);
+      let { error } = await supabase
         .from('workers')
         .upsert(batch, { onConflict: 'id' });
+      if (error && isMissingColumnError(error)) {
+        supportsExtendedSchemaRef.current = false;
+        const fallback = await supabase
+          .from('workers')
+          .upsert(rawBatch.map(stripExtendedColumns), { onConflict: 'id' });
+        error = fallback.error;
+      }
       if (error) throw new Error(error.message);
     }
 
@@ -663,6 +783,57 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       .eq('id', id);
     if (error) throw new Error(error.message);
     setWorkers(prev => prev.map(w => w.id === id ? { ...w, tamTruStatus: status } : w));
+  }, [supabase]);
+
+  const updateTamTruDetails = useCallback(async (
+    id: string,
+    details: {
+      tamTruStatus: 'registered' | 'unregistered';
+      tamTruLoai?: 'tam_tru' | 'luu_tru';
+      tamTruNgayDK?: string;
+      tamTruHetHan?: string;
+      tamTruMaHoSo?: string;
+    }
+  ) => {
+    const extendedPatch: Record<string, unknown> = {
+      tam_tru_status: details.tamTruStatus,
+    };
+    if (details.tamTruLoai !== undefined) extendedPatch.tam_tru_loai = details.tamTruLoai;
+    if (details.tamTruNgayDK !== undefined) extendedPatch.tam_tru_ngay_dk = details.tamTruNgayDK;
+    if (details.tamTruHetHan !== undefined) extendedPatch.tam_tru_het_han = details.tamTruHetHan;
+    if (details.tamTruMaHoSo !== undefined) extendedPatch.tam_tru_ma_ho_so = details.tamTruMaHoSo;
+
+    const payload = supportsExtendedSchemaRef.current
+      ? extendedPatch
+      : { tam_tru_status: details.tamTruStatus };
+
+    let { error } = await supabase
+      .from('workers')
+      .update(payload)
+      .eq('id', id);
+
+    if (error && isMissingColumnError(error)) {
+      supportsExtendedSchemaRef.current = false;
+      const fallback = await supabase
+        .from('workers')
+        .update({ tam_tru_status: details.tamTruStatus })
+        .eq('id', id);
+      error = fallback.error;
+    }
+
+    if (error) throw new Error(error.message);
+    setWorkers(prev => prev.map(w => (
+      w.id === id
+        ? {
+            ...w,
+            tamTruStatus: details.tamTruStatus,
+            ...(details.tamTruLoai !== undefined ? { tamTruLoai: details.tamTruLoai } : {}),
+            ...(details.tamTruNgayDK !== undefined ? { tamTruNgayDK: details.tamTruNgayDK } : {}),
+            ...(details.tamTruHetHan !== undefined ? { tamTruHetHan: details.tamTruHetHan } : {}),
+            ...(details.tamTruMaHoSo !== undefined ? { tamTruMaHoSo: details.tamTruMaHoSo } : {}),
+          }
+        : w
+    )));
   }, [supabase]);
 
   const bulkUpdateKtx = useCallback(async (ids: string[], ktxValue: string) => {
@@ -766,6 +937,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     deleteAllWorkers,
     importWorkers,
     updateTamTruStatus,
+    updateTamTruDetails,
     bulkUpdateKtx,
     bulkUpdateWorkers,
     refreshWorkers,
@@ -782,6 +954,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     deleteAllWorkers,
     importWorkers,
     updateTamTruStatus,
+    updateTamTruDetails,
     bulkUpdateKtx,
     bulkUpdateWorkers,
     refreshWorkers,

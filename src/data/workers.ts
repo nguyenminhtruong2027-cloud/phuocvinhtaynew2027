@@ -24,6 +24,21 @@ export interface Worker {
   khoaTraCuu?: string;
   avatar?: string;
   tamTruStatus?: 'registered' | 'unregistered';
+  // Group 1: CCCD / ID Card metadata
+  cccdNgayCap?: string;
+  cccdNgayHetHan?: string;
+  cccdNoiCap?: string;
+  cmndCu?: string;
+  // Group 2: Personal identity fields (Mẫu CT01 & ASM/DVC)
+  danToc?: string;
+  quocTich?: string;
+  ngheNghiep?: string;
+  // Group 3: Temporary residence lifecycle
+  tamTruLoai?: 'tam_tru' | 'luu_tru';
+  tamTruNgayDK?: string;
+  tamTruHetHan?: string;
+  ngayDuKienRa?: string;
+  tamTruMaHoSo?: string;
   createdAt?: string;
   deletedAt?: string;
 }

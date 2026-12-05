@@ -1,18 +1,23 @@
 'use client';
 
 import jsQR from 'jsqr';
+import { suggestCccdExpiryDate, suggestCccdIssuingAuthority } from '@/lib/cccdHelpers';
 
 export interface DecodedCCCDData {
   cccd: string;
+  cmndCu?: string;
   hoVaTen: string;
   ngaySinh: string;
   gioiTinh: string;
   hoKhauTinh: string;
+  cccdNgayCap?: string;
+  cccdNgayHetHan?: string;
+  cccdNoiCap?: string;
 }
 
 /**
  * Parse Vietnamese chip-based CCCD QR string:
- * Format: CCCD|CMND|Họ và tên|DDMMYYYY|Giới tính|Địa chỉ thường trú|Ngày cấp
+ * Format: CCCD|CMND|Họ và tên|DDMMYYYY|Giới tính|Địa chỉ thường trú|Ngày cấp(DDMMYYYY)
  */
 export function parseVietnameseCCCDQR(raw: string): DecodedCCCDData | null {
   const cleaned = (raw || '').trim();
@@ -21,6 +26,7 @@ export function parseVietnameseCCCDQR(raw: string): DecodedCCCDData | null {
   if (parts.length < 6) return null;
 
   const cccd = (parts[0] || '').trim();
+  const cmndCu = (parts[1] || '').trim();
   const hoVaTen = (parts[2] || '').trim();
   const rawDob = (parts[3] || '').trim();
   let ngaySinh = rawDob;
@@ -32,8 +38,29 @@ export function parseVietnameseCCCDQR(raw: string): DecodedCCCDData | null {
   const gioiTinh = rawGender.includes('nữ') || rawGender === 'nu' || rawGender === 'f' ? 'Nữ' : 'Nam';
   const hoKhauTinh = (parts[5] || '').trim();
 
+  const rawIssue = (parts[6] || '').trim();
+  let cccdNgayCap = '';
+  if (rawIssue.length === 8 && /^\d{8}$/.test(rawIssue)) {
+    cccdNgayCap = `${rawIssue.slice(0, 2)}/${rawIssue.slice(2, 4)}/${rawIssue.slice(4, 8)}`;
+  } else if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(rawIssue)) {
+    cccdNgayCap = rawIssue;
+  }
+
+  const cccdNgayHetHan = cccdNgayCap ? suggestCccdExpiryDate(ngaySinh, cccdNgayCap) : '';
+  const cccdNoiCap = cccdNgayCap ? suggestCccdIssuingAuthority(cccdNgayCap) : '';
+
   if (!cccd && !hoVaTen) return null;
-  return { cccd, hoVaTen, ngaySinh, gioiTinh, hoKhauTinh };
+  return {
+    cccd,
+    cmndCu: cmndCu || undefined,
+    hoVaTen,
+    ngaySinh,
+    gioiTinh,
+    hoKhauTinh,
+    cccdNgayCap: cccdNgayCap || undefined,
+    cccdNgayHetHan: cccdNgayHetHan || undefined,
+    cccdNoiCap: cccdNoiCap || undefined,
+  };
 }
 
 /**

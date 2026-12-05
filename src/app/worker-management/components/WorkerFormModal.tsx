@@ -2,7 +2,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { Worker, calcSoNgay, compareKtxNames } from '@/data/workers';
-import { X, Loader2, Save, ScanLine, CheckCircle2, Camera, AlertTriangle, AlertCircle, Check, RefreshCw, Sparkles, ShieldAlert, ImagePlus, RotateCcw } from 'lucide-react';
+import { X, Loader2, Save, ScanLine, CheckCircle2, Camera, AlertTriangle, AlertCircle, Check, RefreshCw, Sparkles, ShieldAlert, ImagePlus, RotateCcw, CalendarClock } from 'lucide-react';
 import { toast } from 'sonner';
 import { useKtxStructure, compareDayNames, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { fetchRoomBedAvailability, RoomBedAvailability } from '@/lib/workerHierarchy';
@@ -14,7 +14,19 @@ import { createClient } from '@/lib/supabase/client';
 import { RoomAssignmentCandidate, suggestOptimalRooms } from '@/lib/smartRoomAssign';
 import { useAuth } from '@/context/AuthContext';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
-import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR } from '@/lib/cccdQrDecoder';
+import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR, type DecodedCCCDData } from '@/lib/cccdQrDecoder';
+import {
+  VN_ETHNIC_GROUPS,
+  VN_NATIONALITIES,
+  CCCD_ISSUING_AUTHORITIES,
+  OCCUPATION_SUGGESTIONS,
+  TAM_TRU_TYPES,
+  suggestCccdExpiryDate,
+  suggestCccdIssuingAuthority,
+  getDateExpiryStatus,
+  getTodayDDMMYYYY,
+  addMonthsToDateDDMMYYYY,
+} from '@/lib/cccdHelpers';
 import { useFormDraft, formatDraftAgeVN } from '@/lib/useFormDraft';
 import { extractAssignedBlockPairs, formatAssignedBlocksSummary, normKtxText } from '@/lib/blockScope';
 
@@ -37,34 +49,7 @@ const PROVINCES = [
   'Vĩnh Long','Thanh Hóa','Thừa Thiên Huế','Bình Định','Ninh Bình',
 ];
 
-interface CCCDData {
-  cccd: string;
-  hoVaTen: string;
-  ngaySinh: string;
-  gioiTinh: string;
-  hoKhauTinh: string;
-}
-
-/** Parse Vietnamese CCCD chip QR code.
- * Format: CCCD|OldID|FullName|DOB(DDMMYYYY)|Gender|Address|Expiry
- * Returns null if not a valid CCCD QR.
- */
-function parseCCCDQR(raw: string): CCCDData | null {
-  const parts = raw.split('|');
-  if (parts.length < 7) return null;
-  const cccd = parts[0].trim();
-  if (!/^\d{9,12}$/.test(cccd)) return null;
-  const hoVaTen = parts[2].trim();
-  const dobRaw = parts[3].trim();
-  let ngaySinh = dobRaw;
-  if (/^\d{8}$/.test(dobRaw)) {
-    ngaySinh = `${dobRaw.slice(0, 2)}/${dobRaw.slice(2, 4)}/${dobRaw.slice(4)}`;
-  }
-  const genderRaw = parts[4].trim().toLowerCase();
-  const gioiTinh = genderRaw === 'nam' || genderRaw === '0' || genderRaw === 'male' ? 'Nam' : 'Nữ';
-  const hoKhauTinh = parts[5].trim();
-  return { cccd, hoVaTen, ngaySinh, gioiTinh, hoKhauTinh };
-}
+type CCCDData = DecodedCCCDData;
 
 /** Simple OCR extraction from CCCD front image using canvas text analysis.
  * Attempts to extract key fields from a captured frame via pattern matching.
@@ -398,7 +383,7 @@ function CCCDQRScanner({ onScanned, onClose, onSwitchOCR }: {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           const raw = await decodeQrTextFromCanvas(canvas, ctx);
           if (raw) {
-            const parsed = parseVietnameseCCCDQR(raw) || parseCCCDQR(raw);
+            const parsed = parseVietnameseCCCDQR(raw);
             if (parsed) {
               onScanned(parsed);
               return;
@@ -648,6 +633,20 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       toTruong: worker.toTruong, sdtToTruong: worker.sdtToTruong,
       ngayVaoKTX: worker.ngayVaoKTX, ngayRaKTX: worker.ngayRaKTX, ghiChu: worker.ghiChu,
       avatar: worker.avatar,
+      tamTruStatus: worker.tamTruStatus || 'unregistered',
+      cccdNgayCap: worker.cccdNgayCap || '',
+      cccdNgayHetHan: worker.cccdNgayHetHan || '',
+      cccdNoiCap: worker.cccdNoiCap || '',
+      cmndCu: worker.cmndCu || '',
+      danToc: worker.danToc || 'Kinh',
+      quocTich: worker.quocTich || 'Việt Nam',
+      queQuan: worker.queQuan || '',
+      ngheNghiep: worker.ngheNghiep || '',
+      tamTruLoai: worker.tamTruLoai || 'tam_tru',
+      tamTruNgayDK: worker.tamTruNgayDK || '',
+      tamTruHetHan: worker.tamTruHetHan || '',
+      ngayDuKienRa: worker.ngayDuKienRa || '',
+      tamTruMaHoSo: worker.tamTruMaHoSo || '',
     } : {
       ktx: initialKtxVal,
       donVi: prefillData?.donVi || 'XD',
@@ -666,6 +665,20 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       sdtToTruong: prefillData?.sdtToTruong || '',
       ngayVaoKTX: prefillData?.ngayVaoKTX || '',
       ghiChu: prefillData?.ghiChu || '',
+      tamTruStatus: prefillData?.tamTruStatus || 'unregistered',
+      cccdNgayCap: prefillData?.cccdNgayCap || '',
+      cccdNgayHetHan: prefillData?.cccdNgayHetHan || '',
+      cccdNoiCap: prefillData?.cccdNoiCap || '',
+      cmndCu: prefillData?.cmndCu || '',
+      danToc: prefillData?.danToc || 'Kinh',
+      quocTich: prefillData?.quocTich || 'Việt Nam',
+      queQuan: prefillData?.queQuan || '',
+      ngheNghiep: prefillData?.ngheNghiep || 'Công nhân xây dựng',
+      tamTruLoai: prefillData?.tamTruLoai || 'tam_tru',
+      tamTruNgayDK: prefillData?.tamTruNgayDK || '',
+      tamTruHetHan: prefillData?.tamTruHetHan || '',
+      ngayDuKienRa: prefillData?.ngayDuKienRa || '',
+      tamTruMaHoSo: prefillData?.tamTruMaHoSo || '',
     },
   });
 
@@ -746,6 +759,13 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
 
   const watchedCheckIn = watch('ngayVaoKTX');
   const watchedCheckOut = watch('ngayRaKTX');
+  const watchedNgaySinh = watch('ngaySinh') || '';
+  const watchedCccdNgayCap = watch('cccdNgayCap') || '';
+  const watchedCccdNgayHetHan = watch('cccdNgayHetHan') || '';
+  const watchedCccdNoiCap = watch('cccdNoiCap') || '';
+  const watchedTamTruStatus = watch('tamTruStatus') || 'unregistered';
+  const watchedTamTruNgayDK = watch('tamTruNgayDK') || '';
+  const watchedTamTruHetHan = watch('tamTruHetHan') || '';
   const watchedMaNV = watch('maNV') || '';
   const watchedCccd = watch('cccd') || '';
   const watchedGioiTinh = watch('gioiTinh') || '';
@@ -756,6 +776,23 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   const watchedPhong = watch('phongSo') || '';
   const watchedGiuong = watch('giuong') || '';
   const previewDays = calcSoNgay(watchedCheckIn || '', watchedCheckOut || '');
+
+  const cccdExpiryStatus = useMemo(
+    () => getDateExpiryStatus(watchedCccdNgayHetHan, 30),
+    [watchedCccdNgayHetHan]
+  );
+  const tamTruExpiryStatus = useMemo(
+    () => getDateExpiryStatus(watchedTamTruHetHan, 15),
+    [watchedTamTruHetHan]
+  );
+  const suggestedExpiry = useMemo(
+    () => suggestCccdExpiryDate(watchedNgaySinh, watchedCccdNgayCap),
+    [watchedNgaySinh, watchedCccdNgayCap]
+  );
+  const suggestedAuthority = useMemo(
+    () => suggestCccdIssuingAuthority(watchedCccdNgayCap),
+    [watchedCccdNgayCap]
+  );
 
   const [facilitiesCatalog, setFacilitiesCatalog] = useState<FacilityItem[]>([]);
   const [showSmartSuggestions, setShowSmartSuggestions] = useState(false);
@@ -1068,10 +1105,14 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     setShowScanner(false);
     if (parsed) {
       if (parsed.cccd) setValue('cccd', parsed.cccd, { shouldDirty: true });
+      if (parsed.cmndCu) setValue('cmndCu', parsed.cmndCu, { shouldDirty: true });
       if (parsed.hoVaTen) setValue('hoVaTen', parsed.hoVaTen, { shouldDirty: true });
       if (parsed.ngaySinh) setValue('ngaySinh', parsed.ngaySinh, { shouldDirty: true });
       if (parsed.gioiTinh) setValue('gioiTinh', parsed.gioiTinh as 'Nam' | 'Nữ', { shouldDirty: true });
       if (parsed.hoKhauTinh) setValue('hoKhauTinh', parsed.hoKhauTinh, { shouldDirty: true });
+      if (parsed.cccdNgayCap) setValue('cccdNgayCap', parsed.cccdNgayCap, { shouldDirty: true });
+      if (parsed.cccdNgayHetHan) setValue('cccdNgayHetHan', parsed.cccdNgayHetHan, { shouldDirty: true });
+      if (parsed.cccdNoiCap) setValue('cccdNoiCap', parsed.cccdNoiCap, { shouldDirty: true });
       setScanSuccess(true);
       setTimeout(() => setScanSuccess(false), 3000);
 
@@ -1266,12 +1307,112 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                     <input {...register('soDienThoai')} type="tel" className="input-field font-tabular" placeholder="VD: 0912345678" />
                   </div>
                   <div className="form-group">
-                    <label className="label-field">CCCD</label>
-                    <input {...register('cccd')} className="input-field font-tabular" placeholder="12 chữ số" maxLength={12} />
+                    <label className="label-field">Số CCCD (12 số)</label>
+                    <input {...register('cccd')} className="input-field font-tabular font-mono" placeholder="12 chữ số" maxLength={12} />
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Số CMND cũ (9 số, nếu có)</label>
+                    <input {...register('cmndCu')} className="input-field font-tabular font-mono" placeholder="Tự điền khi quét QR" maxLength={12} />
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Ngày cấp CCCD</label>
+                    <input
+                      {...register('cccdNgayCap')}
+                      className="input-field font-tabular"
+                      placeholder="DD/MM/YYYY"
+                      onBlur={e => {
+                        const val = e.target.value.trim();
+                        if (!val) return;
+                        const autoExp = suggestCccdExpiryDate(watchedNgaySinh, val);
+                        const autoAuth = suggestCccdIssuingAuthority(val);
+                        if (autoExp && !watchedCccdNgayHetHan.trim()) {
+                          setValue('cccdNgayHetHan', autoExp, { shouldDirty: true });
+                        }
+                        if (autoAuth && !watchedCccdNoiCap.trim()) {
+                          setValue('cccdNoiCap', autoAuth, { shouldDirty: true });
+                        }
+                      }}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="label-field">Có giá trị đến (Hết hạn)</label>
+                      {suggestedExpiry && suggestedExpiry !== watchedCccdNgayHetHan && (
+                        <button
+                          type="button"
+                          onClick={() => setValue('cccdNgayHetHan', suggestedExpiry, { shouldDirty: true })}
+                          className="text-[10px] font-bold text-lnk hover:underline cursor-pointer"
+                          title="Tự tính theo mốc 25/40/60 tuổi (Luật Căn cước 2023)"
+                        >
+                          Gợi ý: {suggestedExpiry}
+                        </button>
+                      )}
+                    </div>
+                    <input {...register('cccdNgayHetHan')} className="input-field font-tabular" placeholder="DD/MM/YYYY hoặc Không thời hạn" />
+                    {watchedCccdNgayHetHan.trim() && cccdExpiryStatus.state !== 'unknown' && (
+                      <p className={`text-[11px] font-semibold mt-1 ${
+                        cccdExpiryStatus.state === 'expired'
+                          ? 'text-dgr'
+                          : cccdExpiryStatus.state === 'expiring'
+                          ? 'text-wn'
+                          : 'text-ok'
+                      }`}>
+                        {cccdExpiryStatus.state === 'expired' ? '⚠ ' : cccdExpiryStatus.state === 'expiring' ? '⏳ ' : '✓ '}
+                        {cccdExpiryStatus.label}
+                      </p>
+                    )}
                   </div>
                   <div className="sm:col-span-2 form-group">
-                    <label className="label-field">Địa chỉ thường trú / Hộ khẩu</label>
-                    <input {...register('hoKhauTinh')} className="input-field" placeholder="VD: 123 Đường ABC, Phường XYZ, Quận 1, TP Hồ Chí Minh" />
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="label-field">Nơi cấp CCCD</label>
+                      {suggestedAuthority && suggestedAuthority !== watchedCccdNoiCap && (
+                        <button
+                          type="button"
+                          onClick={() => setValue('cccdNoiCap', suggestedAuthority, { shouldDirty: true })}
+                          className="text-[10px] font-bold text-lnk hover:underline cursor-pointer"
+                        >
+                          Gợi ý: {suggestedAuthority}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      {...register('cccdNoiCap')}
+                      list="cccd-authority-list"
+                      className="input-field"
+                      placeholder="VD: Cục Cảnh sát QLHC về TTXH hoặc Bộ Công an"
+                    />
+                    <datalist id="cccd-authority-list">
+                      {CCCD_ISSUING_AUTHORITIES.map(a => <option key={a} value={a} />)}
+                    </datalist>
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Dân tộc</label>
+                    <input {...register('danToc')} list="vn-ethnic-list" className="input-field" placeholder="VD: Kinh" />
+                    <datalist id="vn-ethnic-list">
+                      {VN_ETHNIC_GROUPS.map(g => <option key={g} value={g} />)}
+                    </datalist>
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Quốc tịch</label>
+                    <input {...register('quocTich')} list="vn-nationality-list" className="input-field" placeholder="VD: Việt Nam" />
+                    <datalist id="vn-nationality-list">
+                      {VN_NATIONALITIES.map(n => <option key={n} value={n} />)}
+                    </datalist>
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Nghề nghiệp / Lý do lưu trú</label>
+                    <input {...register('ngheNghiep')} list="occupation-list" className="input-field" placeholder="VD: Công nhân xây dựng" />
+                    <datalist id="occupation-list">
+                      {OCCUPATION_SUGGESTIONS.map(o => <option key={o} value={o} />)}
+                    </datalist>
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Quê quán (theo CCCD)</label>
+                    <input {...register('queQuan')} className="input-field" placeholder="VD: Xã A, Huyện B, Tỉnh C" />
+                  </div>
+                  <div className="sm:col-span-2 form-group">
+                    <label className="label-field">Địa chỉ thường trú (Hộ khẩu đầy đủ — dùng khai Mẫu CT01 / ASM)</label>
+                    <input {...register('hoKhauTinh')} className="input-field" placeholder="VD: Ấp 17, Xã Khánh Lâm, Huyện U Minh, Cà Mau" />
                   </div>
                 </div>
               </div>
@@ -1515,6 +1656,96 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                     )}
                   </div>
                 )}
+              </div>
+
+              {/* Hồ sơ Pháp lý Tạm trú (CT01 / ASM) */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3 pb-1 border-b border-border">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1.5">
+                    <CalendarClock size={13} className="text-pri2" />
+                    Hồ sơ pháp lý tạm trú / Lưu trú (CT01 &amp; ASM)
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="form-group">
+                    <label className="label-field">Trạng thái khai báo Công an</label>
+                    <select {...register('tamTruStatus')} className="input-field">
+                      <option value="unregistered">Chưa đăng ký / Chưa khai báo</option>
+                      <option value="registered">Đã đăng ký tạm trú / lưu trú</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Hình thức lưu trú</label>
+                    <select {...register('tamTruLoai')} className="input-field">
+                      {TAM_TRU_TYPES.map(t => (
+                        <option key={t.value} value={t.value}>{t.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="label-field">Ngày ĐK tạm trú</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const today = getTodayDDMMYYYY();
+                          setValue('tamTruNgayDK', today, { shouldDirty: true });
+                          if (watchedTamTruStatus !== 'registered') {
+                            setValue('tamTruStatus', 'registered', { shouldDirty: true });
+                          }
+                        }}
+                        className="text-[10px] font-bold text-lnk hover:underline cursor-pointer"
+                      >
+                        Hôm nay
+                      </button>
+                    </div>
+                    <input {...register('tamTruNgayDK')} className="input-field font-tabular" placeholder="DD/MM/YYYY" />
+                  </div>
+                  <div className="form-group">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="label-field">Hạn tạm trú đến ngày</label>
+                      <div className="flex items-center gap-1.5">
+                        {[
+                          { label: '+6T', m: 6 },
+                          { label: '+1N', m: 12 },
+                          { label: '+2N', m: 24 },
+                        ].map(p => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() =>
+                              setValue('tamTruHetHan', addMonthsToDateDDMMYYYY(watchedTamTruNgayDK, p.m), { shouldDirty: true })
+                            }
+                            className="text-[10px] font-bold text-lnk hover:underline cursor-pointer"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input {...register('tamTruHetHan')} className="input-field font-tabular" placeholder="DD/MM/YYYY (tối đa 2 năm)" />
+                    {watchedTamTruHetHan.trim() && tamTruExpiryStatus.state !== 'unknown' && (
+                      <p className={`text-[11px] font-semibold mt-1 ${
+                        tamTruExpiryStatus.state === 'expired'
+                          ? 'text-dgr'
+                          : tamTruExpiryStatus.state === 'expiring'
+                          ? 'text-wn'
+                          : 'text-ok'
+                      }`}>
+                        {tamTruExpiryStatus.state === 'expired' ? '⚠ ' : tamTruExpiryStatus.state === 'expiring' ? '⏳ ' : '✓ '}
+                        {tamTruExpiryStatus.label}
+                      </p>
+                    )}
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Dự kiến lưu trú đến ngày (ASM)</label>
+                    <input {...register('ngayDuKienRa')} className="input-field font-tabular" placeholder="DD/MM/YYYY (VD: hết hạn hợp đồng)" />
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Mã hồ sơ DVC / Biên nhận</label>
+                    <input {...register('tamTruMaHoSo')} className="input-field font-mono" placeholder="VD: H21.15-261205-0012" />
+                  </div>
+                </div>
               </div>
 
               {/* Tổ trưởng */}
