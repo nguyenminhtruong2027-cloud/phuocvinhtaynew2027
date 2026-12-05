@@ -33,9 +33,8 @@ import { QrCodeImage } from '@/components/QrCodeImage';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
 import {
-  decodeQrTextFromCanvas,
+  decodeCCCDFromVideoFrame,
   decodeCCCDFromImageFile,
-  parseVietnameseCCCDQR,
 } from '@/lib/cccdQrDecoder';
 import {
   WorkerPortalProfile,
@@ -91,10 +90,12 @@ function PortalCCCDScannerModal({
 
   useEffect(() => {
     let active = true;
+    let frameCount = 0;
+    let busyFrame = false;
     async function start() {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         });
         if (!active) {
           stream.getTracks().forEach(t => t.stop());
@@ -122,23 +123,18 @@ function PortalCCCDScannerModal({
       const video = videoRef.current;
       const canvas = canvasRef.current;
       const now = performance.now();
-      if (video.readyState === video.HAVE_ENOUGH_DATA && now - lastDecodeAtRef.current >= 140) {
+      if (!busyFrame && video.readyState === video.HAVE_ENOUGH_DATA && now - lastDecodeAtRef.current >= 140) {
         lastDecodeAtRef.current = now;
-        const maxW = 960;
-        const scale = Math.min(1, maxW / Math.max(1, video.videoWidth));
-        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const raw = await decodeQrTextFromCanvas(canvas, ctx);
-          if (raw) {
-            const parsed = parseVietnameseCCCDQR(raw);
-            if (parsed?.cccd) {
-              onDetected(parsed.cccd);
-              return;
-            }
+        busyFrame = true;
+        frameCount += 1;
+        try {
+          const res = await decodeCCCDFromVideoFrame(video, canvas, frameCount, false);
+          if (active && res.data?.cccd) {
+            onDetected(res.data.cccd);
+            return;
           }
+        } finally {
+          busyFrame = false;
         }
       }
       rafRef.current = requestAnimationFrame(scanLoop);

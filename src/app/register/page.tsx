@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useKtxStructure, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
 import {
@@ -9,10 +9,11 @@ import {
   RoomBedAvailability,
   WorkerRef,
 } from '@/lib/workerHierarchy';
-import { CheckCircle2, AlertCircle, Loader2, User, X, QrCode, Home, ScanLine, CheckCircle, AlertTriangle, ImagePlus } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Loader2, User, QrCode, Home, ScanLine, CheckCircle, AlertTriangle } from 'lucide-react';
 import { checkBlacklistPublic } from '@/lib/disciplineService';
 import { extractRoomNumber, formatRoomDisplay } from '@/lib/facilityCapacity';
-import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR, type DecodedCCCDData } from '@/lib/cccdQrDecoder';
+import { type DecodedCCCDData } from '@/lib/cccdQrDecoder';
+import CCCDScannerModal from '@/components/CCCDScannerModal';
 import {
   VN_ETHNIC_GROUPS,
   VN_NATIONALITIES,
@@ -113,169 +114,6 @@ function recordLocalRecentRegistration(cccd: string): void {
   } catch {
     // ignore storage errors
   }
-}
-
-type CCCDData = DecodedCCCDData;
-
-/** QR Scanner for register page */
-function CCCDQRScanner({ onScanned, onClose }: {
-  onScanned: (data: CCCDData | null) => void;
-  onClose: () => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const galleryInputRef = useRef<HTMLInputElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number>(0);
-  const lastDecodeAtRef = useRef<number>(0);
-  const [status, setStatus] = useState<'starting' | 'scanning' | 'error'>('starting');
-  const [errorMsg, setErrorMsg] = useState('');
-  const [galleryBusy, setGalleryBusy] = useState(false);
-  const [galleryError, setGalleryError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    async function start() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
-        });
-        if (!active) { stream.getTracks().forEach(t => t.stop()); return; }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-          setStatus('scanning');
-          scanLoop();
-        }
-      } catch (e: any) {
-        setStatus('error');
-        setErrorMsg(e?.message || 'Không thể truy cập camera');
-      }
-    }
-
-    async function scanLoop() {
-      if (!active || !videoRef.current || !canvasRef.current) return;
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      const now = performance.now();
-
-      if (video.readyState === video.HAVE_ENOUGH_DATA && now - lastDecodeAtRef.current >= 120) {
-        lastDecodeAtRef.current = now;
-        const maxW = 960;
-        const scale = Math.min(1, maxW / Math.max(1, video.videoWidth));
-        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const raw = await decodeQrTextFromCanvas(canvas, ctx);
-          if (raw) {
-            const parsed = parseVietnameseCCCDQR(raw);
-            if (parsed) {
-              onScanned(parsed);
-              return;
-            }
-          }
-        }
-      }
-      rafRef.current = requestAnimationFrame(scanLoop);
-    }
-
-    start();
-    return () => {
-      active = false;
-      cancelAnimationFrame(rafRef.current);
-      streamRef.current?.getTracks().forEach(t => t.stop());
-    };
-  }, [onScanned]);
-
-  const handleGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setGalleryError('');
-    setGalleryBusy(true);
-    try {
-      const res = await decodeCCCDFromImageFile(file);
-      if (res.data) {
-        onScanned(res.data);
-      } else {
-        setGalleryError(res.error || 'Không đọc được mã QR từ ảnh này.');
-      }
-    } finally {
-      setGalleryBusy(false);
-      if (galleryInputRef.current) galleryInputRef.current.value = '';
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4" suppressHydrationWarning>
-      <div className="bg-surf rounded-t-3xl sm:rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden sheet-enter-bottom" suppressHydrationWarning>
-        <div className="flex items-center justify-between px-4 py-3 border-b border-bdr" suppressHydrationWarning>
-          <div className="flex items-center gap-2" suppressHydrationWarning>
-            <ScanLine size={16} className="text-pri2" />
-            <span className="text-sm font-semibold text-tx">Quét QR mặt sau CCCD</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-act transition-colors"
-            suppressHydrationWarning
-          >
-            <X size={16} />
-          </button>
-        </div>
-        <div className="relative bg-black aspect-video" suppressHydrationWarning>
-          <video ref={videoRef} className="w-full h-full object-cover" playsInline muted />
-          <canvas ref={canvasRef} className="hidden" />
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none" suppressHydrationWarning>
-            <div className="w-48 h-48 border-2 border-white/70 rounded-xl relative" suppressHydrationWarning>
-              <div className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-pri2 rounded-tl-lg" />
-              <div className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-pri2 rounded-tr-lg" />
-              <div className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-pri2 rounded-bl-lg" />
-              <div className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-pri2 rounded-br-lg" />
-            </div>
-          </div>
-        </div>
-        <div className="px-4 py-3 space-y-2" suppressHydrationWarning>
-          {status === 'starting' && <p className="text-xs text-mu flex items-center justify-center gap-1.5"><Loader2 size={12} className="animate-spin" />Đang khởi động camera...</p>}
-          {status === 'scanning' && <p className="text-xs text-mu text-center">Hướng camera vào mã QR CCCD (hỗ trợ cả iPhone &amp; Android)</p>}
-          {status === 'error' && <p className="text-xs text-dgr text-center">{errorMsg || 'Không thể truy cập camera. Hãy chọn ảnh CCCD bên dưới.'}</p>}
-          {galleryError && <p className="text-xs text-dgr text-center font-medium">{galleryError}</p>}
-
-          <input
-            ref={galleryInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleGalleryUpload}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={galleryBusy}
-            onClick={() => galleryInputRef.current?.click()}
-            className="w-full py-2 border border-bdr2 bg-surf hover:bg-act text-tx rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-            suppressHydrationWarning
-          >
-            {galleryBusy ? <Loader2 size={13} className="animate-spin text-pri2" /> : <ImagePlus size={13} className="text-pri2" />}
-            <span>{galleryBusy ? 'Đang giải mã QR từ ảnh...' : 'Chọn ảnh CCCD từ điện thoại'}</span>
-          </button>
-
-          <p className="text-[11px] text-mu text-center pt-0.5">
-            Nếu mã QR trên thẻ CCCD bị mờ, bạn có thể đóng khung quét để nhập tay nhanh bên dưới.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** Unified CCCD Scanner for register page */
-function CCCDScanner({ onScanned, onClose }: {
-  onScanned: (data: CCCDData | null) => void;
-  onClose: () => void;
-}) {
-  return <CCCDQRScanner onScanned={onScanned} onClose={onClose} />;
 }
 
 const inputCls = 'w-full px-3 py-2.5 text-sm border border-border rounded-xl bg-background focus:outline-none focus:ring-2 focus:ring-primary/30';
@@ -509,7 +347,7 @@ export default function RegisterPage() {
     setForm(f => ({ ...f, don_vi: val }));
   };
 
-  const handleScanned = useCallback((parsed: CCCDData | null) => {
+  const handleScanned = useCallback((parsed: Partial<DecodedCCCDData> | null) => {
     setShowScanner(false);
     if (parsed) {
       setForm(f => ({
@@ -519,7 +357,7 @@ export default function RegisterPage() {
         ho_va_ten: parsed.hoVaTen || f.ho_va_ten,
         ngay_sinh: parsed.ngaySinh || f.ngay_sinh,
         gioi_tinh: parsed.gioiTinh || f.gioi_tinh,
-        ho_khau_tinh: parsed.hoKhauTinh || f.ho_khau_tinh,
+        ho_khau_tinh: parsed.hoKhauTinh || parsed.queQuan || f.ho_khau_tinh,
         cccd_ngay_cap: parsed.cccdNgayCap || f.cccd_ngay_cap,
         cccd_ngay_het_han: parsed.cccdNgayHetHan || f.cccd_ngay_het_han,
         cccd_noi_cap: parsed.cccdNoiCap || f.cccd_noi_cap,
@@ -762,7 +600,7 @@ export default function RegisterPage() {
 
   return (
     <div suppressHydrationWarning>
-      {showScanner && <CCCDScanner onScanned={handleScanned} onClose={() => setShowScanner(false)} />}
+      {showScanner && <CCCDScannerModal onScanned={handleScanned} onClose={() => setShowScanner(false)} />}
       <div className="min-h-screen bg-page py-8 px-4" suppressHydrationWarning>
         <div className="max-w-lg mx-auto space-y-6" suppressHydrationWarning>
           {/* Header */}

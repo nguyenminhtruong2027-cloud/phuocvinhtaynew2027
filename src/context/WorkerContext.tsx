@@ -182,6 +182,10 @@ interface WorkerContextValue {
     ids: string[],
     patch: {
       tamTruStatus?: 'registered' | 'unregistered';
+      tamTruLoai?: 'tam_tru' | 'luu_tru';
+      tamTruNgayDK?: string;
+      tamTruHetHan?: string;
+      tamTruMaHoSo?: string;
       ktx?: string;
       day?: string;
       phongSo?: string;
@@ -867,6 +871,10 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     ids: string[],
     patch: {
       tamTruStatus?: 'registered' | 'unregistered';
+      tamTruLoai?: 'tam_tru' | 'luu_tru';
+      tamTruNgayDK?: string;
+      tamTruHetHan?: string;
+      tamTruMaHoSo?: string;
       ktx?: string;
       day?: string;
       phongSo?: string;
@@ -875,27 +883,50 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
   ) => {
     if (ids.length === 0) return;
-    const dbPatch: Record<string, unknown> = {};
-    if (patch.tamTruStatus !== undefined) dbPatch.tam_tru_status = patch.tamTruStatus;
-    if (patch.ktx !== undefined) dbPatch.ktx = patch.ktx;
-    if (patch.day !== undefined) dbPatch.day = patch.day;
-    if (patch.phongSo !== undefined) dbPatch.phong_so = patch.phongSo;
-    if (patch.tieuDoan !== undefined) dbPatch.tieu_doan = patch.tieuDoan;
+    const basePatch: Record<string, unknown> = {};
+    if (patch.tamTruStatus !== undefined) basePatch.tam_tru_status = patch.tamTruStatus;
+    if (patch.ktx !== undefined) basePatch.ktx = patch.ktx;
+    if (patch.day !== undefined) basePatch.day = patch.day;
+    if (patch.phongSo !== undefined) basePatch.phong_so = patch.phongSo;
+    if (patch.tieuDoan !== undefined) basePatch.tieu_doan = patch.tieuDoan;
 
     const isMovingRoom = patch.ktx !== undefined || patch.day !== undefined || patch.phongSo !== undefined;
     if (isMovingRoom && patch.clearBedOnMove !== false) {
-      dbPatch.giuong = '';
+      basePatch.giuong = '';
     }
 
-    if (Object.keys(dbPatch).length === 0) return;
+    const extendedPatch: Record<string, unknown> = { ...basePatch };
+    if (patch.tamTruLoai !== undefined) extendedPatch.tam_tru_loai = patch.tamTruLoai;
+    if (patch.tamTruNgayDK !== undefined) extendedPatch.tam_tru_ngay_dk = patch.tamTruNgayDK;
+    if (patch.tamTruHetHan !== undefined) extendedPatch.tam_tru_het_han = patch.tamTruHetHan;
+    if (patch.tamTruMaHoSo !== undefined) extendedPatch.tam_tru_ma_ho_so = patch.tamTruMaHoSo;
+
+    if (Object.keys(extendedPatch).length === 0) return;
 
     const BATCH = 200;
     for (let i = 0; i < ids.length; i += BATCH) {
       const batchIds = ids.slice(i, i + BATCH);
-      const { error } = await supabase
+      const payload = supportsExtendedSchemaRef.current ? extendedPatch : basePatch;
+      if (Object.keys(payload).length === 0) continue;
+
+      let { error } = await supabase
         .from('workers')
-        .update(dbPatch)
+        .update(payload)
         .in('id', batchIds);
+
+      if (error && isMissingColumnError(error)) {
+        supportsExtendedSchemaRef.current = false;
+        if (Object.keys(basePatch).length > 0) {
+          const fallback = await supabase
+            .from('workers')
+            .update(basePatch)
+            .in('id', batchIds);
+          error = fallback.error;
+        } else {
+          error = null;
+        }
+      }
+
       if (error) throw new Error(error.message);
     }
 
@@ -913,6 +944,10 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         return {
           ...w,
           ...(patch.tamTruStatus !== undefined ? { tamTruStatus: patch.tamTruStatus } : {}),
+          ...(patch.tamTruLoai !== undefined ? { tamTruLoai: patch.tamTruLoai } : {}),
+          ...(patch.tamTruNgayDK !== undefined ? { tamTruNgayDK: patch.tamTruNgayDK } : {}),
+          ...(patch.tamTruHetHan !== undefined ? { tamTruHetHan: patch.tamTruHetHan } : {}),
+          ...(patch.tamTruMaHoSo !== undefined ? { tamTruMaHoSo: patch.tamTruMaHoSo } : {}),
           ...(patch.ktx !== undefined ? { ktx: patch.ktx } : {}),
           ...(patch.day !== undefined ? { day: patch.day } : {}),
           ...(patch.phongSo !== undefined ? { phongSo: patch.phongSo } : {}),

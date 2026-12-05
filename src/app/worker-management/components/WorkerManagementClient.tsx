@@ -36,6 +36,8 @@ import {
   saveWorkerTablePrefs,
 } from '@/lib/workerTablePrefs';
 import { analyzeWorkerHygiene } from './DataHygieneModal';
+import { getTamTruLoaiLabel } from '@/lib/cccdHelpers';
+import type { TamTruBatchUpdatePayload } from './TamTruBatchUpdateModal';
 
 const WorkerFormModal = dynamic(() => import('./WorkerFormModal'), { ssr: false });
 const WorkerDetailModal = dynamic(() => import('./WorkerDetailModal'), { ssr: false });
@@ -43,6 +45,7 @@ const DeleteConfirmModal = dynamic(() => import('./DeleteConfirmModal'), { ssr: 
 const BatchSmartAssignModal = dynamic(() => import('./BatchSmartAssignModal'), { ssr: false });
 const BatchCheckoutReconcileModal = dynamic(() => import('./BatchCheckoutReconcileModal'), { ssr: false });
 const DataHygieneModal = dynamic(() => import('./DataHygieneModal'), { ssr: false });
+const TamTruBatchUpdateModal = dynamic(() => import('./TamTruBatchUpdateModal'), { ssr: false });
 const QuickReentryModal = dynamic(() => import('./QuickReentryModal'), { ssr: false });
 
 export interface FilterState {
@@ -1379,19 +1382,19 @@ function BulkAssignKtxModal({
 function TamTruExportModal({
   workers,
   onClose,
-  onMarkRegistered,
+  onOpenBatchUpdate,
   canWriteBlock,
   isAdmin,
 }: {
   workers: Worker[];
   onClose: () => void;
-  onMarkRegistered: (ids: string[]) => Promise<void>;
+  onOpenBatchUpdate: (ids: string[]) => void;
   canWriteBlock: (day: string, ktx?: string) => boolean;
   isAdmin: boolean;
 }) {
   const [filter, setFilter] = useState<'unregistered' | 'overdue' | 'all'>('unregistered');
+  const [template, setTemplate] = useState<'ct01_asm' | 'compact'>('ct01_asm');
   const [exportedUnregisteredIds, setExportedUnregisteredIds] = useState<string[]>([]);
-  const [marking, setMarking] = useState(false);
 
   const unregisteredList = useMemo(
     () => workers.filter(w => w.tamTruStatus !== 'registered' && !w.ngayRaKTX),
@@ -1408,25 +1411,59 @@ function TamTruExportModal({
 
   const targetList = filter === 'all' ? workers : filter === 'overdue' ? overdueList : unregisteredList;
 
+  const missingLegalMetaCount = useMemo(
+    () => targetList.filter(w => !w.cccd?.trim() || !w.hoKhauTinh?.trim() || !w.cccdNgayCap?.trim()).length,
+    [targetList]
+  );
+
   const handleExport = () => {
-    const data = targetList.map((w, idx) => ({
-      'STT': idx + 1,
-      'Họ và tên': w.hoVaTen,
-      'Ngày sinh': w.ngaySinh,
-      'CCCD': w.cccd,
-      'SĐT': w.soDienThoai,
-      'Quê quán': w.hoKhauTinh,
-      'KTX': w.ktx,
-      'Dãy': w.day,
-      'Phòng': w.phongSo,
-      'Ngày vào KTX': w.ngayVaoKTX,
-      'Trạng thái tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
-    }));
+    const data: Record<string, unknown>[] =
+      template === 'ct01_asm'
+        ? targetList.map((w, idx) => ({
+            'STT': idx + 1,
+            'Họ và tên': w.hoVaTen,
+            'Ngày sinh': w.ngaySinh,
+            'Giới tính': w.gioiTinh,
+            'Số ĐDCN / CCCD': w.cccd,
+            'CMND cũ': w.cmndCu || '',
+            'Ngày cấp CCCD': w.cccdNgayCap || '',
+            'Ngày hết hạn CCCD': w.cccdNgayHetHan || '',
+            'Nơi cấp CCCD': w.cccdNoiCap || '',
+            'Dân tộc': w.danToc || 'Kinh',
+            'Quốc tịch': w.quocTich || 'Việt Nam',
+            'Quê quán': w.queQuan || '',
+            'Địa chỉ thường trú': w.hoKhauTinh,
+            'Nghề nghiệp': w.ngheNghiep || '',
+            'SĐT': w.soDienThoai,
+            'Loại hình cư trú': getTamTruLoaiLabel(w.tamTruLoai),
+            'Nơi tạm trú (KTX)': [w.ktx, w.day, w.phongSo ? `Phòng ${w.phongSo}` : ''].filter(Boolean).join(' - '),
+            'Ngày vào KTX': w.ngayVaoKTX,
+            'Dự kiến đến ngày': w.ngayDuKienRa || '',
+            'Trạng thái tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
+            'Ngày ĐK tạm trú': w.tamTruNgayDK || '',
+            'Hạn tạm trú': w.tamTruHetHan || '',
+            'Mã hồ sơ DVC': w.tamTruMaHoSo || '',
+          }))
+        : targetList.map((w, idx) => ({
+            'STT': idx + 1,
+            'Họ và tên': w.hoVaTen,
+            'Ngày sinh': w.ngaySinh,
+            'CCCD': w.cccd,
+            'SĐT': w.soDienThoai,
+            'Địa chỉ thường trú': w.hoKhauTinh,
+            'KTX': w.ktx,
+            'Dãy': w.day,
+            'Phòng': w.phongSo,
+            'Ngày vào KTX': w.ngayVaoKTX,
+            'Trạng thái tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
+          }));
+
     const vnDate = formatDateVN(nowVN()).replace(/\//g, '-');
     const suffix = filter === 'all' ? 'TatCa' : filter === 'overdue' ? 'QuaHan7Ngay' : 'ChuaDangKy';
-    const fileName = `KTX_TamTru_${suffix}_${vnDate}.xlsx`;
+    const tplTag = template === 'ct01_asm' ? 'CT01_ASM' : 'RutGon';
+    const fileName = `KTX_TamTru_${tplTag}_${suffix}_${vnDate}.xlsx`;
     exportToExcel(data, fileName, 'Tạm trú');
-    toast.success(`Đã xuất ${data.length} bản ghi tạm trú`);
+    toast.success(`Đã xuất ${data.length} bản ghi tạm trú (${template === 'ct01_asm' ? 'Mẫu CT01/ASM' : 'Mẫu rút gọn'})`);
 
     const eligibleIds = targetList
       .filter(w => w.tamTruStatus !== 'registered' && (isAdmin || canWriteBlock(w.day, w.ktx)))
@@ -1436,17 +1473,6 @@ function TamTruExportModal({
       setExportedUnregisteredIds(eligibleIds);
     } else {
       onClose();
-    }
-  };
-
-  const handleConfirmMarkRegistered = async () => {
-    if (exportedUnregisteredIds.length === 0) return;
-    setMarking(true);
-    try {
-      await onMarkRegistered(exportedUnregisteredIds);
-      onClose();
-    } finally {
-      setMarking(false);
     }
   };
 
@@ -1460,19 +1486,19 @@ function TamTruExportModal({
           <div className="w-10 h-1 rounded-full bg-bdr2" />
         </div>
         <div className="flex items-center justify-between px-5 py-3.5 sm:py-4 border-b border-border">
-          <h2 className="text-base font-bold text-foreground">Xuất file Tạm Trú (Công An)</h2>
+          <h2 className="text-base font-bold text-foreground">Xuất file Tạm Trú (Công An / DVC)</h2>
           <button onClick={onClose} className="p-2 rounded-lg text-mu hover:text-tx hover:bg-act transition-colors"><X size={16} /></button>
         </div>
 
-        <div className="p-5 space-y-3">
+        <div className="p-5 space-y-3.5">
           {exportedUnregisteredIds.length > 0 ? (
             <div className="rounded-xl bg-okbg/30 border border-ok2/50 p-4 space-y-3">
               <div className="flex items-start gap-2.5">
                 <CheckCircle2 size={18} className="text-ok shrink-0 mt-0.5" />
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <p className="text-sm font-bold text-tx">Đã tải xong file Excel khai báo!</p>
                   <p className="text-xs text-mu leading-relaxed">
-                    Bạn có muốn đánh dấu luôn <strong className="text-tx font-tabular">{exportedUnregisteredIds.length}</strong> công nhân vừa xuất sang trạng thái <strong className="text-ok">&quot;Đã đăng ký tạm trú&quot;</strong> để tránh phải tích tay từng người không?
+                    Nếu bạn <strong className="text-tx">chưa nộp Công an ngay</strong>, hãy bấm <strong>Để sau</strong>. Khi nào Công an duyệt xong, chỉ cần bấm nút <strong className="text-lnk">&quot;Cập nhật Tạm Trú&quot;</strong> trên thanh công cụ và tải ngược lại đúng file Excel này là hệ thống tự đối chiếu đánh dấu Đã ĐK cho cả đợt.
                   </p>
                 </div>
               </div>
@@ -1480,46 +1506,86 @@ function TamTruExportModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  disabled={marking}
                   className="px-3 py-1.5 rounded-lg border border-bdr2 bg-surf text-xs font-semibold text-mu hover:text-tx cursor-pointer"
                 >
-                  Để sau
+                  Để sau (đợi duyệt)
                 </button>
                 <button
                   type="button"
-                  onClick={handleConfirmMarkRegistered}
-                  disabled={marking}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-ok2 hover:opacity-90 text-ok2-fg text-xs font-bold cursor-pointer disabled:opacity-50"
+                  onClick={() => onOpenBatchUpdate(exportedUnregisteredIds)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-ok2 hover:opacity-90 text-ok2-fg text-xs font-bold cursor-pointer"
                 >
                   <CheckCircle2 size={13} />
-                  <span>{marking ? 'Đang cập nhật...' : `Đánh dấu Đã ĐK (${exportedUnregisteredIds.length})`}</span>
+                  <span>Cập nhật Đã ĐK ngay ({exportedUnregisteredIds.length})</span>
                 </button>
               </div>
             </div>
           ) : (
             <>
-              <p className="text-xs text-muted-foreground">Chọn danh sách cần xuất (theo bộ lọc hiện tại):</p>
-              <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
-                <input type="radio" name="tamtru-filter" value="unregistered" checked={filter === 'unregistered'} onChange={() => setFilter('unregistered')} className="accent-primary" />
-                <div>
-                  <p className="text-sm font-semibold text-foreground">Chưa đăng ký tạm trú</p>
-                  <p className="text-xs text-muted-foreground font-tabular">{unregisteredList.length} công nhân</p>
+              {/* Template Selector */}
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-muted-foreground">Mẫu file Excel:</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTemplate('ct01_asm')}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      template === 'ct01_asm'
+                        ? 'border-pri2 bg-bdg/60 text-tx'
+                        : 'border-border hover:bg-muted/30 text-mu'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-tx">Chuẩn CT01 / ASM</p>
+                    <p className="text-[10px] text-mu mt-0.5">Đầy đủ 23 cột pháp lý</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTemplate('compact')}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      template === 'compact'
+                        ? 'border-pri2 bg-bdg/60 text-tx'
+                        : 'border-border hover:bg-muted/30 text-mu'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-tx">Mẫu rút gọn</p>
+                    <p className="text-[10px] text-mu mt-0.5">11 cột đối chiếu nhanh</p>
+                  </button>
                 </div>
-              </label>
-              <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
-                <input type="radio" name="tamtru-filter" value="overdue" checked={filter === 'overdue'} onChange={() => setFilter('overdue')} className="accent-primary" />
-                <div>
-                  <p className="text-sm font-semibold text-wn">Quá hạn &gt; 7 ngày chưa đăng ký</p>
-                  <p className="text-xs text-muted-foreground font-tabular">{overdueList.length} công nhân ưu tiên nộp gấp</p>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-muted-foreground">Chọn danh sách cần xuất (theo bộ lọc hiện tại):</p>
+                <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
+                  <input type="radio" name="tamtru-filter" value="unregistered" checked={filter === 'unregistered'} onChange={() => setFilter('unregistered')} className="accent-primary" />
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">Chưa đăng ký tạm trú</p>
+                    <p className="text-xs text-muted-foreground font-tabular">{unregisteredList.length} công nhân</p>
+                  </div>
+                </label>
+                <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
+                  <input type="radio" name="tamtru-filter" value="overdue" checked={filter === 'overdue'} onChange={() => setFilter('overdue')} className="accent-primary" />
+                  <div>
+                    <p className="text-sm font-semibold text-wn">Quá hạn &gt; 7 ngày chưa đăng ký</p>
+                    <p className="text-xs text-muted-foreground font-tabular">{overdueList.length} công nhân ưu tiên nộp gấp</p>
+                  </div>
+                </label>
+                <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
+                  <input type="radio" name="tamtru-filter" value="all" checked={filter === 'all'} onChange={() => setFilter('all')} className="accent-primary" />
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">Tất cả (theo bộ lọc)</p>
+                    <p className="text-xs text-muted-foreground font-tabular">{workers.length} bản ghi</p>
+                  </div>
+                </label>
+              </div>
+
+              {missingLegalMetaCount > 0 && targetList.length > 0 && (
+                <div className="flex items-start gap-2 p-2.5 rounded-xl tint-wn border border-wn/35 text-[11px] text-wn">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>
+                    Có <strong>{missingLegalMetaCount}/{targetList.length}</strong> người còn thiếu Ngày cấp CCCD hoặc Địa chỉ thường trú (vẫn xuất bình thường, nên bổ sung trước khi nộp DVC).
+                  </span>
                 </div>
-              </label>
-              <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
-                <input type="radio" name="tamtru-filter" value="all" checked={filter === 'all'} onChange={() => setFilter('all')} className="accent-primary" />
-                <div>
-                  <p className="text-sm font-semibold text-foreground">Tất cả (theo bộ lọc)</p>
-                  <p className="text-xs text-muted-foreground font-tabular">{workers.length} bản ghi</p>
-                </div>
-              </label>
+              )}
             </>
           )}
         </div>
@@ -2027,6 +2093,11 @@ export function WorkerManagementClient() {
   const [reentryPrefill, setReentryPrefill] = useState<Partial<Worker> | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [showTamTruExport, setShowTamTruExport] = useState(false);
+  const [tamTruBatchState, setTamTruBatchState] = useState<{
+    open: boolean;
+    targetIds: string[];
+    initialTab: 'selected' | 'reconcile';
+  }>({ open: false, targetIds: [], initialTab: 'reconcile' });
   const [showDataHygiene, setShowDataHygiene] = useState(false);
   const [quickChip, setQuickChip] = useState<'none' | 'overdue_tamtru' | 'missing_cccd_phone' | 'entered_today' | 'no_bed'>('none');
   const [tablePrefs, setTablePrefs] = useState<WorkerTablePrefs>(DEFAULT_WORKER_TABLE_PREFS);
@@ -2686,6 +2757,46 @@ export function WorkerManagementClient() {
     writeAuditLog('UPDATE', `Gán ${ids.length} công nhân về ${ktxValue}`);
   }, [bulkUpdateKtx, writeAuditLog]);
 
+  const handleConfirmTamTruBatchUpdate = useCallback(
+    async (payload: TamTruBatchUpdatePayload) => {
+      if (payload.ids.length === 0) return;
+      const userEmail = currentUser?.email ?? 'unknown';
+      const userName = currentUser?.name ?? userEmail;
+      const now = formatDateVN(nowVN());
+      try {
+        await bulkUpdateWorkers(payload.ids, {
+          tamTruStatus: payload.tamTruStatus,
+          ...(payload.tamTruLoai !== undefined ? { tamTruLoai: payload.tamTruLoai } : {}),
+          ...(payload.tamTruNgayDK !== undefined ? { tamTruNgayDK: payload.tamTruNgayDK } : {}),
+          ...(payload.tamTruHetHan !== undefined ? { tamTruHetHan: payload.tamTruHetHan } : {}),
+          ...(payload.tamTruMaHoSo !== undefined ? { tamTruMaHoSo: payload.tamTruMaHoSo } : {}),
+        });
+        const metaParts = [
+          payload.tamTruNgayDK ? `Ngày ĐK ${payload.tamTruNgayDK}` : '',
+          payload.tamTruHetHan ? `Hạn ${payload.tamTruHetHan}` : '',
+          payload.tamTruMaHoSo ? `Mã HS ${payload.tamTruMaHoSo}` : '',
+        ].filter(Boolean);
+        addLog(
+          `${userName} (${userEmail})`,
+          'Đổi trạng thái tạm trú',
+          `[${now}] ${payload.sourceLabel}: cập nhật ${payload.ids.length} công nhân → ${
+            payload.tamTruStatus === 'registered' ? 'Đã ĐK tạm trú' : 'Chưa ĐK tạm trú'
+          }${metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : ''}`
+        );
+        setSelectedIds(new Set());
+        toast.success(
+          `Đã cập nhật ${payload.ids.length} công nhân sang "${
+            payload.tamTruStatus === 'registered' ? 'Đã ĐK tạm trú' : 'Chưa ĐK tạm trú'
+          }"${payload.tamTruHetHan ? ` (hạn ${payload.tamTruHetHan})` : ''}`
+        );
+      } catch (err) {
+        toast.error(`Lỗi cập nhật hàng loạt: ${err instanceof Error ? err.message : 'Không thể cập nhật'}`);
+        throw err;
+      }
+    },
+    [currentUser, bulkUpdateWorkers, addLog]
+  );
+
   const handleBulkTamTru = useCallback(async (status: 'registered' | 'unregistered') => {
     const selected = workers.filter(w => selectedIds.has(w.id));
     const authorized = selected.filter(w => isAdmin || canWriteBlock(w.day, w.ktx));
@@ -2694,6 +2805,11 @@ export function WorkerManagementClient() {
       return;
     }
     const ids = authorized.map(w => w.id);
+    if (status === 'registered') {
+      // Open batch details modal so staff can set 1-time Ngày ĐK, Hạn tạm trú & Mã hồ sơ DVC
+      setTamTruBatchState({ open: true, targetIds: ids, initialTab: 'selected' });
+      return;
+    }
     const userEmail = currentUser?.email ?? 'unknown';
     const userName = currentUser?.name ?? userEmail;
     const now = formatDateVN(nowVN());
@@ -2702,12 +2818,10 @@ export function WorkerManagementClient() {
       addLog(
         `${userName} (${userEmail})`,
         'Đổi trạng thái tạm trú',
-        `[${now}] Cập nhật hàng loạt ${ids.length} công nhân → ${status === 'registered' ? 'Đã ĐK tạm trú' : 'Chưa ĐK tạm trú'}`
+        `[${now}] Cập nhật hàng loạt ${ids.length} công nhân → Chưa ĐK tạm trú`
       );
       setSelectedIds(new Set());
-      toast.success(
-        `Đã cập nhật ${ids.length} công nhân sang "${status === 'registered' ? 'Đã ĐK tạm trú' : 'Chưa ĐK tạm trú'}"`
-      );
+      toast.success(`Đã cập nhật ${ids.length} công nhân sang "Chưa ĐK tạm trú"`);
     } catch (err) {
       toast.error(`Lỗi cập nhật hàng loạt: ${err instanceof Error ? err.message : 'Không thể cập nhật'}`);
     }
@@ -3016,6 +3130,17 @@ export function WorkerManagementClient() {
                   <FileCheck size={15} className="text-ok" />
                   <span>Xuất danh sách Tạm Trú</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setTamTruBatchState({ open: true, targetIds: Array.from(selectedIds), initialTab: 'reconcile' });
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-ok hover:bg-okbg/40 text-left cursor-pointer"
+                >
+                  <CheckCircle2 size={15} className="text-ok" />
+                  <span>Cập nhật Tạm Trú (Nạp file)</span>
+                </button>
                 {isAdmin && (
                   <button
                     type="button"
@@ -3115,6 +3240,17 @@ export function WorkerManagementClient() {
             >
               <FileCheck size={15} />
               <span>Xuất Tạm Trú</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setTamTruBatchState({ open: true, targetIds: Array.from(selectedIds), initialTab: 'reconcile' })
+              }
+              title="Nạp lại file Excel đã xuất hoặc dán danh sách CCCD để đánh dấu Đã ĐK tạm trú hàng loạt kèm Ngày ĐK & Hạn"
+              className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-ok2/45 bg-okbg/35 text-ok text-xs sm:text-sm font-bold hover:bg-okbg/65 transition-colors duration-100 cursor-pointer"
+            >
+              <CheckCircle2 size={15} />
+              <span>Cập nhật Tạm Trú</span>
             </button>
 
             {/* Nhập từ Excel */}
@@ -3474,9 +3610,23 @@ export function WorkerManagementClient() {
         <TamTruExportModal
           workers={filtered}
           onClose={() => setShowTamTruExport(false)}
-          onMarkRegistered={handleBulkMarkTamTruByIds}
+          onOpenBatchUpdate={ids => {
+            setShowTamTruExport(false);
+            setTamTruBatchState({ open: true, targetIds: ids, initialTab: 'selected' });
+          }}
           canWriteBlock={canWriteBlock}
           isAdmin={isAdmin}
+        />
+      )}
+      {tamTruBatchState.open && (
+        <TamTruBatchUpdateModal
+          allWorkers={workers}
+          initialTargetIds={tamTruBatchState.targetIds}
+          initialTab={tamTruBatchState.initialTab}
+          canWriteBlock={canWriteBlock}
+          isAdmin={isAdmin}
+          onConfirm={handleConfirmTamTruBatchUpdate}
+          onClose={() => setTamTruBatchState(prev => ({ ...prev, open: false }))}
         />
       )}
       {showDataHygiene && (

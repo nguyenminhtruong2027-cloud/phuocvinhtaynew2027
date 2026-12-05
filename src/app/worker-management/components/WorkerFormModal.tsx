@@ -1,8 +1,8 @@
 'use client';
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { Worker, calcSoNgay, compareKtxNames } from '@/data/workers';
-import { X, Loader2, Save, ScanLine, CheckCircle2, Camera, AlertTriangle, AlertCircle, Check, RefreshCw, Sparkles, ShieldAlert, ImagePlus, RotateCcw, CalendarClock } from 'lucide-react';
+import { X, Loader2, Save, ScanLine, CheckCircle2, AlertTriangle, AlertCircle, Sparkles, ShieldAlert, RotateCcw, CalendarClock } from 'lucide-react';
 import { toast } from 'sonner';
 import { useKtxStructure, compareDayNames, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { fetchRoomBedAvailability, RoomBedAvailability } from '@/lib/workerHierarchy';
@@ -14,7 +14,8 @@ import { createClient } from '@/lib/supabase/client';
 import { RoomAssignmentCandidate, suggestOptimalRooms } from '@/lib/smartRoomAssign';
 import { useAuth } from '@/context/AuthContext';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
-import { decodeQrTextFromCanvas, decodeCCCDFromImageFile, parseVietnameseCCCDQR, type DecodedCCCDData } from '@/lib/cccdQrDecoder';
+import { type DecodedCCCDData } from '@/lib/cccdQrDecoder';
+import CCCDScannerModal from '@/components/CCCDScannerModal';
 import {
   VN_ETHNIC_GROUPS,
   VN_NATIONALITIES,
@@ -39,477 +40,6 @@ interface Props {
 }
 
 type FormData = Omit<Worker, 'id' | 'stt' | 'khoaTraCuu'>;
-
-const PROVINCES = [
-  'An Giang','Bạc Liêu','Bến Tre','Bình Dương','Bình Phước','Bình Thuận',
-  'Cà Mau','Cần Thơ','Đà Nẵng','Đắk Lắk','Đồng Nai','Đồng Tháp',
-  'Gia Lai','Hải Phòng','Hậu Giang','Khánh Hòa','Kiên Giang','Lâm Đồng',
-  'Lạng Sơn','Long An','Nghệ An','Quảng Nam','Quảng Ngãi','Quảng Trị',
-  'Sóc Trăng','Tây Ninh','Tiền Giang','TP Hồ Chí Minh','Trà Vinh',
-  'Vĩnh Long','Thanh Hóa','Thừa Thiên Huế','Bình Định','Ninh Bình',
-];
-
-type CCCDData = DecodedCCCDData;
-
-/** Simple OCR extraction from CCCD front image using canvas text analysis.
- * Attempts to extract key fields from a captured frame via pattern matching.
- * Returns partial data — user must confirm before applying.
- */
-function extractOCRFromText(text: string): Partial<CCCDData> {
-  const result: Partial<CCCDData> = {};
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-
-  // CCCD number: 12 digits
-  const cccdMatch = text.match(/\b(\d{12})\b/);
-  if (cccdMatch) result.cccd = cccdMatch[1];
-
-  // Date of birth: DD/MM/YYYY or DD-MM-YYYY
-  const dobMatch = text.match(/\b(\d{2})[\/\-](\d{2})[\/\-](\d{4})\b/);
-  if (dobMatch) result.ngaySinh = `${dobMatch[1]}/${dobMatch[2]}/${dobMatch[3]}`;
-
-  // Gender
-  if (/\bNam\b/i.test(text)) result.gioiTinh = 'Nam';
-  else if (/\bN[uư][̃]?\b/i.test(text) || /\bFemale\b/i.test(text)) result.gioiTinh = 'Nữ';
-
-  // Name: look for all-caps Vietnamese name pattern (typically 2-4 words)
-  const nameMatch = text.match(/([A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]{2,}\s+){1,3}[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]{2,}/);
-  if (nameMatch) result.hoVaTen = nameMatch[0].trim();
-
-  // Province: check against known provinces
-  for (const p of PROVINCES) {
-    if (text.includes(p)) { result.hoKhauTinh = p; break; }
-  }
-
-  return result;
-}
-
-/** OCR Scanner: captures front of CCCD, extracts text via canvas, shows confirmation */
-function CCCDOCRScanner({
-  onConfirm,
-  onClose,
-}: {
-  onConfirm: (data: Partial<CCCDData>) => void;
-  onClose: () => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const [status, setStatus] = useState<'starting' | 'ready' | 'capturing' | 'confirming' | 'error'>('starting');
-  const [errorMsg, setErrorMsg] = useState('');
-  const [capturedData, setCapturedData] = useState<Partial<CCCDData>>({});
-  const [editData, setEditData] = useState<Partial<CCCDData>>({});
-
-  useEffect(() => {
-    let active = true;
-    async function start() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
-        });
-        if (!active) { stream.getTracks().forEach(t => t.stop()); return; }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-          setStatus('ready');
-        }
-      } catch (e: any) {
-        setStatus('error');
-        setErrorMsg(e?.message || 'Không thể truy cập camera');
-      }
-    }
-    start();
-    return () => {
-      active = false;
-      streamRef.current?.getTracks().forEach(t => t.stop());
-    };
-  }, []);
-
-  const handleCapture = async () => {
-    if (!videoRef.current || !canvasRef.current) return;
-    setStatus('capturing');
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    // Try to use Tesseract.js if available, otherwise use basic pattern matching on image data
-    let extracted: Partial<CCCDData> = {};
-    try {
-      // @ts-ignore
-      if (window.Tesseract) {
-        // @ts-ignore
-        const result = await window.Tesseract.recognize(canvas, 'vie');
-        extracted = extractOCRFromText(result.data.text);
-      } else {
-        // Fallback: show empty form for manual entry with note
-        extracted = {};
-      }
-    } catch {
-      extracted = {};
-    }
-
-    setCapturedData(extracted);
-    setEditData(extracted);
-    setStatus('confirming');
-    // Stop camera after capture
-    streamRef.current?.getTracks().forEach(t => t.stop());
-  };
-
-  const handleConfirm = () => {
-    onConfirm(editData);
-  };
-
-  const handleRetake = () => {
-    setCapturedData({});
-    setEditData({});
-    setStatus('starting');
-    // Restart camera
-    navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
-    }).then(stream => {
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play();
-        setStatus('ready');
-      }
-    }).catch(e => {
-      setStatus('error');
-      setErrorMsg(e?.message || 'Không thể khởi động lại camera');
-    });
-  };
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4">
-      <div className="bg-card rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border flex-shrink-0">
-          <div className="flex items-center gap-2">
-            <Camera size={16} className="text-amber-500" />
-            <span className="text-sm font-semibold">Chụp mặt trước CCCD (OCR)</span>
-          </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-muted transition-colors"><X size={16} /></button>
-        </div>
-
-        {status !== 'confirming' && (
-          <div className="relative bg-black aspect-video flex-shrink-0">
-            <video ref={videoRef} className="w-full h-full object-cover" playsInline muted />
-            <canvas ref={canvasRef} className="hidden" />
-            {/* Card outline guide */}
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="w-[85%] h-[55%] border-2 border-amber-400/80 rounded-xl relative">
-                <div className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-amber-400 rounded-tl-lg" />
-                <div className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-amber-400 rounded-tr-lg" />
-                <div className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-amber-400 rounded-bl-lg" />
-                <div className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-amber-400 rounded-br-lg" />
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="px-4 py-3 flex-1 overflow-y-auto">
-          {status === 'starting' && (
-            <p className="text-xs text-muted-foreground flex items-center justify-center gap-1.5 py-2">
-              <Loader2 size={12} className="animate-spin" />Đang khởi động camera...
-            </p>
-          )}
-          {status === 'ready' && (
-            <div className="space-y-2">
-              <p className="text-xs text-muted-foreground text-center">Đặt mặt trước CCCD vào khung, giữ thẳng và rõ nét</p>
-              <div className="flex items-start gap-2 p-2.5 tint-wn border border-wn rounded-lg">
-                <AlertTriangle size={13} className="text-wn mt-0.5 flex-shrink-0" />
-                <p className="text-xs text-wn">Chế độ OCR dùng khi mã QR mặt sau bị hỏng. Dữ liệu bóc tách cần xác nhận trước khi lưu.</p>
-              </div>
-              <button
-                onClick={handleCapture}
-                className="w-full py-2.5 bg-wn hover:opacity-90 text-wn-fg rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2"
-              >
-                <Camera size={15} />
-                Chụp ảnh CCCD
-              </button>
-            </div>
-          )}
-          {status === 'capturing' && (
-            <p className="text-xs text-muted-foreground flex items-center justify-center gap-1.5 py-2">
-              <Loader2 size={12} className="animate-spin" />Đang bóc tách dữ liệu...
-            </p>
-          )}
-          {status === 'error' && (
-            <p className="text-xs text-red-500 text-center py-2">{errorMsg || 'Không thể truy cập camera.'}</p>
-          )}
-          {status === 'confirming' && (
-            <div className="space-y-3">
-              <div className="flex items-start gap-2 p-2.5 bg-bdg border border-bdr2 rounded-lg">
-                <AlertCircle size={13} className="text-lnk mt-0.5 flex-shrink-0" />
-                <p className="text-xs text-lnk">Mẹo: dùng webcam hoặc điện thoại quét QR mặt sau CCCD để tự điền.</p>
-              </div>
-              <div className="space-y-2">
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Họ và tên</label>
-                  <input
-                    type="text"
-                    value={editData.hoVaTen || ''}
-                    onChange={e => setEditData(d => ({ ...d, hoVaTen: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    placeholder="Nhập họ tên nếu chưa nhận diện được"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Số CCCD</label>
-                  <input
-                    type="text"
-                    value={editData.cccd || ''}
-                    onChange={e => setEditData(d => ({ ...d, cccd: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 font-mono"
-                    placeholder="12 chữ số"
-                    maxLength={12}
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-xs text-muted-foreground mb-1 block">Ngày sinh</label>
-                    <input
-                      type="text"
-                      value={editData.ngaySinh || ''}
-                      onChange={e => setEditData(d => ({ ...d, ngaySinh: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      placeholder="DD/MM/YYYY"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-muted-foreground mb-1 block">Giới tính</label>
-                    <select
-                      value={editData.gioiTinh || ''}
-                      onChange={e => setEditData(d => ({ ...d, gioiTinh: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    >
-                      <option value="">Chọn</option>
-                      <option value="Nam">Nam</option>
-                      <option value="Nữ">Nữ</option>
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Địa chỉ thường trú / Hộ khẩu</label>
-                  <input
-                    type="text"
-                    value={editData.hoKhauTinh || ''}
-                    onChange={e => setEditData(d => ({ ...d, hoKhauTinh: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    placeholder="VD: 123 Đường ABC, Phường XYZ, Quận 1, TP Hồ Chí Minh"
-                  />
-                </div>
-              </div>
-              <div className="flex gap-2 pt-1">
-                <button
-                  onClick={handleRetake}
-                  className="flex-1 py-2 border border-border rounded-xl text-sm font-medium text-foreground hover:bg-muted transition-colors flex items-center justify-center gap-1.5"
-                >
-                  <RefreshCw size={13} />
-                  Chụp lại
-                </button>
-                <button
-                  onClick={handleConfirm}
-                  className="flex-1 py-2 bg-ok2 hover:opacity-90 text-ok2-fg rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-1.5"
-                >
-                  <Check size={13} />
-                  Xác nhận đúng
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** CCCDScanner: QR scan mode — works on iOS Safari, Android Chrome & Desktop using bundled jsQR + gallery photo upload */
-function CCCDQRScanner({ onScanned, onClose, onSwitchOCR }: {
-  onScanned: (data: CCCDData | null) => void;
-  onClose: () => void;
-  onSwitchOCR: () => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const galleryInputRef = useRef<HTMLInputElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number>(0);
-  const lastDecodeAtRef = useRef<number>(0);
-  const [status, setStatus] = useState<'starting' | 'scanning' | 'error'>('starting');
-  const [errorMsg, setErrorMsg] = useState('');
-  const [galleryBusy, setGalleryBusy] = useState(false);
-  const [galleryError, setGalleryError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    async function start() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
-        });
-        if (!active) { stream.getTracks().forEach(t => t.stop()); return; }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-          setStatus('scanning');
-          scanLoop();
-        }
-      } catch (e: any) {
-        setStatus('error');
-        setErrorMsg(e?.message || 'Không thể truy cập camera');
-      }
-    }
-
-    async function scanLoop() {
-      if (!active || !videoRef.current || !canvasRef.current) return;
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      const now = performance.now();
-
-      // Throttle decoding to ~8 fps to keep iOS/Android smooth & battery friendly
-      if (video.readyState === video.HAVE_ENOUGH_DATA && now - lastDecodeAtRef.current >= 120) {
-        lastDecodeAtRef.current = now;
-        const maxW = 960;
-        const scale = Math.min(1, maxW / Math.max(1, video.videoWidth));
-        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const raw = await decodeQrTextFromCanvas(canvas, ctx);
-          if (raw) {
-            const parsed = parseVietnameseCCCDQR(raw);
-            if (parsed) {
-              onScanned(parsed);
-              return;
-            }
-          }
-        }
-      }
-      rafRef.current = requestAnimationFrame(scanLoop);
-    }
-
-    start();
-    return () => {
-      active = false;
-      cancelAnimationFrame(rafRef.current);
-      streamRef.current?.getTracks().forEach(t => t.stop());
-    };
-  }, [onScanned]);
-
-  const handleGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setGalleryError('');
-    setGalleryBusy(true);
-    try {
-      const res = await decodeCCCDFromImageFile(file);
-      if (res.data) {
-        onScanned(res.data);
-      } else {
-        setGalleryError(res.error || 'Không đọc được mã QR từ ảnh này.');
-      }
-    } finally {
-      setGalleryBusy(false);
-      if (galleryInputRef.current) galleryInputRef.current.value = '';
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4">
-      <div className="bg-card rounded-t-3xl sm:rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden sheet-enter-bottom">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <div className="flex items-center gap-2">
-            <ScanLine size={16} className="text-primary" />
-            <span className="text-sm font-semibold">Quét QR mặt sau CCCD</span>
-          </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-muted transition-colors"><X size={16} /></button>
-        </div>
-        <div className="relative bg-black aspect-video">
-          <video ref={videoRef} className="w-full h-full object-cover" playsInline muted />
-          <canvas ref={canvasRef} className="hidden" />
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="w-48 h-48 border-2 border-white/70 rounded-xl relative">
-              <div className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-primary rounded-tl-lg" />
-              <div className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-primary rounded-tr-lg" />
-              <div className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-primary rounded-bl-lg" />
-              <div className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-primary rounded-br-lg" />
-            </div>
-          </div>
-        </div>
-        <div className="px-4 py-3 space-y-2">
-          {status === 'starting' && <p className="text-xs text-muted-foreground flex items-center justify-center gap-1.5"><Loader2 size={12} className="animate-spin" />Đang khởi động camera...</p>}
-          {status === 'scanning' && <p className="text-xs text-muted-foreground text-center">Hướng camera vào mã QR CCCD (hỗ trợ cả iPhone &amp; Android)</p>}
-          {status === 'error' && <p className="text-xs text-red-500 text-center">{errorMsg || 'Không thể truy cập camera. Hãy chọn ảnh CCCD bên dưới.'}</p>}
-          {galleryError && <p className="text-xs text-dgr text-center font-medium">{galleryError}</p>}
-
-          <input
-            ref={galleryInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleGalleryUpload}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={galleryBusy}
-            onClick={() => galleryInputRef.current?.click()}
-            className="w-full py-2 border border-bdr2 bg-surf hover:bg-act text-tx rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            {galleryBusy ? <Loader2 size={13} className="animate-spin text-pri2" /> : <ImagePlus size={13} className="text-pri2" />}
-            <span>{galleryBusy ? 'Đang giải mã QR từ ảnh...' : 'Chọn ảnh CCCD từ thư viện (Zalo / Ảnh chụp)'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onSwitchOCR}
-            className="w-full py-2 border border-wn/40 tint-wn hover:opacity-90 text-wn rounded-xl text-xs font-semibold transition-opacity flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Camera size={12} />
-            Mã QR bị hỏng? Chuyển sang chụp mặt trước (OCR)
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** Unified CCCD Scanner: QR primary, OCR fallback */
-function CCCDScanner({ onScanned, onClose }: {
-  onScanned: (data: CCCDData | null) => void;
-  onClose: () => void;
-}) {
-  const [mode, setMode] = useState<'qr' | 'ocr'>('qr');
-
-  const handleOCRConfirm = (data: Partial<CCCDData>) => {
-    // Convert partial to full CCCDData (fill missing with empty strings)
-    const full: CCCDData = {
-      cccd: data.cccd || '',
-      hoVaTen: data.hoVaTen || '',
-      ngaySinh: data.ngaySinh || '',
-      gioiTinh: data.gioiTinh || 'Nam',
-      hoKhauTinh: data.hoKhauTinh || '',
-    };
-    onScanned(full);
-  };
-
-  if (mode === 'ocr') {
-    return <CCCDOCRScanner onConfirm={handleOCRConfirm} onClose={onClose} />;
-  }
-
-  return (
-    <CCCDQRScanner
-      onScanned={onScanned}
-      onClose={onClose}
-      onSwitchOCR={() => setMode('ocr')}
-    />
-  );
-}
 
 export default function WorkerFormModal({ worker, prefillData = null, onSave, onClose, allWorkers = [] }: Props) {
   const [saving, setSaving] = useState(false);
@@ -1101,7 +631,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     confirmGenderMismatch,
   ]);
 
-  const handleScanned = (parsed: CCCDData | null) => {
+  const handleScanned = (parsed: Partial<DecodedCCCDData> | null) => {
     setShowScanner(false);
     if (parsed) {
       if (parsed.cccd) setValue('cccd', parsed.cccd, { shouldDirty: true });
@@ -1109,6 +639,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       if (parsed.hoVaTen) setValue('hoVaTen', parsed.hoVaTen, { shouldDirty: true });
       if (parsed.ngaySinh) setValue('ngaySinh', parsed.ngaySinh, { shouldDirty: true });
       if (parsed.gioiTinh) setValue('gioiTinh', parsed.gioiTinh as 'Nam' | 'Nữ', { shouldDirty: true });
+      if (parsed.queQuan) setValue('queQuan', parsed.queQuan, { shouldDirty: true });
       if (parsed.hoKhauTinh) setValue('hoKhauTinh', parsed.hoKhauTinh, { shouldDirty: true });
       if (parsed.cccdNgayCap) setValue('cccdNgayCap', parsed.cccdNgayCap, { shouldDirty: true });
       if (parsed.cccdNgayHetHan) setValue('cccdNgayHetHan', parsed.cccdNgayHetHan, { shouldDirty: true });
@@ -1132,6 +663,8 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
             toast.success(`Đã đọc CCCD: ${parsed.hoVaTen || cleanCccd}`);
           }
         }
+      } else if (parsed.hoVaTen) {
+        toast.success(`Đã áp dụng thông tin OCR: ${parsed.hoVaTen}`);
       }
     }
   };
@@ -1160,7 +693,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
 
   return (
     <>
-      {showScanner && <CCCDScanner onScanned={handleScanned} onClose={() => setShowScanner(false)} />}
+      {showScanner && <CCCDScannerModal onScanned={handleScanned} onClose={() => setShowScanner(false)} />}
       <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 modal-backdrop-scrim fade-in" onClick={onClose}>
         <div
           onClick={e => e.stopPropagation()}

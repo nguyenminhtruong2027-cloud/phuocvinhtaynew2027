@@ -83,6 +83,11 @@ export const TAM_TRU_TYPES: Array<{ value: TamTruLoai; label: string; shortLabel
   },
 ];
 
+export function getTamTruLoaiLabel(loai?: string | null): string {
+  const found = TAM_TRU_TYPES.find(t => t.value === loai);
+  return found ? found.label : TAM_TRU_TYPES[0].label;
+}
+
 /** Parse DD/MM/YYYY or YYYY-MM-DD safely into a local Date (noon to avoid DST shifts) */
 export function parseFlexibleVnDate(raw?: string | null): Date | null {
   const s = (raw || '').trim();
