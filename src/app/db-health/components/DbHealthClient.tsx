@@ -22,6 +22,9 @@ import {
   Loader2,
   Calendar,
   Sparkles,
+  HardDrive,
+  Broom,
+  Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -33,49 +36,102 @@ import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { StatusTag } from '@/components/ui/StatusTag';
 import {
   DatabaseHealthAuditReport,
+  DatabaseStorageTelemetry,
   DailyOccupancySnapshot,
   WorkerStayHistoryRow,
   UPGRADE_MIGRATION_FILE,
+  PHASE2_MIGRATION_FILE,
   runDatabaseHealthAudit,
   repairDatabaseBedSync,
+  runDatabaseHousekeeping,
+  fetchDatabaseStorageTelemetry,
   captureDailyOccupancySnapshot,
   fetchDailyOccupancySnapshots,
-  fetchWorkerStayHistory,
+  searchWorkerStayHistoryFast,
 } from '@/lib/databaseUpgrade';
 
-type TabKey = 'security' | 'integrity' | 'history';
+type TabKey = 'security' | 'integrity' | 'storage' | 'history';
 
 const SECURITY_CHECK_META: Array<{
   key: keyof DatabaseHealthAuditReport['security_checks'];
   title: string;
   desc: string;
+  phase: 1 | 2;
 }> = [
   {
     key: 'attendance_locked',
     title: 'Khóa truy cập công khai bảng Điểm danh QR',
     desc: 'Chặn anon/public đọc trực tiếp attendance_sessions & attendance_records, dùng RPC bảo mật.',
+    phase: 1,
   },
   {
     key: 'technician_isolated',
     title: 'Cách ly Kỹ thuật viên khỏi dữ liệu nhân sự (PII)',
     desc: 'Gỡ bỏ các policy SELECT mở rộng thừa trên workers / registrations / checkout_requests.',
+    phase: 1,
   },
   {
     key: 'bed_reservations_fixed',
     title: 'Sửa thứ tự tham số phân quyền dãy trên Đặt giữ giường',
     desc: 'Chuẩn hóa can_access_block(ktx, day) trên bảng bed_reservations.',
+    phase: 1,
   },
   {
     key: 'atomic_rpcs_ready',
     title: 'Giao dịch nguyên tử khóa hàng (FOR UPDATE)',
     desc: 'Kích hoạt swap_worker_beds_atomic & batch_assign_workers_atomic chống ghi đè đồng thời.',
+    phase: 1,
   },
   {
     key: 'stay_history_trigger_ready',
     title: 'Trigger tự động lưu trữ lịch sử lưu trú đầy đủ',
     desc: 'Tự động chụp toàn bộ hồ sơ công nhân vào worker_stay_history trước khi xóa/check-out.',
+    phase: 1,
+  },
+  {
+    key: 'storage_avatars_locked',
+    title: 'Khóa bảo mật kho ảnh CCCD (worker-avatars)',
+    desc: 'Chặn public/anon sửa hoặc xóa ảnh CCCD trong Storage, chỉ cho tải ảnh hợp lệ.',
+    phase: 2,
+  },
+  {
+    key: 'logs_append_only',
+    title: 'Chế độ Chỉ-Ghi-Thêm (Append-Only) cho các bảng Nhật ký',
+    desc: 'Cấm sửa/xóa trực tiếp audit_logs, worker_entry_log, worker_deletion_log; chỉ xóa qua RPC Super Admin.',
+    phase: 2,
+  },
+  {
+    key: 'qr_blacklist_trigger_ready',
+    title: 'Lá chắn Danh sách Đen & Chống spam QR ở tầng PostgreSQL',
+    desc: 'Trigger BEFORE INSERT chặn CCCD thuộc Blacklist và chặn nộp lặp đơn QR rác.',
+    phase: 2,
+  },
+  {
+    key: 'rename_cascade_rpc_ready',
+    title: 'Đổi tên / Dồn số phòng nguyên tử 6 bảng trên máy chủ',
+    desc: 'Kích hoạt rename_rooms_cascade_atomic tự động ROLLBACK nếu lỗi, không để lại phòng tạm.',
+    phase: 2,
+  },
+  {
+    key: 'trigram_search_ready',
+    title: 'Chỉ mục tìm kiếm tiếng Việt không dấu (pg_trgm GIN)',
+    desc: 'Tăng tốc tìm kiếm mờ không dấu trên workers & worker_stay_history dưới 15ms.',
+    phase: 2,
+  },
+  {
+    key: 'housekeeping_ready',
+    title: 'Bảo trì tự động định kỳ & Giám sát dung lượng bảng',
+    desc: 'Hết hạn đặt giữ giường cũ, đóng phiên điểm danh treo, chốt snapshot & đo dung lượng MB.',
+    phase: 2,
   },
 ];
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export default function DbHealthClient() {
   const { currentUser, isAdmin, loading: authLoading } = useAuth();
@@ -85,35 +141,44 @@ export default function DbHealthClient() {
   const [activeTab, setActiveTab] = useState<TabKey>('security');
   const [loading, setLoading] = useState(true);
   const [migrationMissing, setMigrationMissing] = useState(false);
+  const [phase2Missing, setPhase2Missing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<DatabaseHealthAuditReport | null>(null);
+  const [telemetry, setTelemetry] = useState<DatabaseStorageTelemetry | null>(null);
   const [snapshots, setSnapshots] = useState<DailyOccupancySnapshot[]>([]);
   const [stayHistory, setStayHistory] = useState<WorkerStayHistoryRow[]>([]);
+  const [usingTrigramSearch, setUsingTrigramSearch] = useState(false);
+  const [searchingHistory, setSearchingHistory] = useState(false);
 
   const [repairing, setRepairing] = useState(false);
+  const [housekeeping, setHousekeeping] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [snapshotDate, setSnapshotDate] = useState<string>(() => getVNDateString());
   const [snapshotKtxFilter, setSnapshotKtxFilter] = useState<string>('Tất cả KTX');
   const [historySearch, setHistorySearch] = useState('');
-  const [copiedPath, setCopiedPath] = useState(false);
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   const loadAll = useCallback(async (showToast = false) => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [auditRes, snapRes, histRes] = await Promise.all([
+      const [auditRes, telRes, snapRes, histRes] = await Promise.all([
         runDatabaseHealthAudit(),
+        fetchDatabaseStorageTelemetry(),
         fetchDailyOccupancySnapshots(90),
-        fetchWorkerStayHistory(200),
+        searchWorkerStayHistoryFast('', 120),
       ]);
 
       setMigrationMissing(auditRes.migrationMissing);
+      setPhase2Missing(!auditRes.migrationMissing && telRes.migrationMissing);
       if (auditRes.error) {
         setErrorMsg(auditRes.error);
       }
       setReport(auditRes.report);
+      setTelemetry(telRes.telemetry);
       setSnapshots(snapRes.data || []);
       setStayHistory(histRes.data || []);
+      setUsingTrigramSearch(histRes.usedServerTrigram);
 
       if (showToast && !auditRes.migrationMissing && !auditRes.error) {
         toast.success('Đã hoàn tất quét chẩn đoán cơ sở dữ liệu.');
@@ -131,12 +196,33 @@ export default function DbHealthClient() {
     }
   }, [authLoading, isAdmin, loadAll]);
 
-  const handleCopyPath = async () => {
+  // Debounced server-side trigram search for stay history when Phase 2 is active
+  useEffect(() => {
+    if (!isAdmin || migrationMissing || !usingTrigramSearch) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      setSearchingHistory(true);
+      try {
+        const res = await searchWorkerStayHistoryFast(historySearch, 120);
+        if (active && !res.error) {
+          setStayHistory(res.data || []);
+        }
+      } finally {
+        if (active) setSearchingHistory(false);
+      }
+    }, 260);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [historySearch, isAdmin, migrationMissing, usingTrigramSearch]);
+
+  const handleCopyPath = async (filePath: string) => {
     try {
-      await navigator.clipboard.writeText(UPGRADE_MIGRATION_FILE);
-      setCopiedPath(true);
+      await navigator.clipboard.writeText(filePath);
+      setCopiedPath(filePath);
       toast.success('Đã sao chép đường dẫn file SQL migration.');
-      setTimeout(() => setCopiedPath(false), 2000);
+      setTimeout(() => setCopiedPath(null), 2000);
     } catch {
       toast.error('Không thể sao chép tự động, vui lòng bôi đen đường dẫn.');
     }
@@ -167,6 +253,34 @@ export default function DbHealthClient() {
       await Promise.all([loadAll(false), refreshWorkers()]);
     } finally {
       setRepairing(false);
+    }
+  };
+
+  const handleRunHousekeeping = async () => {
+    setHousekeeping(true);
+    try {
+      const res = await runDatabaseHousekeeping();
+      if (res.migrationMissing) {
+        setPhase2Missing(true);
+        toast.warning('Vui lòng chạy file SQL nâng cấp Giai đoạn 2 trước khi chạy bảo trì.');
+        return;
+      }
+      if (res.error || !res.result?.ok) {
+        toast.error(res.error || res.result?.error || 'Chạy bảo trì CSDL thất bại.');
+        return;
+      }
+      const r = res.result;
+      toast.success(
+        `Bảo trì xong: hết hạn ${r.expired_reservations ?? 0} giữ chỗ cũ, đóng ${r.closed_sessions ?? 0} phiên điểm danh treo, dọn ${r.cleaned_temp_beds ?? 0} giường tạm${r.snapshot_captured ? ' & chốt snapshot hôm nay' : ''}.`
+      );
+      addLog(
+        currentUser?.name || currentUser?.email || 'Admin',
+        'BED_REASSIGN',
+        `Bảo trì dọn dẹp CSDL: hết hạn ${r.expired_reservations ?? 0} đặt giữ giường, đóng ${r.closed_sessions ?? 0} phiên điểm danh cũ, dọn ${r.cleaned_temp_beds ?? 0} giường tạm.`
+      );
+      await loadAll(false);
+    } finally {
+      setHousekeeping(false);
     }
   };
 
@@ -203,12 +317,12 @@ export default function DbHealthClient() {
         rlsTables: 0,
         existingTables: 0,
         integrityIssues: 0,
+        housekeepingPending: 0,
       };
     }
 
-    const secValues = Object.values(report.security_checks);
-    const secPassed = secValues.filter(Boolean).length;
-    const secTotal = secValues.length || 5;
+    const secPassed = SECURITY_CHECK_META.filter(m => Boolean(report.security_checks[m.key])).length;
+    const secTotal = SECURITY_CHECK_META.length;
 
     const existingTables = report.tables.filter(t => t.exists);
     const rlsTables = existingTables.filter(t => t.rls_enabled).length;
@@ -218,15 +332,17 @@ export default function DbHealthClient() {
 
     const dupCount = report.integrity.duplicate_cccd.length + report.integrity.duplicate_ma_nv.length;
     const bedDrift = report.integrity.orphan_beds + report.integrity.unlinked_workers;
-    const integrityIssues = dupCount + bedDrift;
+    const housekeepingPending =
+      (report.integrity.expired_reservations ?? 0) + (report.integrity.stale_attendance_sessions ?? 0);
+    const integrityIssues = dupCount + bedDrift + housekeepingPending;
 
     let score = 100;
-    score -= (secTotal - secPassed) * 10;
+    score -= Math.round(((secTotal - secPassed) / secTotal) * 35);
     score -= Math.min(20, report.open_rls_warnings.length * 10);
     score -= Math.min(15, (existingTables.length - rlsTables) * 5);
-    score -= Math.round(((idxTotal - idxReady) / idxTotal) * 15);
-    if (bedDrift > 0) score -= Math.min(15, 5 + Math.ceil(bedDrift / 5));
-    if (dupCount > 0) score -= Math.min(15, dupCount * 3);
+    score -= Math.round(((idxTotal - idxReady) / idxTotal) * 10);
+    if (bedDrift > 0) score -= Math.min(10, 4 + Math.ceil(bedDrift / 5));
+    if (dupCount > 0) score -= Math.min(10, dupCount * 3);
 
     return {
       score: Math.max(0, Math.min(100, score)),
@@ -237,6 +353,7 @@ export default function DbHealthClient() {
       rlsTables,
       existingTables: existingTables.length,
       integrityIssues,
+      housekeepingPending,
     };
   }, [report]);
 
@@ -253,6 +370,7 @@ export default function DbHealthClient() {
   }, [snapshots, snapshotKtxFilter]);
 
   const filteredHistory = useMemo(() => {
+    if (usingTrigramSearch) return stayHistory;
     const q = removeAccents(historySearch.trim()).toLowerCase();
     if (!q) return stayHistory;
     return stayHistory.filter(h => {
@@ -261,7 +379,7 @@ export default function DbHealthClient() {
       ).toLowerCase();
       return hay.includes(q);
     });
-  }, [stayHistory, historySearch]);
+  }, [stayHistory, historySearch, usingTrigramSearch]);
 
   if (authLoading) {
     return (
@@ -299,6 +417,11 @@ export default function DbHealthClient() {
   const scoreTone =
     healthMetrics.score >= 90 ? 'teal' : healthMetrics.score >= 70 ? 'amber' : 'rose';
 
+  const maxTableBytes = Math.max(
+    1,
+    ...(telemetry?.tables.map(t => t.total_bytes) || [1])
+  );
+
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
       {/* Page Header */}
@@ -315,12 +438,21 @@ export default function DbHealthClient() {
               )}
             </div>
             <p className="text-xs sm:text-sm text-mu mt-0.5">
-              Kiểm toán bảo mật RLS, chỉ mục hiệu năng, tự động sửa lệch Giường ↔ Công nhân, chốt Snapshot ngày &amp; tra cứu Lịch sử lưu trú.
+              Kiểm toán bảo mật RLS &amp; Storage, chỉ mục Trigram, sửa lệch Giường ↔ Công nhân, bảo trì định kỳ &amp; đo dung lượng bảng.
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <button
+            type="button"
+            disabled={housekeeping || migrationMissing || phase2Missing}
+            onClick={() => void handleRunHousekeeping()}
+            className="px-3.5 py-2 rounded-xl bg-act hover:bg-surf border border-bdr2 text-tx text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {housekeeping ? <Loader2 size={15} className="animate-spin text-pri2" /> : <Broom size={15} className="text-lnk" />}
+            <span>Bảo trì &amp; Dọn dẹp</span>
+          </button>
           <button
             type="button"
             disabled={capturing || migrationMissing}
@@ -342,33 +474,62 @@ export default function DbHealthClient() {
         </div>
       </div>
 
-      {/* Migration Pending Notice */}
+      {/* Phase 1 Migration Pending Notice */}
       {migrationMissing && (
         <div className="rounded-2xl tint-wn border border-wn/45 p-5 space-y-3">
           <div className="flex items-start gap-3">
             <AlertTriangle size={20} className="text-wn shrink-0 mt-0.5" />
             <div className="space-y-1.5 flex-1 min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-tx">
-                Cần chạy file SQL nâng cấp trên Supabase SQL Editor để kích hoạt 5 gói tối ưu
+                Cần chạy file SQL nâng cấp trên Supabase SQL Editor để kích hoạt chẩn đoán CSDL
               </h2>
               <p className="text-xs sm:text-sm text-tx/85 leading-relaxed">
-                Mã nguồn ứng dụng đã sẵn sàng toàn bộ (có chế độ dự phòng an toàn nên hệ thống vẫn hoạt động bình thường). Để kích hoạt khóa bảo mật RLS, chỉ mục tăng tốc, giao dịch nguyên tử, bảng lưu trữ lịch sử lưu trú và chẩn đoán trực tiếp, hãy mở Supabase SQL Editor và chạy file sau:
+                Hãy mở Supabase SQL Editor và chạy lần lượt 2 file nâng cấp dưới đây:
               </p>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <code className="px-3 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-mono text-lnk break-all">
-                  {UPGRADE_MIGRATION_FILE}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPath()}
-                  className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {copiedPath ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
-                  <span>{copiedPath ? 'Đã sao chép' : 'Sao chép đường dẫn'}</span>
-                </button>
+              <div className="flex flex-col gap-2 pt-1">
+                {[UPGRADE_MIGRATION_FILE, PHASE2_MIGRATION_FILE].map(file => (
+                  <div key={file} className="flex flex-wrap items-center gap-2">
+                    <code className="px-3 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-mono text-lnk break-all">
+                      {file}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPath(file)}
+                      className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedPath === file ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
+                      <span>{copiedPath === file ? 'Đã sao chép' : 'Sao chép'}</span>
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Phase 2 Migration Pending Notice (when Phase 1 is already active) */}
+      {!migrationMissing && phase2Missing && (
+        <div className="rounded-2xl tint-wn border border-wn/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Zap size={18} className="text-wn shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              <p className="text-xs sm:text-sm font-bold text-tx">
+                Có bản nâng cấp CSDL Giai đoạn 2 (6 gói bảo mật Storage, Append-Only, Chống spam QR, Đổi phòng nguyên tử, Trigram &amp; Dung lượng)
+              </p>
+              <code className="inline-block px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-mono text-lnk break-all">
+                {PHASE2_MIGRATION_FILE}
+              </code>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyPath(PHASE2_MIGRATION_FILE)}
+            className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            {copiedPath === PHASE2_MIGRATION_FILE ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
+            <span>{copiedPath === PHASE2_MIGRATION_FILE ? 'Đã sao chép' : 'Sao chép tên file'}</span>
+          </button>
         </div>
       )}
 
@@ -398,7 +559,7 @@ export default function DbHealthClient() {
 
         <div className="bg-surf border border-bdr rounded-2xl p-4 space-y-1.5">
           <div className="flex items-center justify-between text-xs text-mu font-semibold">
-            <span>Lớp bảo mật RLS &amp; RPC</span>
+            <span>Bảo mật RLS, Storage &amp; RPC</span>
             <ShieldCheck size={15} className="text-ok" />
           </div>
           <div className="text-2xl font-extrabold font-tabular text-tx">
@@ -406,14 +567,14 @@ export default function DbHealthClient() {
           </div>
           <p className="text-[11px] text-mu">
             {report
-              ? `${healthMetrics.rlsTables}/${healthMetrics.existingTables} bảng bật RLS · ${report.open_rls_warnings.length} cảnh báo mở`
+              ? `${healthMetrics.rlsTables}/${healthMetrics.existingTables} bảng RLS · ${report.open_rls_warnings.length} cảnh báo mở`
               : 'Kiểm tra cô lập quyền theo vai trò'}
           </p>
         </div>
 
         <div className="bg-surf border border-bdr rounded-2xl p-4 space-y-1.5">
           <div className="flex items-center justify-between text-xs text-mu font-semibold">
-            <span>Lệch Giường / Trùng hồ sơ</span>
+            <span>Cần sửa lỗi / Bảo trì</span>
             <Wrench size={15} className={healthMetrics.integrityIssues > 0 ? 'text-wn' : 'text-ok'} />
           </div>
           <div className="text-2xl font-extrabold font-tabular text-tx">
@@ -421,23 +582,23 @@ export default function DbHealthClient() {
           </div>
           <p className="text-[11px] text-mu">
             {report
-              ? `${report.integrity.orphan_beds} giường mồ côi · ${report.integrity.unlinked_workers} CN chưa liên kết`
+              ? `${report.integrity.orphan_beds + report.integrity.unlinked_workers} lệch giường · ${healthMetrics.housekeepingPending} hết hạn/treo`
               : 'Rà soát đồng bộ bảng beds ↔ workers'}
           </p>
         </div>
 
         <div className="bg-surf border border-bdr rounded-2xl p-4 space-y-1.5">
           <div className="flex items-center justify-between text-xs text-mu font-semibold">
-            <span>Kho lưu trữ &amp; Snapshot</span>
-            <History size={15} className="text-lnk" />
+            <span>Tổng dung lượng CSDL</span>
+            <HardDrive size={15} className="text-lnk" />
           </div>
           <div className="text-2xl font-extrabold font-tabular text-tx">
-            {migrationMissing
-              ? `${stayHistory.length + snapshots.length}`
-              : `${report?.counts.stay_history ?? stayHistory.length}`}
+            {telemetry ? telemetry.total_pretty : `${report?.counts.stay_history ?? stayHistory.length} HS`}
           </div>
           <p className="text-[11px] text-mu">
-            Hồ sơ rời KTX đã lưu · {report?.counts.daily_snapshots ?? snapshots.length} bản chốt ngày
+            {telemetry
+              ? `${telemetry.tables.length} bảng · ${report?.counts.stay_history ?? 0} lịch sử · ${report?.counts.daily_snapshots ?? 0} snapshot`
+              : `${report?.counts.daily_snapshots ?? snapshots.length} bản chốt ngày`}
           </p>
         </div>
       </div>
@@ -448,9 +609,10 @@ export default function DbHealthClient() {
           { key: 'security' as TabKey, label: 'Bảo mật & Chỉ mục', icon: ShieldCheck },
           {
             key: 'integrity' as TabKey,
-            label: `Toàn vẹn & Sửa lỗi${healthMetrics.integrityIssues > 0 ? ` (${healthMetrics.integrityIssues})` : ''}`,
+            label: `Toàn vẹn & Bảo trì${healthMetrics.integrityIssues > 0 ? ` (${healthMetrics.integrityIssues})` : ''}`,
             icon: Wrench,
           },
+          { key: 'storage' as TabKey, label: 'Dung lượng & Hiệu năng', icon: HardDrive },
           { key: 'history' as TabKey, label: 'Snapshot & Lịch sử lưu trú', icon: History },
         ].map(tab => {
           const Icon = tab.icon;
@@ -481,7 +643,9 @@ export default function DbHealthClient() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ShieldCheck size={17} className="text-lnk" />
-                <h2 className="text-sm sm:text-base font-bold text-tx">Kiểm toán 5 hạng mục bảo mật &amp; giao dịch lõi</h2>
+                <h2 className="text-sm sm:text-base font-bold text-tx">
+                  Kiểm toán {SECURITY_CHECK_META.length} hạng mục bảo mật, Storage &amp; giao dịch lõi
+                </h2>
               </div>
               {report && (
                 <StatusTag mono tone={healthMetrics.secPassed === healthMetrics.secTotal ? 'teal' : 'amber'}>
@@ -515,7 +679,12 @@ export default function DbHealthClient() {
                           <AlertTriangle size={17} className="text-wn shrink-0 mt-0.5" />
                         )}
                         <div className="min-w-0">
-                          <p className="text-xs sm:text-sm font-bold text-tx">{item.title}</p>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-xs sm:text-sm font-bold text-tx">{item.title}</p>
+                            {item.phase === 2 && (
+                              <StatusTag tone="blue">GĐ 2</StatusTag>
+                            )}
+                          </div>
                           <p className="text-[11px] sm:text-xs text-mu mt-0.5">{item.desc}</p>
                         </div>
                       </div>
@@ -552,7 +721,7 @@ export default function DbHealthClient() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Layers size={17} className="text-lnk" />
-                <h2 className="text-sm sm:text-base font-bold text-tx">Chỉ mục tăng tốc &amp; Ràng buộc duy nhất</h2>
+                <h2 className="text-sm sm:text-base font-bold text-tx">Chỉ mục tăng tốc, Trigram &amp; Ràng buộc</h2>
               </div>
               {report && (
                 <StatusTag mono tone={healthMetrics.idxReady === healthMetrics.idxTotal ? 'teal' : 'amber'}>
@@ -627,7 +796,7 @@ export default function DbHealthClient() {
         </div>
       )}
 
-      {/* TAB 2: DATA INTEGRITY & 1-CLICK REPAIR */}
+      {/* TAB 2: DATA INTEGRITY & 1-CLICK REPAIR + HOUSEKEEPING */}
       {activeTab === 'integrity' && (
         <div className="space-y-4">
           {/* Bed <-> Worker Sync Repair Card */}
@@ -660,6 +829,44 @@ export default function DbHealthClient() {
             >
               {repairing ? <Loader2 size={15} className="animate-spin" /> : <Wrench size={15} />}
               <span>Tự động đồng bộ Giường ↔ Công nhân</span>
+            </button>
+          </div>
+
+          {/* Automated Housekeeping Card (Phase 2) */}
+          <div className="bg-surf border border-bdr rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Broom size={18} className="text-lnk" />
+                <h2 className="text-base font-bold text-tx">Bảo trì &amp; Dọn dẹp Định kỳ (Database Housekeeping)</h2>
+                {telemetry && (
+                  <StatusTag tone={telemetry.pg_cron_enabled ? 'teal' : 'slate'}>
+                    {telemetry.pg_cron_enabled ? 'pg_cron 23:55 hằng đêm' : 'Chạy thủ công 1 chạm'}
+                  </StatusTag>
+                )}
+              </div>
+              <p className="text-xs sm:text-sm text-mu max-w-2xl">
+                Chuyển các đặt giữ giường đã quá ngày dự kiến sang trạng thái hết hạn, tự động đóng các phiên điểm danh cũ còn treo quá 2 ngày, xóa giường tạm mồ côi và chốt Snapshot quân số hôm nay.
+              </p>
+              {report && (
+                <div className="flex items-center gap-3 pt-1 flex-wrap text-xs">
+                  <StatusTag tone={(report.integrity.expired_reservations ?? 0) > 0 ? 'amber' : 'teal'}>
+                    Đặt giữ giường quá hạn: {report.integrity.expired_reservations ?? 0}
+                  </StatusTag>
+                  <StatusTag tone={(report.integrity.stale_attendance_sessions ?? 0) > 0 ? 'amber' : 'teal'}>
+                    Phiên điểm danh cũ chưa đóng: {report.integrity.stale_attendance_sessions ?? 0}
+                  </StatusTag>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={housekeeping || migrationMissing || phase2Missing}
+              onClick={() => void handleRunHousekeeping()}
+              className="px-4 py-2.5 rounded-xl bg-act hover:bg-page border border-bdr2 text-tx text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 cursor-pointer"
+            >
+              {housekeeping ? <Loader2 size={15} className="animate-spin text-pri2" /> : <Broom size={15} className="text-lnk" />}
+              <span>Chạy bảo trì ngay</span>
             </button>
           </div>
 
@@ -740,7 +947,83 @@ export default function DbHealthClient() {
         </div>
       )}
 
-      {/* TAB 3: DAILY SNAPSHOTS & STAY HISTORY */}
+      {/* TAB 3: STORAGE & PERFORMANCE TELEMETRY (PHASE 2) */}
+      {activeTab === 'storage' && (
+        <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-tx flex items-center gap-2">
+                <HardDrive size={16} className="text-lnk" />
+                <span>Giám Sát Dung Lượng &amp; Hiệu Năng Từng Bảng PostgreSQL</span>
+              </h2>
+              <p className="text-xs text-mu mt-0.5">
+                Phân tích dung lượng dữ liệu, dung lượng chỉ mục và tỷ lệ dead tuples để phát hiện sớm bảng phình to.
+              </p>
+            </div>
+            {telemetry && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <StatusTag mono tone="blue">Tổng: {telemetry.total_pretty}</StatusTag>
+                <StatusTag tone={telemetry.pg_cron_enabled ? 'teal' : 'slate'}>
+                  pg_cron: {telemetry.pg_cron_enabled ? 'Đang bật' : 'Chưa bật'}
+                </StatusTag>
+              </div>
+            )}
+          </div>
+
+          {!telemetry ? (
+            <div className="py-10 text-center text-xs text-mu border border-dashed border-bdr2 rounded-xl space-y-1.5">
+              <HardDrive size={24} className="mx-auto opacity-50" />
+              <p className="font-semibold text-tx">Chưa kích hoạt thống kê dung lượng CSDL</p>
+              <p>Chạy file SQL Giai đoạn 2 ({PHASE2_MIGRATION_FILE}) trên Supabase để xem biểu đồ dung lượng từng bảng.</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-bdr rounded-xl">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-act/60 text-mu font-semibold border-b border-bdr">
+                  <tr>
+                    <th className="px-3 py-2.5">Tên bảng</th>
+                    <th className="px-3 py-2.5 text-right">Số dòng (ước tính)</th>
+                    <th className="px-3 py-2.5 text-right">Dead Tuples</th>
+                    <th className="px-3 py-2.5 text-right">Dữ liệu</th>
+                    <th className="px-3 py-2.5 text-right">Chỉ mục</th>
+                    <th className="px-3 py-2.5 text-right">Tổng dung lượng</th>
+                    <th className="px-3 py-2.5 w-36">Tỷ trọng</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-bdr font-tabular">
+                  {telemetry.tables.map(t => {
+                    const pct = Math.max(2, Math.round((t.total_bytes / maxTableBytes) * 100));
+                    return (
+                      <tr key={t.table_name} className="hover:bg-act/30">
+                        <td className="px-3 py-2 font-mono font-semibold text-tx">{t.table_name}</td>
+                        <td className="px-3 py-2 text-right text-tx">{t.row_estimate.toLocaleString('vi-VN')}</td>
+                        <td className="px-3 py-2 text-right">
+                          <span className={t.dead_tuples > 500 ? 'text-wn font-semibold' : 'text-mu'}>
+                            {t.dead_tuples.toLocaleString('vi-VN')}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right text-mu">{formatBytes(t.table_bytes)}</td>
+                        <td className="px-3 py-2 text-right text-mu">{formatBytes(t.index_bytes)}</td>
+                        <td className="px-3 py-2 text-right font-bold text-tx">{t.total_pretty}</td>
+                        <td className="px-3 py-2">
+                          <div className="h-2 rounded-full bg-act overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-pri2"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: DAILY SNAPSHOTS & STAY HISTORY */}
       {activeTab === 'history' && (
         <div className="space-y-4">
           {/* Daily Occupancy Snapshots */}
@@ -836,21 +1119,28 @@ export default function DbHealthClient() {
           <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-5 space-y-3.5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm sm:text-base font-bold text-tx flex items-center gap-2">
+                <h2 className="text-sm sm:text-base font-bold text-tx flex items-center gap-2 flex-wrap">
                   <History size={16} className="text-lnk" />
                   <span>Kho Lưu Trữ Lịch Sử Lưu Trú Đầy Đủ ({filteredHistory.length})</span>
+                  {usingTrigramSearch && (
+                    <StatusTag tone="teal" icon={Zap}>Trigram SQL</StatusTag>
+                  )}
                 </h2>
                 <p className="text-xs text-mu mt-0.5">
                   Tự động sao lưu đầy đủ hồ sơ công nhân trước khi rời KTX, phục vụ tra cứu pháp lý và Tái nhập 1 chạm.
                 </p>
               </div>
               <div className="relative w-full sm:w-72">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-mu" />
+                {searchingHistory ? (
+                  <Loader2 size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-pri2 animate-spin" />
+                ) : (
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-mu" />
+                )}
                 <input
                   type="text"
                   value={historySearch}
                   onChange={e => setHistorySearch(e.target.value)}
-                  placeholder="Tìm tên, CCCD, Mã NV, đơn vị..."
+                  placeholder="Tìm không dấu: tên, CCCD, Mã NV, phòng..."
                   className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-page border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
                 />
               </div>
@@ -858,7 +1148,7 @@ export default function DbHealthClient() {
 
             {filteredHistory.length === 0 ? (
               <div className="py-8 text-center text-xs text-mu border border-dashed border-bdr2 rounded-xl">
-                {stayHistory.length === 0
+                {stayHistory.length === 0 && !historySearch.trim()
                   ? 'Chưa có hồ sơ công nhân nào được lưu trữ kể từ khi bật trigger worker_stay_history.'
                   : 'Không có hồ sơ lịch sử nào khớp từ khóa tìm kiếm.'}
               </div>
@@ -876,7 +1166,7 @@ export default function DbHealthClient() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-bdr font-tabular">
-                    {filteredHistory.slice(0, 60).map(h => (
+                    {filteredHistory.slice(0, 80).map(h => (
                       <tr key={h.id} className="hover:bg-act/30">
                         <td className="px-3 py-2 font-bold text-tx">
                           <div>{h.ho_va_ten}</div>

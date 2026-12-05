@@ -11,8 +11,12 @@ export interface ExecutiveReportBuildingRow {
   day: string;
   rooms: number;
   emptyRooms: number;
+  readyEmptyRooms?: number;
+  uninstalledRooms?: number;
   occupied: number;
   capacity: number;
+  readyCapacity?: number;
+  designCapacity?: number;
   male: number;
   female: number;
   staffName?: string;
@@ -23,6 +27,7 @@ export interface ExecutiveReportInput {
   actorName: string;
   workers: Worker[];
   buildingRows: ExecutiveReportBuildingRow[];
+  capacityMode?: 'design' | 'actual';
   todayEntered: number;
   todayLeft: number;
   tickets: MaintenanceTicket[];
@@ -48,12 +53,18 @@ export function printExecutiveReportA4(input: ExecutiveReportInput): boolean {
 
   const totalOccupied = buildingRows.reduce((s, b) => s + b.occupied, 0);
   const totalCapacity = buildingRows.reduce((s, b) => s + b.capacity, 0);
+  const totalReadyCapacity = buildingRows.reduce((s, b) => s + (b.readyCapacity ?? b.capacity), 0);
+  const totalDesignCapacity = buildingRows.reduce((s, b) => s + (b.designCapacity ?? b.capacity), 0);
+  const totalUninstalledRooms = buildingRows.reduce((s, b) => s + (b.uninstalledRooms ?? 0), 0);
   const totalRooms = buildingRows.reduce((s, b) => s + b.rooms, 0);
   const totalEmptyRooms = buildingRows.reduce((s, b) => s + b.emptyRooms, 0);
+  const totalReadyEmptyRooms = buildingRows.reduce((s, b) => s + (b.readyEmptyRooms ?? b.emptyRooms), 0);
   const totalMale = buildingRows.reduce((s, b) => s + b.male, 0);
   const totalFemale = buildingRows.reduce((s, b) => s + b.female, 0);
   const fillPct = totalCapacity > 0 ? ((totalOccupied / totalCapacity) * 100).toFixed(1) : '0.0';
   const vacantBeds = Math.max(0, totalCapacity - totalOccupied);
+  const readyVacantBeds = Math.max(0, totalReadyCapacity - totalOccupied);
+  const hasTierGap = totalUninstalledRooms > 0 && totalDesignCapacity !== totalReadyCapacity;
 
   // Contractor distribution (top 10)
   const contractorMap = new Map<string, { name: string; count: number; male: number; female: number; unregistered: number }>();
@@ -80,11 +91,13 @@ export function printExecutiveReportA4(input: ExecutiveReportInput): boolean {
     .map(b => {
       const pct = b.capacity > 0 ? Math.round((b.occupied / b.capacity) * 100) : 0;
       const vac = Math.max(0, b.capacity - b.occupied);
+      const rEmpty = b.readyEmptyRooms ?? b.emptyRooms;
+      const uninstStr = (b.uninstalledRooms ?? 0) > 0 ? ` <span style="color:#b45309;">(+${b.uninstalledRooms}P 0G)</span>` : '';
       return `
         <tr>
           <td><strong>${escapeHtml(b.day)}</strong></td>
           <td class="num">${b.rooms}</td>
-          <td class="num">${b.emptyRooms}</td>
+          <td class="num">${rEmpty}${uninstStr}</td>
           <td class="num"><strong>${b.occupied}</strong> / ${b.capacity}</td>
           <td class="num">${vac}</td>
           <td class="num">${pct}%</td>
@@ -197,12 +210,12 @@ export function printExecutiveReportA4(input: ExecutiveReportInput): boolean {
     <div class="kpi-box">
       <div class="kpi-label">Quân số hiện diện</div>
       <div class="kpi-value">${totalOccupied.toLocaleString('vi-VN')} / ${totalCapacity.toLocaleString('vi-VN')}</div>
-      <div class="kpi-sub">Lấp đầy ${fillPct}% · Nam ${totalMale} / Nữ ${totalFemale}</div>
+      <div class="kpi-sub">Lấp đầy ${fillPct}% · Nam ${totalMale} / Nữ ${totalFemale}${hasTierGap ? ` · Khả dụng ${totalReadyCapacity.toLocaleString('vi-VN')} chỗ` : ''}</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-label">Quỹ giường trống</div>
       <div class="kpi-value">${vacantBeds.toLocaleString('vi-VN')} chỗ</div>
-      <div class="kpi-sub">${totalEmptyRooms}/${totalRooms} phòng trống hoàn toàn</div>
+      <div class="kpi-sub">${hasTierGap ? `${readyVacantBeds.toLocaleString('vi-VN')} sẵn sàng · ${totalReadyEmptyRooms}P trống + ${totalUninstalledRooms}P 0G` : `${totalEmptyRooms}/${totalRooms} phòng trống hoàn toàn`}</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-label">Biến động hôm nay</div>

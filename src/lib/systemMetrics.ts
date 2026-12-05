@@ -2,6 +2,45 @@ import { Worker, DEFAULT_ROOM_CAPACITY, compareKtxNames, RoomCapacityLookup } fr
 import { getRoomGenderInfo, normalizeGender } from '@/lib/roomGender';
 import { FacilityItem, normalizeRoomLabel } from '@/lib/facilityCapacity';
 
+export type CapacityMode = 'design' | 'actual';
+
+export const CAPACITY_MODE_STORAGE_KEY = 'ktx_dashboard_capacity_mode_v1';
+export const CAPACITY_MODE_EVENT = 'ktx_capacity_mode_changed';
+
+export function loadCapacityMode(): CapacityMode {
+  if (typeof window === 'undefined') return 'design';
+  try {
+    const raw = window.localStorage.getItem(CAPACITY_MODE_STORAGE_KEY);
+    return raw === 'actual' ? 'actual' : 'design';
+  } catch {
+    return 'design';
+  }
+}
+
+export function saveCapacityMode(mode: CapacityMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CAPACITY_MODE_STORAGE_KEY, mode);
+    window.dispatchEvent(new CustomEvent(CAPACITY_MODE_EVENT, { detail: mode }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/**
+ * Design capacity for an operational accommodation room:
+ * - Preserves custom non-zero room capacities (e.g. 16, 20, 24).
+ * - Uses standard room capacity (default 20) for 0-bed / uninstalled rooms
+ *   so design scale (e.g. 43 rooms × 20 = 860) stays consistent with room count.
+ */
+export function resolveDesignRoomCapacity(
+  actualCap: number,
+  defaultCap: number = DEFAULT_ROOM_CAPACITY
+): number {
+  const clean = Number.isFinite(actualCap) && actualCap > 0 ? Math.floor(actualCap) : 0;
+  return clean > 0 ? clean : defaultCap;
+}
+
 export interface KtxMetricItem {
   ktx: string;
   totalWorkers: number;
@@ -11,11 +50,24 @@ export interface KtxMetricItem {
   femaleRooms: number;
   mixedRooms: number;
   emptyRooms: number;
+  readyEmptyRooms: number;
+  uninstalledEmptyRooms: number;
   totalRooms: number;
+  readyRooms: number;
+  uninstalledRooms: number;
   buildingCount: number;
+  /** Installed bed capacity from CSVC (kept for backward compatibility) */
   capacity: number;
+  /** Installed / ready-to-occupy bed capacity (CSVC actual beds) */
+  readyCapacity: number;
+  /** Design / standard capacity across all operational accommodation rooms */
+  designCapacity: number;
+  /** Capacity gap from rooms with 0 installed beds (designCapacity - readyCapacity) */
+  pendingCapacity: number;
   fillRate: number;
+  designFillRate: number;
   vacant: number;
+  designVacant: number;
   overflow: number;
 }
 
@@ -29,13 +81,28 @@ export interface SystemMetrics {
   buildingCount: number;
   uniqueRooms: string[];
   roomCount: number;
+  readyRooms: number;
+  uninstalledRooms: number;
+  /** Installed bed capacity from CSVC (kept for backward compatibility) */
   capacity: number;
+  /** Installed / ready-to-occupy bed capacity */
+  readyCapacity: number;
+  /** Design / standard capacity across all operational accommodation rooms */
+  designCapacity: number;
+  /** Uninstalled bed capacity gap */
+  pendingCapacity: number;
   workersWithRoom: number;
   workersWithoutRoom: number;
   fillRate: number;
+  actualFillRate: number;
+  designFillRate: number;
   vacantSpots: number;
+  actualVacantSpots: number;
+  designVacantSpots: number;
   overloadedRooms: number;
   emptyRoomsCount: number;
+  readyEmptyRooms: number;
+  uninstalledEmptyRooms: number;
   maleRooms: number;
   femaleRooms: number;
   mixedRooms: number;
@@ -225,21 +292,38 @@ export function computeSystemMetrics(
   const uniqueRooms = Array.from(roomSet);
   const roomCount = uniqueRooms.length;
   let capacity = 0;
+  let designCapacity = 0;
+  let readyRooms = 0;
+  let uninstalledRooms = 0;
   uniqueRooms.forEach(roomKey => {
     const [k, b, r] = roomKey.split('||');
-    capacity += safeCap(k, b, r);
+    const actualCap = safeCap(k, b, r);
+    capacity += actualCap;
+    designCapacity += resolveDesignRoomCapacity(actualCap);
+    if (actualCap > 0) readyRooms++;
+    else uninstalledRooms++;
   });
+  const pendingCapacity = Math.max(0, designCapacity - capacity);
   const workersWithoutRoom = Math.max(0, selectedWorkersCount - workersWithRoom);
   const fillRate = capacity > 0 ? Math.round((workersWithRoom / capacity) * 100) : 0;
+  const designFillRate = designCapacity > 0 ? Math.round((workersWithRoom / designCapacity) * 100) : 0;
   const vacantSpots = Math.max(0, capacity - workersWithRoom);
+  const designVacantSpots = Math.max(0, designCapacity - workersWithRoom);
 
-  // Overloaded & empty room counts
+  // Overloaded & empty room counts (split ready-to-assign vs uninstalled 0-bed rooms)
   let overloadedRooms = 0;
   let emptyRoomsCount = 0;
+  let readyEmptyRooms = 0;
+  let uninstalledEmptyRooms = 0;
   roomOccupancyMap.forEach((rWorkers, roomKey) => {
     const [k, b, r] = roomKey.split('||');
-    if (rWorkers.length > safeCap(k, b, r)) overloadedRooms++;
-    if (rWorkers.length === 0) emptyRoomsCount++;
+    const actualCap = safeCap(k, b, r);
+    if (rWorkers.length > actualCap) overloadedRooms++;
+    if (rWorkers.length === 0) {
+      emptyRoomsCount++;
+      if (actualCap > 0) readyEmptyRooms++;
+      else uninstalledEmptyRooms++;
+    }
   });
 
   // Contractors ranking and Gender per KTX
@@ -361,12 +445,29 @@ export function computeSystemMetrics(
 
     const totalRooms = ktxRooms.size;
     let ktxCapacity = 0;
-    ktxRooms.forEach((_rWorkers, rKey) => {
+    let ktxDesignCapacity = 0;
+    let ktxReadyRooms = 0;
+    let ktxUninstalledRooms = 0;
+    let ktxReadyEmptyRooms = 0;
+    let ktxUninstalledEmptyRooms = 0;
+    ktxRooms.forEach((rWorkers, rKey) => {
       const [k, b, r] = rKey.split('||');
-      ktxCapacity += safeCap(k, b, r);
+      const actualCap = safeCap(k, b, r);
+      ktxCapacity += actualCap;
+      ktxDesignCapacity += resolveDesignRoomCapacity(actualCap);
+      if (actualCap > 0) {
+        ktxReadyRooms++;
+        if (rWorkers.length === 0) ktxReadyEmptyRooms++;
+      } else {
+        ktxUninstalledRooms++;
+        if (rWorkers.length === 0) ktxUninstalledEmptyRooms++;
+      }
     });
+    const ktxPendingCapacity = Math.max(0, ktxDesignCapacity - ktxCapacity);
     const ktxFillRate = ktxCapacity > 0 ? Math.round((withRoomCount / ktxCapacity) * 100) : 0;
+    const ktxDesignFillRate = ktxDesignCapacity > 0 ? Math.round((withRoomCount / ktxDesignCapacity) * 100) : 0;
     const vacant = Math.max(0, ktxCapacity - withRoomCount);
+    const designVacant = Math.max(0, ktxDesignCapacity - withRoomCount);
     const overflow = Math.max(0, withRoomCount - ktxCapacity);
 
     return {
@@ -378,11 +479,20 @@ export function computeSystemMetrics(
       femaleRooms,
       mixedRooms,
       emptyRooms,
+      readyEmptyRooms: ktxReadyEmptyRooms,
+      uninstalledEmptyRooms: ktxUninstalledEmptyRooms,
       totalRooms,
+      readyRooms: ktxReadyRooms,
+      uninstalledRooms: ktxUninstalledRooms,
       buildingCount: ktxBuildings.size,
       capacity: ktxCapacity,
+      readyCapacity: ktxCapacity,
+      designCapacity: ktxDesignCapacity,
+      pendingCapacity: ktxPendingCapacity,
       fillRate: ktxFillRate,
+      designFillRate: ktxDesignFillRate,
       vacant,
+      designVacant,
       overflow,
     };
   });
@@ -414,13 +524,24 @@ export function computeSystemMetrics(
     buildingCount,
     uniqueRooms,
     roomCount,
+    readyRooms,
+    uninstalledRooms,
     capacity,
+    readyCapacity: capacity,
+    designCapacity,
+    pendingCapacity,
     workersWithRoom,
     workersWithoutRoom,
     fillRate,
+    actualFillRate: fillRate,
+    designFillRate,
     vacantSpots,
+    actualVacantSpots: vacantSpots,
+    designVacantSpots,
     overloadedRooms,
     emptyRoomsCount,
+    readyEmptyRooms,
+    uninstalledEmptyRooms,
     maleRooms: currentKtxBreakdown ? currentKtxBreakdown.maleRooms : overallMaleRooms,
     femaleRooms: currentKtxBreakdown ? currentKtxBreakdown.femaleRooms : overallFemaleRooms,
     mixedRooms: currentKtxBreakdown ? currentKtxBreakdown.mixedRooms : overallMixedRooms,

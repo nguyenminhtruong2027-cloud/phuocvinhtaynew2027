@@ -5,8 +5,12 @@ export interface DailyBriefingBuildingStat {
   day: string;
   workers: number;
   capacity: number;
+  readyCapacity?: number;
+  designCapacity?: number;
   rooms: number;
   emptyRooms: number;
+  readyEmptyRooms?: number;
+  uninstalledRooms?: number;
   staffName?: string;
 }
 
@@ -14,8 +18,14 @@ export interface DailyBriefingInput {
   ktxLabel: string;
   totalWorkers: number;
   totalCapacity: number;
+  readyCapacity?: number;
+  designCapacity?: number;
+  capacityMode?: 'design' | 'actual';
   totalRooms: number;
+  readyRooms?: number;
+  uninstalledRooms?: number;
   emptyRooms: number;
+  readyEmptyRooms?: number;
   overloadedRooms: number;
   maleWorkers: number;
   femaleWorkers: number;
@@ -54,14 +64,27 @@ export function buildZaloDailyBriefing(input: DailyBriefingInput): string {
   const phase1Cap = phase1Buildings.reduce((s, b) => s + b.capacity, 0);
   const phase1Pct = phase1Cap > 0 ? ((phase1Workers / phase1Cap) * 100).toFixed(1) : '0.0';
 
+  const uninstalledRooms = input.uninstalledRooms ?? 0;
+  const readyCap = input.readyCapacity ?? input.totalCapacity;
+  const designCap = input.designCapacity ?? input.totalCapacity;
+  const readyEmpty = input.readyEmptyRooms ?? input.emptyRooms;
+  const hasTierGap = uninstalledRooms > 0 && designCap !== readyCap;
+  const readyPct = readyCap > 0 ? ((input.totalWorkers / readyCap) * 100).toFixed(1) : '0.0';
+  const designPct = designCap > 0 ? ((input.totalWorkers / designCap) * 100).toFixed(1) : '0.0';
+  const readyVacant = Math.max(0, readyCap - input.totalWorkers);
+
   const lines: string[] = [
     `BÁO CÁO GIAO BAN NHANH — ${input.ktxLabel.toUpperCase()}`,
     `Ngày: ${dateVN} (Cập nhật: ${timeNow})`,
     `--------------------------------`,
     `1. TỔNG QUÂN SỐ & CÔNG SUẤT`,
-    `- Hiện diện: ${input.totalWorkers.toLocaleString('vi-VN')} / ${input.totalCapacity.toLocaleString('vi-VN')} chỗ (${fillPct}%)`,
+    hasTierGap
+      ? `- Hiện diện: ${input.totalWorkers.toLocaleString('vi-VN')} người · Thiết kế: ${designCap.toLocaleString('vi-VN')} chỗ (${designPct}%) · Khả dụng đã lắp giường: ${readyCap.toLocaleString('vi-VN')} chỗ (${readyPct}%)`
+      : `- Hiện diện: ${input.totalWorkers.toLocaleString('vi-VN')} / ${input.totalCapacity.toLocaleString('vi-VN')} chỗ (${fillPct}%)`,
     `- Nam: ${input.maleWorkers.toLocaleString('vi-VN')} | Nữ: ${input.femaleWorkers.toLocaleString('vi-VN')}`,
-    `- Chỗ trống: ${vacant.toLocaleString('vi-VN')} chỗ (${input.emptyRooms}/${input.totalRooms} phòng trống hoàn toàn)`,
+    hasTierGap
+      ? `- Chỗ trống: ${vacant.toLocaleString('vi-VN')} chỗ (${readyVacant.toLocaleString('vi-VN')} sẵn sàng xếp ngay) · ${readyEmpty} phòng trống sẵn sàng (+${uninstalledRooms}P chưa lắp giường)`
+      : `- Chỗ trống: ${vacant.toLocaleString('vi-VN')} chỗ (${input.emptyRooms}/${input.totalRooms} phòng trống hoàn toàn)`,
   ];
 
   if (phase1Cap > 0 && phase1Cap < input.totalCapacity) {
@@ -81,8 +104,10 @@ export function buildZaloDailyBriefing(input: DailyBriefingInput): string {
   for (const b of input.buildingStats) {
     const pct = b.capacity > 0 ? Math.round((b.workers / b.capacity) * 100) : 0;
     const staff = b.staffName ? ` · PT: ${b.staffName}` : '';
+    const uninst = (b.uninstalledRooms ?? 0) > 0 ? ` · ${b.uninstalledRooms}P 0G` : '';
+    const rEmpty = b.readyEmptyRooms ?? b.emptyRooms;
     lines.push(
-      `- ${b.day}: ${b.workers}/${b.capacity} (${pct}%) · Trống ${b.emptyRooms}/${b.rooms} phòng${staff}`
+      `- ${b.day}: ${b.workers}/${b.capacity} (${pct}%) · Trống ${rEmpty}/${b.rooms}P${uninst}${staff}`
     );
   }
 
@@ -137,9 +162,18 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
     : '0.0';
   const net = input.todayEntered - input.todayLeft;
 
+  const uninstalledRooms = input.uninstalledRooms ?? 0;
+  const readyCap = input.readyCapacity ?? input.totalCapacity;
+  const designCap = input.designCapacity ?? input.totalCapacity;
+  const readyEmpty = input.readyEmptyRooms ?? input.emptyRooms;
+  const hasTierGap = uninstalledRooms > 0 && designCap !== readyCap;
+  const readyVacant = Math.max(0, readyCap - input.totalWorkers);
+
   const buildingRows = input.buildingStats
     .map(b => {
       const pct = b.capacity > 0 ? ((b.workers / b.capacity) * 100).toFixed(1) : '0.0';
+      const rEmpty = b.readyEmptyRooms ?? b.emptyRooms;
+      const uninstNote = (b.uninstalledRooms ?? 0) > 0 ? ` (+${b.uninstalledRooms}P 0G)` : '';
       return `
         <tr>
           <td class="b">${escapeHtml(b.day)}</td>
@@ -147,7 +181,7 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
           <td class="r">${b.capacity.toLocaleString('vi-VN')}</td>
           <td class="r b">${b.workers.toLocaleString('vi-VN')}</td>
           <td class="r">${Math.max(0, b.capacity - b.workers).toLocaleString('vi-VN')}</td>
-          <td class="r">${b.emptyRooms}</td>
+          <td class="r">${rEmpty}${uninstNote}</td>
           <td class="r">${pct}%</td>
           <td>${escapeHtml(b.staffName || 'Chưa phân công')}</td>
         </tr>
@@ -241,12 +275,12 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
     <div class="kpi">
       <div class="kpi-label">Công suất & Lấp đầy</div>
       <div class="kpi-val">${fillPct}%</div>
-      <div class="kpi-sub">${input.totalWorkers}/${input.totalCapacity} chỗ · ${input.totalRooms} phòng</div>
+      <div class="kpi-sub">${input.totalWorkers}/${input.totalCapacity} chỗ · ${input.totalRooms}P${hasTierGap ? ` · Khả dụng ${readyCap} (${uninstalledRooms}P 0G)` : ''}</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Sẵn sàng tiếp nhận</div>
-      <div class="kpi-val">${vacant.toLocaleString('vi-VN')}</div>
-      <div class="kpi-sub">${input.emptyRooms} phòng trống hoàn toàn</div>
+      <div class="kpi-val">${(hasTierGap ? readyVacant : vacant).toLocaleString('vi-VN')}</div>
+      <div class="kpi-sub">${hasTierGap ? `${readyEmpty}P trống sẵn · +${uninstalledRooms}P chưa giường` : `${input.emptyRooms} phòng trống hoàn toàn`}</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Biến động hôm nay</div>

@@ -42,7 +42,15 @@ import {
   loadLocalRoomOrderMap,
   type RoomOrderMap,
 } from '@/lib/roomOrder';
-import { computeSystemMetrics, getActiveKtxList } from '@/lib/systemMetrics';
+import {
+  computeSystemMetrics,
+  getActiveKtxList,
+  loadCapacityMode,
+  saveCapacityMode,
+  resolveDesignRoomCapacity,
+  CAPACITY_MODE_EVENT,
+  type CapacityMode,
+} from '@/lib/systemMetrics';
 import { useKtxStructure } from '@/lib/ktxStructure';
 import { matchesAssignedBlock } from '@/lib/blockScope';
 import { exportToExcel } from '@/lib/exportExcel';
@@ -295,6 +303,7 @@ function ExecutiveAlertCard({
   tone = 'slate',
   label,
   value,
+  sub,
   onClick,
   className = '',
 }: {
@@ -302,6 +311,7 @@ function ExecutiveAlertCard({
   tone?: CraftTone;
   label: string;
   value: React.ReactNode;
+  sub?: string;
   onClick?: () => void;
   className?: string;
 }) {
@@ -316,6 +326,9 @@ function ExecutiveAlertCard({
       <div className="min-w-0 flex-1">
         <p className="text-[11px] sm:text-xs text-mu font-medium truncate whitespace-nowrap">{label}</p>
         <p className="text-sm sm:text-base font-extrabold text-tx font-tabular tracking-tight whitespace-nowrap truncate">{value}</p>
+        {sub && (
+          <p className="text-[10px] font-semibold text-wn font-tabular truncate whitespace-nowrap leading-tight mt-0.5">{sub}</p>
+        )}
       </div>
     </div>
   );
@@ -771,8 +784,24 @@ export default function OccupancyDashboardPage() {
     () => cachedDashboardSupport?.blacklistRecords ?? []
   );
   const [facilitiesList, setFacilitiesList] = useState<FacilityItem[]>(() => cachedDashboardFacilities ?? []);
-  const [roomFilterMode, setRoomFilterMode] = useState<'all' | 'overloaded' | 'empty'>('all');
+  const [roomFilterMode, setRoomFilterMode] = useState<'all' | 'overloaded' | 'empty' | 'uninstalled'>('all');
+  const [capacityMode, setCapacityMode] = useState<CapacityMode>(() => loadCapacityMode());
   const [showOverloadedModal, setShowOverloadedModal] = useState(false);
+
+  const handleChangeCapacityMode = useCallback((mode: CapacityMode) => {
+    setCapacityMode(mode);
+    saveCapacityMode(mode);
+  }, []);
+
+  useEffect(() => {
+    const syncMode = () => setCapacityMode(loadCapacityMode());
+    window.addEventListener(CAPACITY_MODE_EVENT, syncMode);
+    window.addEventListener('storage', syncMode);
+    return () => {
+      window.removeEventListener(CAPACITY_MODE_EVENT, syncMode);
+      window.removeEventListener('storage', syncMode);
+    };
+  }, []);
   const [showReadinessCard, setShowReadinessCard] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     return localStorage.getItem('ktx_hide_readiness_checklist_v1') !== '1';
@@ -1020,8 +1049,11 @@ export default function OccupancyDashboardPage() {
         ktx: string;
         day: string;
         roomSet: Set<string>;
+        readyRoomSet: Set<string>;
+        uninstalledRoomSet: Set<string>;
         occupiedRooms: Set<string>;
-        capacity: number;
+        readyCapacity: number;
+        designCapacity: number;
         occupied: number;
         male: number;
         female: number;
@@ -1036,15 +1068,22 @@ export default function OccupancyDashboardPage() {
         ktx: f.ktx,
         day: f.day,
         roomSet: new Set<string>(),
+        readyRoomSet: new Set<string>(),
+        uninstalledRoomSet: new Set<string>(),
         occupiedRooms: new Set<string>(),
-        capacity: 0,
+        readyCapacity: 0,
+        designCapacity: 0,
         occupied: 0,
         male: 0,
         female: 0,
       };
       if (!cur.roomSet.has(normR)) {
         cur.roomSet.add(normR);
-        cur.capacity += resolveRoomCapacity(capacities, f.ktx, f.day, normR, DEFAULT_ROOM_CAPACITY);
+        const rCap = resolveRoomCapacity(capacities, f.ktx, f.day, normR, DEFAULT_ROOM_CAPACITY);
+        cur.readyCapacity += rCap;
+        cur.designCapacity += resolveDesignRoomCapacity(rCap);
+        if (rCap > 0) cur.readyRoomSet.add(normR);
+        else cur.uninstalledRoomSet.add(normR);
       }
       dayMap.set(key, cur);
     });
@@ -1056,8 +1095,11 @@ export default function OccupancyDashboardPage() {
         ktx: w.ktx,
         day: w.day,
         roomSet: new Set<string>(),
+        readyRoomSet: new Set<string>(),
+        uninstalledRoomSet: new Set<string>(),
         occupiedRooms: new Set<string>(),
-        capacity: 0,
+        readyCapacity: 0,
+        designCapacity: 0,
         occupied: 0,
         male: 0,
         female: 0,
@@ -1066,7 +1108,11 @@ export default function OccupancyDashboardPage() {
       if (normR) {
         if (!cur.roomSet.has(normR)) {
           cur.roomSet.add(normR);
-          cur.capacity += resolveRoomCapacity(capacities, w.ktx, w.day, normR, DEFAULT_ROOM_CAPACITY);
+          const rCap = resolveRoomCapacity(capacities, w.ktx, w.day, normR, DEFAULT_ROOM_CAPACITY);
+          cur.readyCapacity += rCap;
+          cur.designCapacity += resolveDesignRoomCapacity(rCap);
+          if (rCap > 0) cur.readyRoomSet.add(normR);
+          else cur.uninstalledRoomSet.add(normR);
         }
         cur.occupiedRooms.add(normR);
       }
@@ -1082,12 +1128,20 @@ export default function OccupancyDashboardPage() {
       .map(d => {
         const staffNames = getAssignedStaffNamesForBlock(blockAssignments, d.ktx, d.day);
         const staff = staffNames.length > 0 ? staffNames.join(', ') : undefined;
+        let readyEmptyRooms = 0;
+        d.readyRoomSet.forEach(rm => {
+          if (!d.occupiedRooms.has(rm)) readyEmptyRooms++;
+        });
         return {
           day: selectedKTX === 'all' ? `${d.ktx} · ${d.day}` : d.day,
           rooms: d.roomSet.size,
           emptyRooms: Math.max(0, d.roomSet.size - d.occupiedRooms.size),
+          readyEmptyRooms,
+          uninstalledRooms: d.uninstalledRoomSet.size,
           occupied: d.occupied,
-          capacity: d.capacity,
+          capacity: capacityMode === 'design' ? d.designCapacity : d.readyCapacity,
+          readyCapacity: d.readyCapacity,
+          designCapacity: d.designCapacity,
           male: d.male,
           female: d.female,
           staffName: staff,
@@ -1099,6 +1153,7 @@ export default function OccupancyDashboardPage() {
       actorName: currentUser?.name || currentUser?.email || 'Ban Quản Lý KTX',
       workers: scopeWorkers,
       buildingRows,
+      capacityMode,
       todayEntered: todayStats.entered,
       todayLeft: todayStats.left,
       tickets: allMaintenanceTickets,
@@ -1109,6 +1164,7 @@ export default function OccupancyDashboardPage() {
     workers,
     selectedKTX,
     capacities,
+    capacityMode,
     blockAssignments,
     currentUser?.name,
     currentUser?.email,
@@ -1319,33 +1375,42 @@ export default function OccupancyDashboardPage() {
     return map;
   }, [workers]);
 
-  // ── KPI calculations from Single Source of Truth ─────────────────────────
-  const totalCapacityAll = systemMetrics.capacity;
+  // ── KPI calculations from Single Source of Truth (Two-Tier: Design vs Ready) ─
+  const totalCapacityAll = capacityMode === 'design' ? systemMetrics.designCapacity : systemMetrics.readyCapacity;
   const totalRoomsAll = systemMetrics.roomCount;
   const totalBuildingsAll = systemMetrics.buildingCount;
   const totalKTXAll = allKTX.length;
 
   const workersWithRoom = useMemo(() => workers.filter(w => w.day && w.phongSo), [workers]);
-  const fillRateAll = systemMetrics.fillRate;
+  const fillRateAll = capacityMode === 'design' ? systemMetrics.designFillRate : systemMetrics.actualFillRate;
 
   const ktxOccupancy = useMemo(() => {
-    return systemMetrics.ktxBreakdown.map(k => ({
-      ktx: k.ktx,
-      rooms: k.totalRooms,
-      capacity: k.capacity,
-      occupied: k.totalWorkers,
-      vacant: k.vacant,
-      overflow: k.overflow,
-      fillRate: k.capacity > 0 ? k.totalWorkers / k.capacity : 0,
-    }));
-  }, [systemMetrics.ktxBreakdown]);
-  const totalVacant = systemMetrics.vacantSpots;
+    return systemMetrics.ktxBreakdown.map(k => {
+      const activeCap = capacityMode === 'design' ? k.designCapacity : k.readyCapacity;
+      const activeVacant = capacityMode === 'design' ? k.designVacant : k.vacant;
+      return {
+        ktx: k.ktx,
+        rooms: k.totalRooms,
+        readyRooms: k.readyRooms,
+        uninstalledRooms: k.uninstalledRooms,
+        readyEmptyRooms: k.readyEmptyRooms,
+        capacity: activeCap,
+        readyCapacity: k.readyCapacity,
+        designCapacity: k.designCapacity,
+        occupied: k.totalWorkers,
+        vacant: activeVacant,
+        overflow: k.overflow,
+        fillRate: activeCap > 0 ? k.totalWorkers / activeCap : 0,
+      };
+    });
+  }, [systemMetrics.ktxBreakdown, capacityMode]);
+  const totalVacant = capacityMode === 'design' ? systemMetrics.designVacantSpots : systemMetrics.actualVacantSpots;
 
   const filteredBuildingCount = systemMetrics.buildingCount;
   const filteredRoomCount = systemMetrics.roomCount;
-  const filteredCapacity = systemMetrics.capacity;
+  const filteredCapacity = capacityMode === 'design' ? systemMetrics.designCapacity : systemMetrics.readyCapacity;
   const filteredWithRoom = systemMetrics.workersWithRoom;
-  const filteredFillRate = systemMetrics.fillRate;
+  const filteredFillRate = capacityMode === 'design' ? systemMetrics.designFillRate : systemMetrics.actualFillRate;
   const filteredTotal = systemMetrics.selectedWorkersCount;
 
   const missingData = useMemo(() => filteredWorkers.filter(w => !w.day || !w.phongSo).length, [filteredWorkers]);
@@ -1633,9 +1698,19 @@ export default function OccupancyDashboardPage() {
   const kpiBuildings = selectedKTX === 'all' ? totalBuildingsAll : filteredBuildingCount;
   const kpiRooms = selectedKTX === 'all' ? totalRoomsAll : filteredRoomCount;
   const kpiCapacity = selectedKTX === 'all' ? totalCapacityAll : filteredCapacity;
+  const kpiDesignCapacity = systemMetrics.designCapacity;
+  const kpiReadyCapacity = systemMetrics.readyCapacity;
+  const kpiPendingCapacity = systemMetrics.pendingCapacity;
+  const kpiReadyRooms = systemMetrics.readyRooms;
+  const kpiUninstalledRooms = systemMetrics.uninstalledRooms;
+  const kpiReadyEmptyRooms = systemMetrics.readyEmptyRooms;
   const kpiFillRate = selectedKTX === 'all' ? fillRateAll : filteredFillRate;
+  const kpiDesignFillRate = systemMetrics.designFillRate;
+  const kpiActualFillRate = systemMetrics.actualFillRate;
   const kpiWithRoom = selectedKTX === 'all' ? workersWithRoom.length : filteredWithRoom;
   const kpiVacant = selectedKTX === 'all' ? totalVacant : Math.max(0, filteredCapacity - filteredWithRoom);
+  const kpiReadyVacant = systemMetrics.actualVacantSpots;
+  const kpiDesignVacant = systemMetrics.designVacantSpots;
 
   const scopedFacilities = useMemo(
     () =>
@@ -1747,33 +1822,50 @@ export default function OccupancyDashboardPage() {
         const bKey = `${ktx}||${b}`;
         const rooms = heatmapIndex.buildingRoomsSortedMap.get(bKey) || [];
         const bWorkers = heatmapIndex.buildingWorkersMap.get(bKey) || [];
-        let cap = 0;
+        let readyCap = 0;
+        let designCap = 0;
+        let readyRooms = 0;
+        let uninstalledRooms = 0;
         let empty = 0;
+        let readyEmpty = 0;
         let overflow = 0;
         for (const r of rooms) {
           const normR = normalizeRoomLabel(r);
           const cnt = (heatmapIndex.roomWorkersMap.get(`${bKey}||${normR}`) || []).length;
           const rCap = resolveRoomCapacity(capacities, ktx, b, r, DEFAULT_ROOM_CAPACITY);
-          cap += rCap;
+          readyCap += rCap;
+          designCap += resolveDesignRoomCapacity(rCap);
+          if (rCap > 0) {
+            readyRooms++;
+            if (cnt === 0) readyEmpty++;
+          } else {
+            uninstalledRooms++;
+          }
           if (cnt === 0) empty++;
           if (cnt > rCap) overflow += cnt - rCap;
         }
         const occupied = bWorkers.length;
+        const activeCap = capacityMode === 'design' ? designCap : readyCap;
         rows.push({
           ktx,
           building: b,
           rooms: rooms.length,
+          readyRooms,
+          uninstalledRooms,
           emptyRooms: empty,
+          readyEmptyRooms: readyEmpty,
           occupied,
-          capacity: cap,
-          vacant: Math.max(0, cap - occupied),
+          capacity: activeCap,
+          readyCapacity: readyCap,
+          designCapacity: designCap,
+          vacant: Math.max(0, activeCap - occupied),
           overflow,
-          fillRate: cap > 0 ? occupied / cap : 0,
+          fillRate: activeCap > 0 ? occupied / activeCap : 0,
         });
       }
     }
     return rows;
-  }, [ktxListForGrid, heatmapIndex, capacities]);
+  }, [ktxListForGrid, heatmapIndex, capacities, capacityMode]);
 
   const dailyBriefingData = useMemo<DailyBriefingInput>(() => {
     const activeScopedWorkers = filteredWorkers.filter(
@@ -1793,21 +1885,35 @@ export default function OccupancyDashboardPage() {
         const bKey = `${ktx}||${b}`;
         const rooms = heatmapIndex.buildingRoomsSortedMap.get(bKey) || [];
         const bWorkers = heatmapIndex.buildingWorkersMap.get(bKey) || [];
-        let cap = 0;
+        let readyCap = 0;
+        let designCap = 0;
         let empty = 0;
+        let readyEmpty = 0;
+        let uninstalled = 0;
         for (const r of rooms) {
           const normR = normalizeRoomLabel(r);
           const cnt = (heatmapIndex.roomWorkersMap.get(`${bKey}||${normR}`) || []).length;
-          cap += resolveRoomCapacity(capacities, ktx, b, r, DEFAULT_ROOM_CAPACITY);
+          const rCap = resolveRoomCapacity(capacities, ktx, b, r, DEFAULT_ROOM_CAPACITY);
+          readyCap += rCap;
+          designCap += resolveDesignRoomCapacity(rCap);
+          if (rCap > 0) {
+            if (cnt === 0) readyEmpty++;
+          } else {
+            uninstalled++;
+          }
           if (cnt === 0) empty++;
         }
         const staffNames = getAssignedStaffNamesForBlock(blockAssignments, ktx, b);
         buildingStats.push({
           day: ktxListForGrid.length > 1 ? `${ktx} · ${b}` : b,
           workers: bWorkers.length,
-          capacity: cap,
+          capacity: capacityMode === 'design' ? designCap : readyCap,
+          readyCapacity: readyCap,
+          designCapacity: designCap,
           rooms: rooms.length,
           emptyRooms: empty,
+          readyEmptyRooms: readyEmpty,
+          uninstalledRooms: uninstalled,
           staffName: staffNames.length > 0 ? staffNames.join(', ') : undefined,
         });
       }
@@ -1817,8 +1923,14 @@ export default function OccupancyDashboardPage() {
       ktxLabel: selectedKTX === 'all' ? (allKTX[0] || 'KTX Phước Vĩnh Tây') : selectedKTX,
       totalWorkers: kpiWorkers,
       totalCapacity: kpiCapacity,
+      readyCapacity: kpiReadyCapacity,
+      designCapacity: kpiDesignCapacity,
+      capacityMode,
       totalRooms: kpiRooms,
+      readyRooms: kpiReadyRooms,
+      uninstalledRooms: kpiUninstalledRooms,
       emptyRooms: systemMetrics.emptyRooms,
+      readyEmptyRooms: kpiReadyEmptyRooms,
       overloadedRooms,
       maleWorkers: genderStats.male,
       femaleWorkers: genderStats.female,
@@ -1841,11 +1953,17 @@ export default function OccupancyDashboardPage() {
     ktxListForGrid,
     heatmapIndex,
     capacities,
+    capacityMode,
     selectedKTX,
     allKTX,
     kpiWorkers,
     kpiCapacity,
+    kpiReadyCapacity,
+    kpiDesignCapacity,
     kpiRooms,
+    kpiReadyRooms,
+    kpiUninstalledRooms,
+    kpiReadyEmptyRooms,
     systemMetrics.emptyRooms,
     overloadedRooms,
     genderStats.male,
@@ -2121,15 +2239,69 @@ export default function OccupancyDashboardPage() {
                     <span className="text-xs sm:text-lg font-bold text-mu">P</span>
                   </span>
                 }
-                sub={`Sức chứa: ${kpiCapacity.toLocaleString('vi-VN')} chỗ`}
+                sub={
+                  kpiUninstalledRooms > 0
+                    ? capacityMode === 'design'
+                      ? `Thiết kế: ${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ · Khả dụng: ${kpiReadyCapacity.toLocaleString('vi-VN')} (${kpiReadyRooms}P)`
+                      : `Khả dụng: ${kpiReadyCapacity.toLocaleString('vi-VN')} chỗ (${kpiReadyRooms}P) · Thiết kế: ${kpiDesignCapacity.toLocaleString('vi-VN')}`
+                    : `Sức chứa: ${kpiCapacity.toLocaleString('vi-VN')} chỗ`
+                }
                 icon={LayoutGrid}
                 tone="slate"
                 bottomInfo={
-                  <div className="flex items-center justify-between text-[11px] sm:text-xs text-mu font-medium gap-1">
-                    <span className="truncate">Định mức:</span>
-                    <span className="text-lnk font-semibold font-tabular shrink-0">
-                      Theo giường thực tế
-                    </span>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-1.5 text-[11px] sm:text-xs">
+                      <div
+                        className="inline-flex items-center p-0.5 rounded-lg bg-act border border-bdr2"
+                        role="group"
+                        aria-label="Chế độ tính công suất"
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleChangeCapacityMode('design');
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                            capacityMode === 'design'
+                              ? 'bg-pri text-white shadow-sm'
+                              : 'text-mu hover:text-tx'
+                          }`}
+                          title={`Tính theo định mức chuẩn ${DEFAULT_ROOM_CAPACITY} chỗ/phòng (${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ)`}
+                        >
+                          Định mức 20/P
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleChangeCapacityMode('actual');
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                            capacityMode === 'actual'
+                              ? 'bg-pri text-white shadow-sm'
+                              : 'text-mu hover:text-tx'
+                          }`}
+                          title={`Tính theo số giường thực tế đã lắp ở CSVC (${kpiReadyCapacity.toLocaleString('vi-VN')} chỗ)`}
+                        >
+                          Giường CSVC
+                        </button>
+                      </div>
+                      {kpiUninstalledRooms > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRoomFilterMode('uninstalled');
+                            setDashboardTab('heatmap');
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md tint-wn border border-wn/40 text-wn text-[10px] font-bold font-tabular hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+                          title={`Bấm để xem ${kpiUninstalledRooms} phòng đang 0 giường (thiếu ${kpiPendingCapacity.toLocaleString('vi-VN')} chỗ so với thiết kế)`}
+                        >
+                          {kpiUninstalledRooms}P 0G (-{kpiPendingCapacity})
+                        </button>
+                      )}
+                    </div>
                   </div>
                 }
               />
@@ -2139,7 +2311,13 @@ export default function OccupancyDashboardPage() {
               <ExecutiveKPICard
                 label="Tỷ Lệ Lấp Đầy"
                 value={<AnimatedNumber value={kpiFillRate} format={n => `${Math.round(n)}%`} />}
-                sub={`${kpiWithRoom.toLocaleString('vi-VN')}/${kpiCapacity.toLocaleString('vi-VN')} đang ở · Trống ${kpiVacant.toLocaleString('vi-VN')} chỗ`}
+                sub={
+                  kpiUninstalledRooms > 0
+                    ? capacityMode === 'design'
+                      ? `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiDesignCapacity.toLocaleString('vi-VN')} thiết kế · Trống ${kpiDesignVacant.toLocaleString('vi-VN')} (${kpiReadyVacant.toLocaleString('vi-VN')} sẵn sàng)`
+                      : `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiReadyCapacity.toLocaleString('vi-VN')} khả dụng · Trống ${kpiReadyVacant.toLocaleString('vi-VN')} (${kpiDesignVacant.toLocaleString('vi-VN')} thiết kế)`
+                    : `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiCapacity.toLocaleString('vi-VN')} đang ở · Trống ${kpiVacant.toLocaleString('vi-VN')} chỗ`
+                }
                 icon={Layers}
                 tone="teal"
                 rightVisual={
@@ -2149,9 +2327,21 @@ export default function OccupancyDashboardPage() {
                 }
                 bottomInfo={
                   <div className="w-full space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] sm:text-xs">
-                      <span className="text-mu font-medium">Tiến độ lấp đầy</span>
-                      <span className="text-ok font-bold font-tabular">{kpiFillRate}% công suất</span>
+                    <div className="flex items-center justify-between text-[11px] sm:text-xs gap-1">
+                      <span className="text-mu font-medium truncate">
+                        {kpiUninstalledRooms > 0
+                          ? capacityMode === 'design'
+                            ? 'Đối chiếu khả dụng (CSVC):'
+                            : 'Đối chiếu thiết kế (20/P):'
+                          : 'Tiến độ lấp đầy'}
+                      </span>
+                      <span className="text-ok font-bold font-tabular whitespace-nowrap shrink-0">
+                        {kpiUninstalledRooms > 0
+                          ? capacityMode === 'design'
+                            ? `${kpiActualFillRate}% (${kpiWithRoom}/${kpiReadyCapacity})`
+                            : `${kpiDesignFillRate}% (${kpiWithRoom}/${kpiDesignCapacity})`
+                          : `${kpiFillRate}% công suất`}
+                      </span>
                     </div>
                     <div className="w-full h-1.5 bg-bdr rounded-full overflow-hidden">
                       <div
@@ -2204,8 +2394,9 @@ export default function OccupancyDashboardPage() {
               className="col-span-2 sm:col-span-1"
               icon={XCircle}
               tone="slate"
-              label="Phòng Trống (0 người)"
-              value={`${systemMetrics.emptyRooms} phòng`}
+              label={kpiUninstalledRooms > 0 ? 'Phòng Trống Sẵn Sàng' : 'Phòng Trống (0 người)'}
+              value={`${kpiUninstalledRooms > 0 ? kpiReadyEmptyRooms : systemMetrics.emptyRooms} phòng`}
+              sub={kpiUninstalledRooms > 0 ? `+${kpiUninstalledRooms}P chưa lắp giường` : undefined}
               onClick={() => {
                 setRoomFilterMode('empty');
                 setDashboardTab('heatmap');
@@ -2256,6 +2447,7 @@ export default function OccupancyDashboardPage() {
             <KtxOccupancyBreakdown
               items={ktxOccupancy}
               selectedKtx={selectedKTX}
+              capacityMode={capacityMode}
               onSelectKtx={(ktx) => {
                 setSelectedKTX(ktx);
                 setSelectedBuilding(null);
@@ -2290,7 +2482,7 @@ export default function OccupancyDashboardPage() {
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-tx">Mở Sơ Đồ Phòng Trực Quan (Heatmap)</p>
                   <p className="text-xs text-mu mt-0.5 truncate">
-                    {kpiRooms} phòng · {systemMetrics.emptyRooms} trống · {overloadedRooms} quá tải · Đổi Nam/Nữ & in cửa phòng
+                    {kpiRooms} phòng · {kpiUninstalledRooms > 0 ? `${kpiReadyEmptyRooms} trống sẵn · ${kpiUninstalledRooms} chưa lắp giường` : `${systemMetrics.emptyRooms} trống`} · {overloadedRooms} quá tải · Đổi Nam/Nữ &amp; in cửa phòng
                   </p>
                 </div>
               </div>
@@ -2572,8 +2764,16 @@ export default function OccupancyDashboardPage() {
                   onChange={setRoomFilterMode}
                   tabs={[
                     { id: 'all', label: 'Tất cả', count: systemMetrics.roomCount, tone: 'default' },
+                    {
+                      id: 'empty',
+                      label: kpiUninstalledRooms > 0 ? 'Trống sẵn sàng' : 'Trống',
+                      count: kpiUninstalledRooms > 0 ? kpiReadyEmptyRooms : systemMetrics.emptyRooms,
+                      tone: 'muted',
+                    },
+                    ...(kpiUninstalledRooms > 0
+                      ? [{ id: 'uninstalled' as const, label: 'Chưa lắp giường', count: kpiUninstalledRooms, tone: 'warning' as const }]
+                      : []),
                     { id: 'overloaded', label: 'Quá tải', count: overloadedRooms > 0 ? overloadedRooms : undefined, tone: 'danger' },
-                    { id: 'empty', label: 'Trống', count: systemMetrics.emptyRooms, tone: 'muted' },
                   ]}
                 />
 
@@ -2794,10 +2994,10 @@ export default function OccupancyDashboardPage() {
                           const buildingWorkers = heatmapIndex.buildingWorkersMap.get(bKey) || [];
                           const allRooms = heatmapIndex.buildingRoomsSortedMap.get(bKey) || [];
 
-                          const totalCap = allRooms.reduce(
-                            (sum, room) => sum + resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY),
-                            0
-                          );
+                          const totalCap = allRooms.reduce((sum, room) => {
+                            const rCap = resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY);
+                            return sum + (capacityMode === 'design' ? resolveDesignRoomCapacity(rCap) : rCap);
+                          }, 0);
                           const occupancyPct = totalCap > 0 ? buildingWorkers.length / totalCap : 0;
                           const barColor = occupancyPct > 1 ? 'bg-dgr' : occupancyPct >= 1 ? 'bg-wn' : occupancyPct >= 0.5 ? 'bg-ok2' : 'bg-pri2';
 
@@ -2814,7 +3014,13 @@ export default function OccupancyDashboardPage() {
                             displayRooms = allRooms.filter(room => {
                               const normR = normalizeRoomLabel(room);
                               const count = (heatmapIndex.roomWorkersMap.get(`${bKey}||${normR}`) || []).length;
-                              return count === 0;
+                              const cap = resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY);
+                              return count === 0 && (kpiUninstalledRooms > 0 ? cap > 0 : true);
+                            });
+                          } else if (roomFilterMode === 'uninstalled') {
+                            displayRooms = allRooms.filter(room => {
+                              const cap = resolveRoomCapacity(capacities, ktx, building, room, DEFAULT_ROOM_CAPACITY);
+                              return cap <= 0;
                             });
                           }
 

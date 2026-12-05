@@ -166,12 +166,95 @@ export async function cascadeRenameRooms(
   let updatedUnits = 0;
   let updatedReservations = 0;
   let updatedTickets = 0;
+  let usedAtomicRpc = false;
 
-  // ── 2. Two-phase move of `beds` BEFORE updating `facilities` ───────────────
-  // Doing `beds` first prevents `facilities_seed_beds_trigger` from clashing with
-  // occupied/maintenance beds being shifted onto a newly freed room number.
+  // ── 1B. Try atomic server-side 6-table cascade RPC first (Phase 2 upgrade) ─
+  try {
+    const rpcPayload = cleanedOps.map(op => ({
+      facility_id: op.facilityId,
+      ktx: op.ktx,
+      day: op.day,
+      old_name: op.oldName,
+      new_name: op.newName,
+      new_room_type: op.newRoomType ?? null,
+    }));
+
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc('rename_rooms_cascade_atomic', {
+      p_ops: rpcPayload,
+    });
+
+    if (!rpcErr && rpcRes && (rpcRes as { ok?: boolean }).ok) {
+      const stats = rpcRes as {
+        updated_beds?: number;
+        updated_workers?: number;
+        updated_units?: number;
+        updated_reservations?: number;
+        updated_tickets?: number;
+      };
+      updatedBeds = Number(stats.updated_beds ?? 0);
+      updatedWorkers = Number(stats.updated_workers ?? 0);
+      updatedUnits = Number(stats.updated_units ?? 0);
+      updatedReservations = Number(stats.updated_reservations ?? 0);
+      updatedTickets = Number(stats.updated_tickets ?? 0);
+      usedAtomicRpc = true;
+    } else if (rpcErr) {
+      const code = String((rpcErr as { code?: string }).code || '').toUpperCase();
+      const msg = String(rpcErr.message || '').toLowerCase();
+      const rpcMissing =
+        code === '42883' ||
+        code === 'PGRST202' ||
+        msg.includes('could not find the function') ||
+        msg.includes('does not exist');
+      if (!rpcMissing) {
+        throw new Error(rpcErr.message || 'Lỗi đổi tên phòng đồng bộ trên máy chủ.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.toLowerCase().includes('does not exist')) {
+      throw err;
+    }
+  }
+
+  // Always keep localStorage room gender keys synchronized cleanly
+  if (usedAtomicRpc && opsByGroupAndOldNorm.size > 0) {
+    const localGenderMap = loadSavedRoomGenderMap();
+    let localGenderChanged = false;
+    for (const [groupKey, oldNormMap] of opsByGroupAndOldNorm.entries()) {
+      const [ktx, day] = groupKey.split('||');
+      const remappedGenderEntries: Array<[string, 'male' | 'female' | 'auto']> = [];
+      const keysToDelete: string[] = [];
+      for (const [k, v] of Object.entries(localGenderMap)) {
+        const parts = k.split('||');
+        if (parts.length !== 3) continue;
+        const [gk, gd, gp] = parts;
+        if (gk.trim() !== ktx || gd.trim() !== day) continue;
+        const matchedOp = oldNormMap.get(normalizeRoomLabel(gp));
+        if (matchedOp) {
+          keysToDelete.push(k);
+          remappedGenderEntries.push([
+            `${ktx}||${day}||${formatWorkerRoomValue(gp, matchedOp.newName)}`,
+            v,
+          ]);
+        }
+      }
+      if (keysToDelete.length > 0) {
+        keysToDelete.forEach(k => delete localGenderMap[k]);
+        remappedGenderEntries.forEach(([k, v]) => {
+          localGenderMap[k] = v;
+        });
+        localGenderChanged = true;
+      }
+    }
+    if (localGenderChanged) {
+      saveRoomGenderMap(localGenderMap);
+    }
+  }
+
+  // ── 2. Legacy client-side 2-phase move of `beds` BEFORE updating `facilities`
+  // Only executes when atomic RPC is not yet installed on Supabase.
   const staleOldNormsToCleanByGroup = new Map<string, Set<string>>();
 
+  if (!usedAtomicRpc) {
   for (const [groupKey, oldNormMap] of opsByGroupAndOldNorm.entries()) {
     const [ktx, day] = groupKey.split('||');
     const newNormSet = new Set(
@@ -512,6 +595,7 @@ export async function cascadeRenameRooms(
       }
     }
   }
+  } // end if (!usedAtomicRpc)
 
   // ── 8. Remap sentinel JSON maps (`ktx3dLabels` & `bunkOverrides`) ──────────
   if (normChangeOps.length > 0) {

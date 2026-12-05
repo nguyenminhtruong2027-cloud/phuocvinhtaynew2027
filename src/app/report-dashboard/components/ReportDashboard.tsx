@@ -14,7 +14,15 @@ import { exportMultiSheetExcel } from '@/lib/exportExcel';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { Worker, DEFAULT_ROOM_CAPACITY, getUniqueBuildings, getUniqueRooms } from '@/data/workers';
-import { computeSystemMetrics, getActiveKtxList } from '@/lib/systemMetrics';
+import {
+  computeSystemMetrics,
+  getActiveKtxList,
+  loadCapacityMode,
+  saveCapacityMode,
+  resolveDesignRoomCapacity,
+  CAPACITY_MODE_EVENT,
+  type CapacityMode,
+} from '@/lib/systemMetrics';
 import {
   buildRoomCapacityMapFromFacilities,
   fetchFacilitiesList,
@@ -155,8 +163,24 @@ export default function ReportDashboard() {
 
   // ── Tổng quan filters ──
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [capacityMode, setCapacityMode] = useState<CapacityMode>(() => loadCapacityMode());
   const set = (key: keyof FilterState, val: string) =>
     setFilters(prev => ({ ...prev, [key]: val }));
+
+  const handleChangeCapacityMode = useCallback((mode: CapacityMode) => {
+    setCapacityMode(mode);
+    saveCapacityMode(mode);
+  }, []);
+
+  useEffect(() => {
+    const syncMode = () => setCapacityMode(loadCapacityMode());
+    window.addEventListener(CAPACITY_MODE_EVENT, syncMode);
+    window.addEventListener('storage', syncMode);
+    return () => {
+      window.removeEventListener(CAPACITY_MODE_EVENT, syncMode);
+      window.removeEventListener('storage', syncMode);
+    };
+  }, []);
 
   // ── Go-live baseline config ──
   const [baselineConfig, setBaselineConfig] = useState<FluctuationBaselineConfig>(() =>
@@ -643,7 +667,10 @@ export default function ReportDashboard() {
 
     const bPairSet = new Set<string>();
     const rKeySet = new Set<string>();
-    let capacity = 0;
+    let readyCapacity = 0;
+    let designCapacity = 0;
+    let readyRooms = 0;
+    let uninstalledRooms = 0;
 
     activeFacilities.forEach(f => {
       const fk = (f.ktx ?? '').trim();
@@ -657,7 +684,11 @@ export default function ReportDashboard() {
       const rKey = `${fk}||${fb}||${normalizeRoomLabel(fr)}`;
       if (!rKeySet.has(rKey)) {
         rKeySet.add(rKey);
-        capacity += getRoomCap(fk, fb, fr);
+        const cap = getRoomCap(fk, fb, fr);
+        readyCapacity += cap;
+        designCapacity += resolveDesignRoomCapacity(cap);
+        if (cap > 0) readyRooms++;
+        else uninstalledRooms++;
       }
     });
 
@@ -672,21 +703,31 @@ export default function ReportDashboard() {
         const rKey = `${wk}||${wb}||${normalizeRoomLabel(wr)}`;
         if (!rKeySet.has(rKey) && !hiddenOrFunctionalKeys.has(rKey)) {
           rKeySet.add(rKey);
-          capacity += getRoomCap(wk, wb, wr);
+          const cap = getRoomCap(wk, wb, wr);
+          readyCapacity += cap;
+          designCapacity += resolveDesignRoomCapacity(cap);
+          if (cap > 0) readyRooms++;
+          else uninstalledRooms++;
         }
       }
     });
 
     const buildingCount = bPairSet.size;
     const roomCount = rKeySet.size;
+    const capacity = capacityMode === 'design' ? designCapacity : readyCapacity;
     const fillRate = capacity > 0 ? Math.round((workersWithRoom / capacity) * 100) : 0;
+    const readyFillRate = readyCapacity > 0 ? Math.round((workersWithRoom / readyCapacity) * 100) : 0;
+    const designFillRate = designCapacity > 0 ? Math.round((workersWithRoom / designCapacity) * 100) : 0;
 
     return {
       total, male, female, xd, me, vincons, otherUnit,
       tamTruRegistered, tamTruUnregistered, tamTruOverdue, topContractors,
-      buildingCount, roomCount, capacity, fillRate, workersWithRoom, missingData
+      buildingCount, roomCount, readyRooms, uninstalledRooms,
+      capacity, readyCapacity, designCapacity,
+      fillRate, readyFillRate, designFillRate,
+      workersWithRoom, missingData
     };
-  }, [filtered, activeFacilities, facilitiesList, filters.ktx, filters.building, filters.room, getRoomCap]);
+  }, [filtered, activeFacilities, facilitiesList, filters.ktx, filters.building, filters.room, getRoomCap, capacityMode]);
 
   const dailyBriefingData = useMemo<DailyBriefingInput>(() => {
     const scopeKtx = filters.ktx !== 'all' ? filters.ktx : (activeKtxList[0] || 'KTX Phước Vĩnh Tây');
@@ -732,9 +773,24 @@ export default function ReportDashboard() {
       }
     }
 
-    const byDay = new Map<string, { workers: number; capacity: number; rooms: number; emptyRooms: number }>();
-    let totalCapacity = 0;
+    const byDay = new Map<
+      string,
+      {
+        workers: number;
+        readyCapacity: number;
+        designCapacity: number;
+        rooms: number;
+        emptyRooms: number;
+        readyEmptyRooms: number;
+        uninstalledRooms: number;
+      }
+    >();
+    let totalReadyCapacity = 0;
+    let totalDesignCapacity = 0;
+    let readyRooms = 0;
+    let uninstalledRooms = 0;
     let emptyRooms = 0;
+    let readyEmptyRooms = 0;
     let overloadedRooms = 0;
     let facilityIssuesCount = 0;
 
@@ -747,16 +803,35 @@ export default function ReportDashboard() {
       if (hasFacilityIssueNote(f.ghi_chu)) facilityIssuesCount++;
 
       const cap = getRoomCap(fk, fd, fr);
+      const dCap = resolveDesignRoomCapacity(cap);
       const occ = occByRoom.get(`${fk}||${fd}||${fr}`) || 0;
-      totalCapacity += cap;
+      totalReadyCapacity += cap;
+      totalDesignCapacity += dCap;
+      if (cap > 0) {
+        readyRooms++;
+        if (occ === 0) readyEmptyRooms++;
+      } else {
+        uninstalledRooms++;
+      }
       if (occ === 0) emptyRooms++;
       if (occ > cap) overloadedRooms++;
 
-      const cur = byDay.get(fd) || { workers: 0, capacity: 0, rooms: 0, emptyRooms: 0 };
+      const cur = byDay.get(fd) || {
+        workers: 0,
+        readyCapacity: 0,
+        designCapacity: 0,
+        rooms: 0,
+        emptyRooms: 0,
+        readyEmptyRooms: 0,
+        uninstalledRooms: 0,
+      };
       cur.workers += occ;
-      cur.capacity += cap;
+      cur.readyCapacity += cap;
+      cur.designCapacity += dCap;
       cur.rooms += 1;
       if (occ === 0) cur.emptyRooms += 1;
+      if (cap > 0 && occ === 0) cur.readyEmptyRooms += 1;
+      if (cap <= 0) cur.uninstalledRooms += 1;
       byDay.set(fd, cur);
     }
 
@@ -765,17 +840,27 @@ export default function ReportDashboard() {
       .map(([day, st]) => ({
         day,
         workers: st.workers,
-        capacity: st.capacity,
+        capacity: capacityMode === 'design' ? st.designCapacity : st.readyCapacity,
+        readyCapacity: st.readyCapacity,
+        designCapacity: st.designCapacity,
         rooms: st.rooms,
         emptyRooms: st.emptyRooms,
+        readyEmptyRooms: st.readyEmptyRooms,
+        uninstalledRooms: st.uninstalledRooms,
       }));
 
     return {
       ktxLabel: scopeKtx,
       totalWorkers: scopedWorkers.length,
-      totalCapacity,
+      totalCapacity: capacityMode === 'design' ? totalDesignCapacity : totalReadyCapacity,
+      readyCapacity: totalReadyCapacity,
+      designCapacity: totalDesignCapacity,
+      capacityMode,
       totalRooms: scopedFacilities.length,
+      readyRooms,
+      uninstalledRooms,
       emptyRooms,
+      readyEmptyRooms,
       overloadedRooms,
       maleWorkers: maleW,
       femaleWorkers: femaleW,
@@ -789,25 +874,43 @@ export default function ReportDashboard() {
       pendingCheckoutsCount: supportCounts.pendingCheckouts,
       buildingStats,
     };
-  }, [filters.ktx, activeKtxList, workers, activeFacilities, getRoomCap, todayFluctuation, supportCounts, baselineConfig.baselineDate]);
+  }, [filters.ktx, activeKtxList, workers, activeFacilities, getRoomCap, todayFluctuation, supportCounts, baselineConfig.baselineDate, capacityMode]);
 
   const ktxBreakdownCounts = useMemo(() => {
     const metrics = computeSystemMetrics(filtered, {}, 'all', [], getRoomCap, facilitiesList);
-    const map: Record<string, { total: number; male: number; female: number; rooms: number; capacity: number; fillRate: number }> = {};
+    const map: Record<
+      string,
+      {
+        total: number;
+        male: number;
+        female: number;
+        rooms: number;
+        uninstalledRooms: number;
+        capacity: number;
+        readyCapacity: number;
+        designCapacity: number;
+        fillRate: number;
+      }
+    > = {};
 
     metrics.ktxBreakdown.forEach(item => {
+      const activeCap = capacityMode === 'design' ? item.designCapacity : item.readyCapacity;
+      const activeRate = capacityMode === 'design' ? item.designFillRate : item.fillRate;
       map[item.ktx] = {
         total: item.totalWorkers,
         male: item.male,
         female: item.female,
         rooms: item.totalRooms,
-        capacity: item.capacity,
-        fillRate: item.fillRate,
+        uninstalledRooms: item.uninstalledRooms,
+        capacity: activeCap,
+        readyCapacity: item.readyCapacity,
+        designCapacity: item.designCapacity,
+        fillRate: activeRate,
       };
     });
 
     return map;
-  }, [filtered, getRoomCap, facilitiesList]);
+  }, [filtered, getRoomCap, facilitiesList, capacityMode]);
 
   const handleExportOverview = useCallback(() => {
     if (filtered.length === 0 && activeKtxList.length === 0) {
@@ -816,14 +919,26 @@ export default function ReportDashboard() {
     }
 
     const ktxSummaryRows = activeKtxList.map((ktx, idx) => {
-      const d = ktxBreakdownCounts[ktx] || { total: 0, male: 0, female: 0, rooms: 0, capacity: 0, fillRate: 0 };
+      const d = ktxBreakdownCounts[ktx] || {
+        total: 0,
+        male: 0,
+        female: 0,
+        rooms: 0,
+        uninstalledRooms: 0,
+        capacity: 0,
+        readyCapacity: 0,
+        designCapacity: 0,
+        fillRate: 0,
+      };
       const registeredCount = filtered.filter(w => (w.ktx ?? '').trim() === ktx && w.tamTruStatus === 'registered').length;
       const unregisteredCount = Math.max(0, d.total - registeredCount);
       return {
         'STT': idx + 1,
         'Khu KTX': ktx,
         'Số phòng': d.rooms,
-        'Sức chứa (chỗ)': d.capacity,
+        'Phòng chưa lắp giường': d.uninstalledRooms,
+        'Sức chứa thiết kế (chỗ)': d.designCapacity,
+        'Sức chứa khả dụng (chỗ)': d.readyCapacity,
         'Tổng đang ở': d.total,
         'Tỷ lệ lấp đầy (%)': `${d.fillRate}%`,
         'Nam': d.male,
@@ -837,7 +952,9 @@ export default function ReportDashboard() {
       'STT': '' as any,
       'Khu KTX': 'TỔNG THEO BỘ LỌC',
       'Số phòng': stats.roomCount,
-      'Sức chứa (chỗ)': stats.capacity,
+      'Phòng chưa lắp giường': stats.uninstalledRooms,
+      'Sức chứa thiết kế (chỗ)': stats.designCapacity,
+      'Sức chứa khả dụng (chỗ)': stats.readyCapacity,
       'Tổng đang ở': stats.total,
       'Tỷ lệ lấp đầy (%)': `${stats.fillRate}%`,
       'Nam': stats.male,
@@ -1132,6 +1249,30 @@ export default function ReportDashboard() {
                   </select>
                 </div>
 
+                <div className="flex flex-col gap-1 min-w-[165px]">
+                  <label className="text-xs font-bold text-mu uppercase tracking-wider">Công suất tính theo</label>
+                  <div className="inline-flex items-center p-0.5 rounded-xl bg-act border border-bdr h-[34px]">
+                    <button
+                      type="button"
+                      onClick={() => handleChangeCapacityMode('design')}
+                      className={`flex-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        capacityMode === 'design' ? 'bg-pri text-white shadow-sm' : 'text-mu hover:text-tx'
+                      }`}
+                    >
+                      Định mức 20/P
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChangeCapacityMode('actual')}
+                      className={`flex-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        capacityMode === 'actual' ? 'bg-pri text-white shadow-sm' : 'text-mu hover:text-tx'
+                      }`}
+                    >
+                      Giường CSVC
+                    </button>
+                  </div>
+                </div>
+
                 {hasActiveFilter && (
                   <button
                     onClick={() => setFilters(DEFAULT_FILTERS)}
@@ -1156,24 +1297,37 @@ export default function ReportDashboard() {
                 </div>
               </div>
 
-              <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl flex items-center justify-between">
-                <div>
+              <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl flex items-center justify-between gap-2">
+                <div className="min-w-0">
                   <p className="text-xs font-bold text-mu uppercase tracking-wider">SỐ DÃY / PHÒNG</p>
                   <h3 className="text-3xl font-extrabold text-tx font-tabular mt-1">{stats.buildingCount} / {stats.roomCount}</h3>
-                  <p className="text-xs text-mu mt-1">Sức chứa: {stats.capacity} chỗ</p>
+                  <p className="text-xs text-mu mt-1">
+                    {stats.uninstalledRooms > 0
+                      ? capacityMode === 'design'
+                        ? `Thiết kế: ${stats.designCapacity.toLocaleString('vi-VN')} · Khả dụng: ${stats.readyCapacity.toLocaleString('vi-VN')} (${stats.uninstalledRooms}P 0G)`
+                        : `Khả dụng: ${stats.readyCapacity.toLocaleString('vi-VN')} · Thiết kế: ${stats.designCapacity.toLocaleString('vi-VN')} (${stats.uninstalledRooms}P 0G)`
+                      : `Sức chứa: ${stats.capacity.toLocaleString('vi-VN')} chỗ`}
+                  </p>
                 </div>
-                <div className="w-13 h-13 rounded-2xl bg-bdg border border-bdr2 text-lnk flex items-center justify-center p-3">
+                <div className="w-13 h-13 rounded-2xl bg-bdg border border-bdr2 text-lnk flex items-center justify-center p-3 shrink-0">
                   <LayoutGrid className="w-6 h-6" />
                 </div>
               </div>
 
-              <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl flex items-center justify-between">
-                <div>
+              <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl flex items-center justify-between gap-2">
+                <div className="min-w-0">
                   <p className="text-xs font-bold text-mu uppercase tracking-wider">TỶ LỆ LẤP ĐẦY</p>
                   <h3 className="text-3xl font-extrabold text-ok font-tabular mt-1">{stats.fillRate}%</h3>
-                  <p className="text-xs text-mu mt-1">{stats.workersWithRoom}/{stats.capacity} chỗ đã dùng</p>
+                  <p className="text-xs text-mu mt-1">
+                    {stats.workersWithRoom.toLocaleString('vi-VN')}/{stats.capacity.toLocaleString('vi-VN')} chỗ
+                    {stats.uninstalledRooms > 0
+                      ? capacityMode === 'design'
+                        ? ` · Khả dụng ${stats.readyFillRate}%`
+                        : ` · Thiết kế ${stats.designFillRate}%`
+                      : ' đã dùng'}
+                  </p>
                 </div>
-                <div className="w-13 h-13 rounded-2xl bg-okbg border border-bdr2 text-ok flex items-center justify-center p-3">
+                <div className="w-13 h-13 rounded-2xl bg-okbg border border-bdr2 text-ok flex items-center justify-center p-3 shrink-0">
                   <Percent className="w-6 h-6" />
                 </div>
               </div>
