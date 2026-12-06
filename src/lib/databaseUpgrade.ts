@@ -48,6 +48,15 @@ export interface DatabaseHealthAuditReport {
     rename_cascade_rpc_ready?: boolean;
     trigram_search_ready?: boolean;
     housekeeping_ready?: boolean;
+    // Phase 3 checks
+    stay_history_trigger_fixed?: boolean;
+    cron_snapshot_fixed?: boolean;
+    legacy_rls_cleaned?: boolean;
+    shift_handover_hardened?: boolean;
+    storage_anon_insert_blocked?: boolean;
+    phase3_atomic_rpcs_ready?: boolean;
+    cccd_tamtru_schema_ready?: boolean;
+    retention_cleanup_ready?: boolean;
   };
   indexes: AuditedIndexStatus[];
   integrity: {
@@ -67,7 +76,72 @@ export interface DatabaseHealthAuditReport {
     shift_handovers: number;
     audit_logs: number;
     maintenance_tickets: number;
+    tam_tru_batches?: number;
   };
+  legal_alerts?: LegalExpiryAlertsSummary | null;
+}
+
+export interface LegalUrgentItem {
+  id: string;
+  ho_va_ten: string;
+  ma_nv: string;
+  cccd: string;
+  ktx: string;
+  day: string;
+  phong_so: string;
+  cccd_ngay_het_han: string;
+  tam_tru_status: string;
+  tam_tru_het_han: string;
+  ngay_vao_ktx: string;
+  alert_type:
+    | 'tam_tru_expired'
+    | 'cccd_expired'
+    | 'tam_tru_overdue'
+    | 'tam_tru_expiring'
+    | 'cccd_expiring';
+}
+
+export interface LegalExpiryAlertsSummary {
+  generated_at: string;
+  today: string;
+  total_active_workers: number;
+  cccd_expired: number;
+  cccd_expiring_soon: number;
+  tam_tru_expired: number;
+  tam_tru_expiring_soon: number;
+  tam_tru_unregistered_overdue: number;
+  tam_tru_unregistered_total: number;
+  batches_count: number;
+  urgent_items: LegalUrgentItem[];
+}
+
+export interface TamTruBatchRow {
+  id: string;
+  batch_code: string;
+  tam_tru_status: 'registered' | 'unregistered';
+  tam_tru_loai: 'tam_tru' | 'luu_tru';
+  ngay_dk: string;
+  het_han: string;
+  worker_count: number;
+  ktx_scope: string;
+  source_label: string;
+  notes: string;
+  submitted_by: string;
+  created_at: string;
+}
+
+export interface RetentionCleanupResult {
+  ok: boolean;
+  dry_run: boolean;
+  audit_days: number;
+  processed_qr_days: number;
+  audit_logs_affected: number;
+  registrations_affected: number;
+  checkouts_affected: number;
+  reservations_affected: number;
+  total_affected: number;
+  ran_at?: string;
+  error?: string;
 }
 
 export interface RepairBedSyncResult {
@@ -162,6 +236,9 @@ export const UPGRADE_MIGRATION_FILE =
 
 export const PHASE2_MIGRATION_FILE =
   'supabase/migrations/20261206000000_database_phase2_hardening_and_performance.sql';
+
+export const PHASE3_MIGRATION_FILE =
+  'supabase/migrations/20261208000000_database_phase3_integrity_and_tamtru.sql';
 
 export function isUpgradeRpcMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -378,5 +455,174 @@ export async function searchWorkerStayHistoryFast(
     usedServerTrigram: false,
     tableMissing: fallback.tableMissing,
     error: fallback.error,
+  };
+}
+
+export async function approveWorkerRegistrationAtomic(
+  registrationId: string,
+  workerId: string,
+  payload: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  rpcMissing: boolean;
+  error?: string;
+}> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('approve_worker_registration_atomic', {
+    p_registration_id: registrationId,
+    p_worker_id: workerId,
+    p_payload: payload,
+  });
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      return { ok: false, rpcMissing: true };
+    }
+    return { ok: false, rpcMissing: false, error: error.message };
+  }
+
+  const res = (data || {}) as { ok?: boolean; error?: string };
+  if (!res.ok) {
+    return { ok: false, rpcMissing: false, error: res.error || 'Duyệt hồ sơ thất bại.' };
+  }
+  return { ok: true, rpcMissing: false };
+}
+
+export async function bulkUpdateTamTruAtomic(params: {
+  workerIds: string[];
+  status: 'registered' | 'unregistered';
+  loai?: 'tam_tru' | 'luu_tru';
+  ngayDK?: string;
+  hetHan?: string;
+  maHoSo?: string;
+  sourceLabel?: string;
+  notes?: string;
+}): Promise<{
+  ok: boolean;
+  rpcMissing: boolean;
+  updatedCount?: number;
+  skippedCount?: number;
+  batchId?: string | null;
+  error?: string;
+}> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('bulk_update_tam_tru_atomic', {
+    p_worker_ids: params.workerIds,
+    p_status: params.status,
+    p_loai: params.loai ?? 'tam_tru',
+    p_ngay_dk: params.ngayDK ?? '',
+    p_het_han: params.hetHan ?? '',
+    p_ma_ho_so: params.maHoSo ?? '',
+    p_source_label: params.sourceLabel ?? '',
+    p_notes: params.notes ?? '',
+  });
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      return { ok: false, rpcMissing: true };
+    }
+    return { ok: false, rpcMissing: false, error: error.message };
+  }
+
+  const res = (data || {}) as {
+    ok?: boolean;
+    updated_count?: number;
+    skipped_count?: number;
+    batch_id?: string | null;
+    error?: string;
+  };
+  if (!res.ok) {
+    return { ok: false, rpcMissing: false, error: res.error || 'Cập nhật tạm trú hàng loạt thất bại.' };
+  }
+  return {
+    ok: true,
+    rpcMissing: false,
+    updatedCount: res.updated_count ?? params.workerIds.length,
+    skippedCount: res.skipped_count ?? 0,
+    batchId: res.batch_id ?? null,
+  };
+}
+
+export async function fetchTamTruBatches(limit = 40): Promise<{
+  data: TamTruBatchRow[];
+  tableMissing: boolean;
+  error?: string;
+}> {
+  const supabase = createClient();
+  const safeLimit = Math.min(Math.max(1, limit), 100);
+  const { data, error } = await supabase
+    .from('tam_tru_batches')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(safeLimit);
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      return { data: [], tableMissing: true };
+    }
+    return { data: [], tableMissing: false, error: error.message };
+  }
+
+  return {
+    data: (data || []) as TamTruBatchRow[],
+    tableMissing: false,
+  };
+}
+
+export async function fetchLegalExpiryAlertsSummary(
+  cccdWarnDays = 30,
+  tamtruWarnDays = 15,
+  unregisteredGraceDays = 7
+): Promise<{
+  summary: LegalExpiryAlertsSummary | null;
+  rpcMissing: boolean;
+  error?: string;
+}> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('get_legal_expiry_alerts_summary', {
+    p_cccd_warn_days: cccdWarnDays,
+    p_tamtru_warn_days: tamtruWarnDays,
+    p_unregistered_grace_days: unregisteredGraceDays,
+  });
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      return { summary: null, rpcMissing: true };
+    }
+    return { summary: null, rpcMissing: false, error: error.message };
+  }
+
+  return {
+    summary: (data || null) as LegalExpiryAlertsSummary | null,
+    rpcMissing: false,
+  };
+}
+
+export async function runDatabaseRetentionCleanup(
+  auditDays = 180,
+  processedQrDays = 120,
+  dryRun = true
+): Promise<{
+  result: RetentionCleanupResult | null;
+  rpcMissing: boolean;
+  error?: string;
+}> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('run_database_retention_cleanup', {
+    p_audit_days: auditDays,
+    p_processed_qr_days: processedQrDays,
+    p_dry_run: dryRun,
+  });
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      return { result: null, rpcMissing: true };
+    }
+    return { result: null, rpcMissing: false, error: error.message };
+  }
+
+  return {
+    result: (data || null) as RetentionCleanupResult | null,
+    rpcMissing: false,
   };
 }

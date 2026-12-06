@@ -25,6 +25,8 @@ import {
   HardDrive,
   Broom,
   Zap,
+  FileWarning,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -39,11 +41,14 @@ import {
   DatabaseStorageTelemetry,
   DailyOccupancySnapshot,
   WorkerStayHistoryRow,
+  RetentionCleanupResult,
   UPGRADE_MIGRATION_FILE,
   PHASE2_MIGRATION_FILE,
+  PHASE3_MIGRATION_FILE,
   runDatabaseHealthAudit,
   repairDatabaseBedSync,
   runDatabaseHousekeeping,
+  runDatabaseRetentionCleanup,
   fetchDatabaseStorageTelemetry,
   captureDailyOccupancySnapshot,
   fetchDailyOccupancySnapshots,
@@ -56,7 +61,7 @@ const SECURITY_CHECK_META: Array<{
   key: keyof DatabaseHealthAuditReport['security_checks'];
   title: string;
   desc: string;
-  phase: 1 | 2;
+  phase: 1 | 2 | 3;
 }> = [
   {
     key: 'attendance_locked',
@@ -124,6 +129,54 @@ const SECURITY_CHECK_META: Array<{
     desc: 'Hết hạn đặt giữ giường cũ, đóng phiên điểm danh treo, chốt snapshot & đo dung lượng MB.',
     phase: 2,
   },
+  {
+    key: 'stay_history_trigger_fixed',
+    title: 'Sửa lỗi cột profiles.full_name trong Trigger Lịch sử Lưu trú',
+    desc: 'Đảm bảo mỗi lần công nhân dọn ra hoặc bị xóa đều lưu chắc chắn vào worker_stay_history.',
+    phase: 3,
+  },
+  {
+    key: 'cron_snapshot_fixed',
+    title: 'Tự động chốt Snapshot quân số hằng đêm qua pg_cron (23:55)',
+    desc: 'Tách hàm nội bộ _capture_daily_occupancy_snapshot_internal chạy mượt khi auth.uid() IS NULL.',
+    phase: 3,
+  },
+  {
+    key: 'legacy_rls_cleaned',
+    title: 'Dọn sạch policy cũ & siết vai trò trong can_access_block()',
+    desc: 'Ngăn kỹ thuật viên vượt rào ghi/xóa trên workers, beds, facilities, room_units & duty_assignments.',
+    phase: 3,
+  },
+  {
+    key: 'shift_handover_hardened',
+    title: 'Bảo mật Sổ Giao Ca 24/7 & niêm phong biên bản đã ký',
+    desc: 'Cách ly kỹ thuật viên, chặn sửa biên bản đã xác nhận (trừ Admin) và chống trùng ca.',
+    phase: 3,
+  },
+  {
+    key: 'storage_anon_insert_blocked',
+    title: 'Khóa upload ẩn danh (anon) trên bucket worker-avatars',
+    desc: 'Chặn spam tệp từ bên ngoài để bảo vệ hạn mức 1 GB Supabase Storage miễn phí.',
+    phase: 3,
+  },
+  {
+    key: 'phase3_atomic_rpcs_ready',
+    title: 'Giao dịch nguyên tử duyệt QR & cập nhật Tạm trú hàng loạt',
+    desc: 'Kích hoạt approve_worker_registration_atomic & bulk_update_tam_tru_atomic khóa dòng an toàn.',
+    phase: 3,
+  },
+  {
+    key: 'cccd_tamtru_schema_ready',
+    title: '13 cột CCCD/Tạm trú, Nhật ký đợt nộp & Cảnh báo hết hạn SQL',
+    desc: 'Xác nhận đủ cột pháp lý CT01/ASM, bảng tam_tru_batches và RPC cảnh báo chuẩn kiểu DATE.',
+    phase: 3,
+  },
+  {
+    key: 'retention_cleanup_ready',
+    title: 'Chính sách dọn gọn log cũ bảo vệ gói Supabase Free 500 MB',
+    desc: 'Hỗ trợ xem trước & cắt tỉa nhật ký/đơn QR cũ >120–180 ngày mà giữ nguyên dữ liệu lõi.',
+    phase: 3,
+  },
 ];
 
 function formatBytes(bytes: number): string {
@@ -142,6 +195,7 @@ export default function DbHealthClient() {
   const [loading, setLoading] = useState(true);
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [phase2Missing, setPhase2Missing] = useState(false);
+  const [phase3Missing, setPhase3Missing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<DatabaseHealthAuditReport | null>(null);
   const [telemetry, setTelemetry] = useState<DatabaseStorageTelemetry | null>(null);
@@ -153,6 +207,10 @@ export default function DbHealthClient() {
   const [repairing, setRepairing] = useState(false);
   const [housekeeping, setHousekeeping] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [retentionLoading, setRetentionLoading] = useState(false);
+  const [retentionPreview, setRetentionPreview] = useState<RetentionCleanupResult | null>(null);
+  const [auditRetentionDays, setAuditRetentionDays] = useState(180);
+  const [qrRetentionDays, setQrRetentionDays] = useState(120);
   const [snapshotDate, setSnapshotDate] = useState<string>(() => getVNDateString());
   const [snapshotKtxFilter, setSnapshotKtxFilter] = useState<string>('Tất cả KTX');
   const [historySearch, setHistorySearch] = useState('');
@@ -171,6 +229,11 @@ export default function DbHealthClient() {
 
       setMigrationMissing(auditRes.migrationMissing);
       setPhase2Missing(!auditRes.migrationMissing && telRes.migrationMissing);
+      setPhase3Missing(
+        !auditRes.migrationMissing &&
+          !telRes.migrationMissing &&
+          !auditRes.report?.security_checks?.retention_cleanup_ready
+      );
       if (auditRes.error) {
         setErrorMsg(auditRes.error);
       }
@@ -303,6 +366,38 @@ export default function DbHealthClient() {
       await loadAll(false);
     } finally {
       setCapturing(false);
+    }
+  };
+
+  const handleRetentionCleanup = async (dryRun: boolean) => {
+    setRetentionLoading(true);
+    try {
+      const res = await runDatabaseRetentionCleanup(auditRetentionDays, qrRetentionDays, dryRun);
+      if (res.rpcMissing) {
+        setPhase3Missing(true);
+        toast.warning('Vui lòng chạy file SQL nâng cấp Giai đoạn 3 trước khi dùng tính năng dọn gọn log.');
+        return;
+      }
+      if (res.error || !res.result?.ok) {
+        toast.error(res.error || res.result?.error || 'Không thể chạy dọn gọn log cũ.');
+        return;
+      }
+      setRetentionPreview(res.result);
+      if (dryRun) {
+        toast.info(
+          `Xem trước: tìm thấy ${res.result.total_affected} bản ghi log/đơn cũ có thể giải phóng (chưa xóa gì).`
+        );
+      } else {
+        toast.success(`Đã dọn gọn ${res.result.total_affected} bản ghi log/đơn cũ an toàn.`);
+        addLog(
+          currentUser?.name || currentUser?.email || 'Admin',
+          'BED_REASSIGN',
+          `Dọn gọn CSDL (Retention): xóa ${res.result.audit_logs_affected} audit_logs (>${res.result.audit_days} ngày), ${res.result.registrations_affected + res.result.checkouts_affected} đơn QR cũ (>${res.result.processed_qr_days} ngày), ${res.result.reservations_affected} giữ chỗ cũ.`
+        );
+        await loadAll(false);
+      }
+    } finally {
+      setRetentionLoading(false);
     }
   };
 
@@ -487,7 +582,7 @@ export default function DbHealthClient() {
                 Hãy mở Supabase SQL Editor và chạy lần lượt 2 file nâng cấp dưới đây:
               </p>
               <div className="flex flex-col gap-2 pt-1">
-                {[UPGRADE_MIGRATION_FILE, PHASE2_MIGRATION_FILE].map(file => (
+                {[UPGRADE_MIGRATION_FILE, PHASE2_MIGRATION_FILE, PHASE3_MIGRATION_FILE].map(file => (
                   <div key={file} className="flex flex-wrap items-center gap-2">
                     <code className="px-3 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-mono text-lnk break-all">
                       {file}
@@ -508,27 +603,37 @@ export default function DbHealthClient() {
         </div>
       )}
 
-      {/* Phase 2 Migration Pending Notice (when Phase 1 is already active) */}
-      {!migrationMissing && phase2Missing && (
+      {/* Phase 2 / Phase 3 Migration Pending Notice */}
+      {!migrationMissing && (phase2Missing || phase3Missing) && (
         <div className="rounded-2xl tint-wn border border-wn/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
             <Zap size={18} className="text-wn shrink-0 mt-0.5" />
             <div className="min-w-0 space-y-1">
               <p className="text-xs sm:text-sm font-bold text-tx">
-                Có bản nâng cấp CSDL Giai đoạn 2 (6 gói bảo mật Storage, Append-Only, Chống spam QR, Đổi phòng nguyên tử, Trigram &amp; Dung lượng)
+                {phase2Missing
+                  ? 'Có bản nâng cấp CSDL Giai đoạn 2 & 3 (Vá Trigger lịch sử, RLS, Storage, Atomic RPC, Nhật ký đợt Tạm trú & Dọn gọn Free 500MB)'
+                  : 'Có bản nâng cấp CSDL Giai đoạn 3 (Vá Trigger lịch sử, Khóa RLS/Giao ca/Storage, Atomic duyệt QR & Tạm trú, Dọn gọn 500MB)'}
               </p>
               <code className="inline-block px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-mono text-lnk break-all">
-                {PHASE2_MIGRATION_FILE}
+                {phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE}
               </code>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => void handleCopyPath(PHASE2_MIGRATION_FILE)}
+            onClick={() => void handleCopyPath(phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE)}
             className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
-            {copiedPath === PHASE2_MIGRATION_FILE ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
-            <span>{copiedPath === PHASE2_MIGRATION_FILE ? 'Đã sao chép' : 'Sao chép tên file'}</span>
+            {copiedPath === (phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE) ? (
+              <Check size={13} className="text-ok" />
+            ) : (
+              <Copy size={13} />
+            )}
+            <span>
+              {copiedPath === (phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE)
+                ? 'Đã sao chép'
+                : 'Sao chép tên file'}
+            </span>
           </button>
         </div>
       )}
@@ -683,6 +788,9 @@ export default function DbHealthClient() {
                             <p className="text-xs sm:text-sm font-bold text-tx">{item.title}</p>
                             {item.phase === 2 && (
                               <StatusTag tone="blue">GĐ 2</StatusTag>
+                            )}
+                            {item.phase === 3 && (
+                              <StatusTag tone="teal">GĐ 3</StatusTag>
                             )}
                           </div>
                           <p className="text-[11px] sm:text-xs text-mu mt-0.5">{item.desc}</p>
@@ -870,6 +978,101 @@ export default function DbHealthClient() {
             </button>
           </div>
 
+          {/* Server-Side Legal Expiry Alerts Card (Phase 3) */}
+          {report?.legal_alerts && (
+            <div className="bg-surf border border-bdr rounded-2xl p-5 space-y-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <FileWarning size={18} className="text-wn" />
+                  <h2 className="text-base font-bold text-tx">Cảnh Báo Pháp Lý Tạm Trú &amp; Hạn CCCD (Chuẩn ngày SQL)</h2>
+                  <StatusTag tone="blue">{report.legal_alerts.batches_count} đợt nộp DVC</StatusTag>
+                </div>
+                <Link
+                  href="/worker-management"
+                  className="px-3 py-1.5 rounded-xl bg-act hover:bg-page border border-bdr2 text-xs font-semibold text-lnk inline-flex items-center gap-1.5 w-fit"
+                >
+                  <span>Mở Quản lý Công nhân</span>
+                  <ArrowUpRight size={13} />
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                <div className="p-3 rounded-xl bg-page/60 border border-bdr">
+                  <p className="text-[11px] text-mu font-semibold">Tạm trú đã hết hạn</p>
+                  <p className={`text-xl font-extrabold font-tabular mt-0.5 ${report.legal_alerts.tam_tru_expired > 0 ? 'text-dgr' : 'text-ok'}`}>
+                    {report.legal_alerts.tam_tru_expired}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-page/60 border border-bdr">
+                  <p className="text-[11px] text-mu font-semibold">Tạm trú sắp hết hạn ≤15N</p>
+                  <p className={`text-xl font-extrabold font-tabular mt-0.5 ${report.legal_alerts.tam_tru_expiring_soon > 0 ? 'text-wn' : 'text-ok'}`}>
+                    {report.legal_alerts.tam_tru_expiring_soon}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-page/60 border border-bdr">
+                  <p className="text-[11px] text-mu font-semibold">Quá 7 ngày chưa ĐK TT</p>
+                  <p className={`text-xl font-extrabold font-tabular mt-0.5 ${report.legal_alerts.tam_tru_unregistered_overdue > 0 ? 'text-dgr' : 'text-ok'}`}>
+                    {report.legal_alerts.tam_tru_unregistered_overdue}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-page/60 border border-bdr">
+                  <p className="text-[11px] text-mu font-semibold">CCCD đã hết hạn</p>
+                  <p className={`text-xl font-extrabold font-tabular mt-0.5 ${report.legal_alerts.cccd_expired > 0 ? 'text-dgr' : 'text-ok'}`}>
+                    {report.legal_alerts.cccd_expired}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-page/60 border border-bdr">
+                  <p className="text-[11px] text-mu font-semibold">CCCD sắp hết hạn ≤30N</p>
+                  <p className={`text-xl font-extrabold font-tabular mt-0.5 ${report.legal_alerts.cccd_expiring_soon > 0 ? 'text-wn' : 'text-ok'}`}>
+                    {report.legal_alerts.cccd_expiring_soon}
+                  </p>
+                </div>
+              </div>
+
+              {report.legal_alerts.urgent_items && report.legal_alerts.urgent_items.length > 0 && (
+                <div className="divide-y divide-bdr border border-bdr rounded-xl overflow-hidden">
+                  {report.legal_alerts.urgent_items.slice(0, 8).map(item => (
+                    <div key={item.id} className="px-3.5 py-2 bg-page/40 flex items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <span className="font-bold text-tx">{item.ho_va_ten}</span>
+                        <span className="text-mu font-mono ml-2">{item.cccd || item.ma_nv || '—'}</span>
+                        <span className="text-mu ml-2">· {[item.day, item.phong_so ? `P.${item.phong_so}` : ''].filter(Boolean).join(' ')}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <StatusTag
+                          tone={
+                            item.alert_type === 'tam_tru_expired' ||
+                            item.alert_type === 'cccd_expired' ||
+                            item.alert_type === 'tam_tru_overdue'
+                              ? 'rose'
+                              : 'amber'
+                          }
+                        >
+                          {item.alert_type === 'tam_tru_expired'
+                            ? `TT hết hạn (${item.tam_tru_het_han})`
+                            : item.alert_type === 'cccd_expired'
+                              ? `CCCD hết hạn (${item.cccd_ngay_het_han})`
+                              : item.alert_type === 'tam_tru_overdue'
+                                ? `Chưa ĐK từ ${item.ngay_vao_ktx}`
+                                : item.alert_type === 'tam_tru_expiring'
+                                  ? `TT hạn ${item.tam_tru_het_han}`
+                                  : `CCCD hạn ${item.cccd_ngay_het_han}`}
+                        </StatusTag>
+                        <Link
+                          href={`/worker-management?search=${encodeURIComponent(item.cccd || item.ho_va_ten)}`}
+                          className="text-lnk hover:underline font-semibold inline-flex items-center gap-0.5"
+                        >
+                          <span>Mở</span>
+                          <ArrowUpRight size={12} />
+                        </Link>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Duplicate CCCD & Ma NV */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-5 space-y-3">
@@ -1020,6 +1223,99 @@ export default function DbHealthClient() {
               </table>
             </div>
           )}
+
+          {/* Free-Tier 500MB Quota Meter + Safe Data Retention Pruning (Phase 3) */}
+          <div className="pt-2 border-t border-bdr space-y-3">
+            {telemetry && (
+              <div className="rounded-xl bg-page/60 border border-bdr p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-tx">Mức sử dụng gói Supabase Free (Giới hạn 500 MB)</span>
+                  <span className="font-mono font-bold text-lnk">
+                    {telemetry.total_pretty} / 500 MB ({((telemetry.total_bytes / (500 * 1024 * 1024)) * 100).toFixed(2)}%)
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-act overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-ok2 transition-all"
+                    style={{
+                      width: `${Math.min(100, Math.max(1, (telemetry.total_bytes / (500 * 1024 * 1024)) * 100))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-xl bg-page/60 border border-bdr p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Trash2 size={16} className="text-lnk" />
+                  <h3 className="text-sm font-bold text-tx">Dọn Gọn Log Cũ An Toàn (Data Retention Guard)</h3>
+                  <StatusTag tone="teal">GĐ 3</StatusTag>
+                </div>
+                <p className="text-xs text-mu max-w-2xl">
+                  Chỉ dọn nhật ký thao tác (<code>audit_logs</code>), đơn QR đã xử lý và lịch giữ giường cũ quá hạn lưu trữ.{' '}
+                  <strong className="text-tx">Tuyệt đối giữ nguyên</strong> hồ sơ công nhân, lịch sử lưu trú, danh sách đen, kỷ luật và nhật ký đợt nộp tạm trú.
+                </p>
+                <div className="flex items-center gap-3 flex-wrap pt-1 text-xs">
+                  <label className="inline-flex items-center gap-1.5 text-mu">
+                    <span>Giữ nhật ký:</span>
+                    <select
+                      value={auditRetentionDays}
+                      onChange={e => setAuditRetentionDays(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg bg-surf border border-bdr2 text-tx font-mono font-semibold"
+                    >
+                      <option value={90}>90 ngày</option>
+                      <option value={180}>180 ngày (khuyên dùng)</option>
+                      <option value={365}>365 ngày</option>
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-mu">
+                    <span>Giữ đơn QR đã duyệt/từ chối:</span>
+                    <select
+                      value={qrRetentionDays}
+                      onChange={e => setQrRetentionDays(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg bg-surf border border-bdr2 text-tx font-mono font-semibold"
+                    >
+                      <option value={60}>60 ngày</option>
+                      <option value={120}>120 ngày (khuyên dùng)</option>
+                      <option value={180}>180 ngày</option>
+                    </select>
+                  </label>
+                </div>
+                {retentionPreview && (
+                  <div className="flex items-center gap-2 flex-wrap pt-1 text-[11px]">
+                    <StatusTag tone={retentionPreview.dry_run ? 'blue' : 'teal'}>
+                      {retentionPreview.dry_run ? 'Kết quả xem trước' : 'Đã dọn xong'}: {retentionPreview.total_affected} dòng
+                    </StatusTag>
+                    <span className="text-mu font-mono">
+                      audit_logs: {retentionPreview.audit_logs_affected} · QR ĐK: {retentionPreview.registrations_affected} · QR Dọn ra: {retentionPreview.checkouts_affected} · Giữ giường: {retentionPreview.reservations_affected}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  disabled={retentionLoading || migrationMissing || phase3Missing}
+                  onClick={() => void handleRetentionCleanup(true)}
+                  className="px-3.5 py-2 rounded-xl bg-surf hover:bg-act border border-bdr2 text-tx text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  {retentionLoading ? <Loader2 size={14} className="animate-spin text-pri2" /> : <Search size={14} className="text-lnk" />}
+                  <span>Xem trước số dòng</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={retentionLoading || migrationMissing || phase3Missing}
+                  onClick={() => void handleRetentionCleanup(false)}
+                  className="px-3.5 py-2 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  {retentionLoading ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                  <span>Dọn gọn ngay</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

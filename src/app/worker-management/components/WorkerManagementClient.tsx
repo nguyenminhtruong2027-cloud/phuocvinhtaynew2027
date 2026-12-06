@@ -38,6 +38,7 @@ import {
 import { analyzeWorkerHygiene } from './DataHygieneModal';
 import { getTamTruLoaiLabel } from '@/lib/cccdHelpers';
 import type { TamTruBatchUpdatePayload } from './TamTruBatchUpdateModal';
+import { bulkUpdateTamTruAtomic } from '@/lib/databaseUpgrade';
 
 const WorkerFormModal = dynamic(() => import('./WorkerFormModal'), { ssr: false });
 const WorkerDetailModal = dynamic(() => import('./WorkerDetailModal'), { ssr: false });
@@ -2764,13 +2765,32 @@ export function WorkerManagementClient() {
       const userName = currentUser?.name ?? userEmail;
       const now = formatDateVN(nowVN());
       try {
-        await bulkUpdateWorkers(payload.ids, {
-          tamTruStatus: payload.tamTruStatus,
-          ...(payload.tamTruLoai !== undefined ? { tamTruLoai: payload.tamTruLoai } : {}),
-          ...(payload.tamTruNgayDK !== undefined ? { tamTruNgayDK: payload.tamTruNgayDK } : {}),
-          ...(payload.tamTruHetHan !== undefined ? { tamTruHetHan: payload.tamTruHetHan } : {}),
-          ...(payload.tamTruMaHoSo !== undefined ? { tamTruMaHoSo: payload.tamTruMaHoSo } : {}),
+        let updatedCount = payload.ids.length;
+        const rpcRes = await bulkUpdateTamTruAtomic({
+          workerIds: payload.ids,
+          status: payload.tamTruStatus,
+          loai: payload.tamTruLoai,
+          ngayDK: payload.tamTruNgayDK,
+          hetHan: payload.tamTruHetHan,
+          maHoSo: payload.tamTruMaHoSo,
+          sourceLabel: payload.sourceLabel,
         });
+
+        if (rpcRes.rpcMissing) {
+          await bulkUpdateWorkers(payload.ids, {
+            tamTruStatus: payload.tamTruStatus,
+            ...(payload.tamTruLoai !== undefined ? { tamTruLoai: payload.tamTruLoai } : {}),
+            ...(payload.tamTruNgayDK !== undefined ? { tamTruNgayDK: payload.tamTruNgayDK } : {}),
+            ...(payload.tamTruHetHan !== undefined ? { tamTruHetHan: payload.tamTruHetHan } : {}),
+            ...(payload.tamTruMaHoSo !== undefined ? { tamTruMaHoSo: payload.tamTruMaHoSo } : {}),
+          });
+        } else if (!rpcRes.ok) {
+          throw new Error(rpcRes.error || 'Không thể cập nhật tạm trú hàng loạt.');
+        } else {
+          updatedCount = rpcRes.updatedCount ?? payload.ids.length;
+          await refreshWorkers();
+        }
+
         const metaParts = [
           payload.tamTruNgayDK ? `Ngày ĐK ${payload.tamTruNgayDK}` : '',
           payload.tamTruHetHan ? `Hạn ${payload.tamTruHetHan}` : '',
@@ -2779,13 +2799,13 @@ export function WorkerManagementClient() {
         addLog(
           `${userName} (${userEmail})`,
           'Đổi trạng thái tạm trú',
-          `[${now}] ${payload.sourceLabel}: cập nhật ${payload.ids.length} công nhân → ${
+          `[${now}] ${payload.sourceLabel}: cập nhật ${updatedCount} công nhân → ${
             payload.tamTruStatus === 'registered' ? 'Đã ĐK tạm trú' : 'Chưa ĐK tạm trú'
           }${metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : ''}`
         );
         setSelectedIds(new Set());
         toast.success(
-          `Đã cập nhật ${payload.ids.length} công nhân sang "${
+          `Đã cập nhật ${updatedCount} công nhân sang "${
             payload.tamTruStatus === 'registered' ? 'Đã ĐK tạm trú' : 'Chưa ĐK tạm trú'
           }"${payload.tamTruHetHan ? ` (hạn ${payload.tamTruHetHan})` : ''}`
         );
@@ -2794,7 +2814,7 @@ export function WorkerManagementClient() {
         throw err;
       }
     },
-    [currentUser, bulkUpdateWorkers, addLog]
+    [currentUser, bulkUpdateWorkers, refreshWorkers, addLog]
   );
 
   const handleBulkTamTru = useCallback(async (status: 'registered' | 'unregistered') => {

@@ -121,11 +121,13 @@ BEGIN
       v_stay_days := NULL;
   END;
 
-  SELECT COALESCE(p.name, p.email, '')
-    INTO v_actor
-  FROM public.profiles p
-  WHERE p.id = auth.uid()
-  LIMIT 1;
+  IF auth.uid() IS NOT NULL THEN
+    SELECT COALESCE(NULLIF(TRIM(p.full_name), ''), NULLIF(TRIM(p.email), ''), '')
+      INTO v_actor
+    FROM public.profiles p
+    WHERE p.id = auth.uid()
+    LIMIT 1;
+  END IF;
 
   INSERT INTO public.worker_stay_history (
     worker_id, ho_va_ten, ma_nv, cccd, gioi_tinh, ngay_sinh,

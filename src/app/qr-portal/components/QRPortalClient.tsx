@@ -1606,121 +1606,147 @@ export default function QRPortalClient({
         ngay_du_kien_ra: regToApprove.ngay_du_kien_ra || '',
       };
 
-      let { error: insertErr } = await supabase.from('workers').upsert(extendedWorkerPayload, { onConflict: 'id' });
-      if (insertErr && isMissingColumnError(insertErr)) {
-        const fallback = await supabase.from('workers').upsert(baseWorkerPayload, { onConflict: 'id' });
-        insertErr = fallback.error;
-      }
-
-      if (insertErr) {
-        throw new Error(`Không thể thêm vào danh sách công nhân: ${insertErr.message}`);
-      }
-
-      // 2. Mark registration as approved
-      const { error: updateErr } = await supabase
-        .from('worker_registrations')
-        .update({
-          ho_va_ten: regToApprove.ho_va_ten || '',
-          ma_nv: regToApprove.ma_nv || '',
-          so_cccd: regToApprove.so_cccd || '',
-          so_dien_thoai: regToApprove.so_dien_thoai || '',
-          ngay_sinh: regToApprove.ngay_sinh || '',
-          que_quan: regToApprove.que_quan || regToApprove.ho_khau_tinh || '',
-          gioi_tinh: regToApprove.gioi_tinh || '',
-          don_vi: regToApprove.don_vi || '',
-          tieu_doan: regToApprove.tieu_doan || '',
-          to_truong: regToApprove.to_truong || '',
-          sdt_to_truong: regToApprove.sdt_to_truong || '',
-          ho_khau_tinh: regToApprove.ho_khau_tinh || '',
-          ktx: ktxVal,
-          day: dayVal,
-          phong_so: roomVal,
-          giuong: bedVal,
-          ngay_vao_ktx: regToApprove.ngay_vao_ktx || '',
-          ghi_chu: regToApprove.ghi_chu || '',
-          status: 'approved',
-          reviewed_by: currentUser?.id,
-          reviewed_at: nowStr,
-        })
-        .eq('id', regToApprove.id);
-
-      if (updateErr) throw new Error(updateErr.message);
-
-      // 2b. Defense-in-depth: detect & purge any rogue duplicate row spawned by a legacy
-      // DB trigger on `worker_registrations` when `status` flips to 'approved' (different UUID).
-      try {
-        const cleanRegName = (regToApprove.ho_va_ten || '').trim().replace(/\s+/g, ' ');
-        const safeNameToken = cleanRegName.replace(/[%_]/g, '');
-        if (safeNameToken) {
-          const recentSinceIso = new Date(Date.now() - 25_000).toISOString();
-          const { data: recentSameName } = await supabase
-            .from('workers')
-            .select('id, ho_va_ten, ktx, day, phong_so, cccd, created_at')
-            .ilike('ho_va_ten', `%${safeNameToken}%`)
-            .gte('created_at', recentSinceIso)
-            .limit(10);
-
-          const normRegName = cleanRegName.normalize('NFC').toLowerCase();
-          const normRegKtx = ktxVal.replace(/[\s\-_.]+/g, '').toLowerCase();
-          const normRegRoom = normalizeRoomLabel(roomVal);
-          const rogueDuplicateIds = (recentSameName || [])
-            .filter((r: any) => {
-              if (!r?.id || String(r.id) === workerId) return false;
-              const rName = String(r.ho_va_ten || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
-              const rKtx = String(r.ktx || '').replace(/[\s\-_.]+/g, '').toLowerCase();
-              const rRoom = normalizeRoomLabel(String(r.phong_so || ''));
-              return (
-                rName === normRegName &&
-                (!normRegKtx || !rKtx || rKtx === normRegKtx) &&
-                (!normRegRoom || !rRoom || rRoom === normRegRoom)
-              );
-            })
-            .map((r: any) => String(r.id));
-
-          if (rogueDuplicateIds.length > 0) {
-            console.warn(
-              '[QRPortal] Phát hiện trigger CSDL cũ tự nhân bản công nhân khi duyệt worker_registrations. Đang tự dọn bản ghi trùng:',
-              rogueDuplicateIds
-            );
-            await supabase.from('workers').delete().in('id', rogueDuplicateIds);
-          }
-        }
-      } catch (sweepErr) {
-        console.warn('[QRPortal] Duplicate-trigger sweep warning:', sweepErr);
-      }
-
-      // 3. Sync bed assignment into `beds` table so Bed Management updates immediately
-      await syncBedForWorkerSave(supabase, undefined, {
-        id: workerId,
-        stt: nextStt,
-        hoVaTen: regToApprove.ho_va_ten || '',
-        maNV: regToApprove.ma_nv || '',
-        tieuDoan: regToApprove.tieu_doan || '',
-        ktx: ktxVal,
-        donVi: regToApprove.don_vi || '',
-        gioiTinh: regToApprove.gioi_tinh || '',
-        ngaySinh: regToApprove.ngay_sinh || '',
-        soDienThoai: regToApprove.so_dien_thoai || '',
-        day: dayVal,
-        phongSo: roomVal,
-        giuong: bedVal,
-        cccd: regToApprove.so_cccd || '',
-        hoKhauTinh: regToApprove.ho_khau_tinh || regToApprove.que_quan || '',
-        toTruong: regToApprove.to_truong || '',
-        sdtToTruong: regToApprove.sdt_to_truong || '',
-        ngayVaoKTX: regToApprove.ngay_vao_ktx || '',
-        ghiChu: regToApprove.ghi_chu || '',
-        khoaTraCuu: `${ktxVal}|${dayVal}|${roomVal}`,
-        tamTruStatus,
+      // 1. Prefer Phase 3 atomic server-side transaction RPC (blacklist + bed lock + worker + beds + reservation + approval)
+      const { data: atomicData, error: atomicErr } = await supabase.rpc('approve_worker_registration_atomic', {
+        p_registration_id: regToApprove.id,
+        p_worker_id: workerId,
+        p_payload: extendedWorkerPayload,
       });
 
-      // 3b. Auto-fulfill any active bed reservation on this bed slot
-      if (ktxVal && dayVal && roomVal && bedVal) {
-        await fulfillReservationForBed(
-          { ktx: ktxVal, day: dayVal, phong_so: roomVal, giuong: bedVal },
-          workerId,
-          supabase
-        );
+      const atomicRpcMissing = Boolean(
+        atomicErr &&
+          (String(atomicErr.code || '').toUpperCase() === '42883' ||
+            String(atomicErr.code || '').toUpperCase() === 'PGRST202' ||
+            String(atomicErr.message || '').toLowerCase().includes('could not find the function') ||
+            String(atomicErr.message || '').toLowerCase().includes('does not exist'))
+      );
+
+      if (!atomicRpcMissing) {
+        if (atomicErr) {
+          throw new Error(atomicErr.message);
+        }
+        const resObj = (atomicData || {}) as { ok?: boolean; error?: string };
+        if (!resObj.ok) {
+          throw new Error(resObj.error || 'Duyệt hồ sơ đăng ký thất bại.');
+        }
+      } else {
+        // Legacy fallback when Phase 3 SQL has not been executed yet
+        let { error: insertErr } = await supabase.from('workers').upsert(extendedWorkerPayload, { onConflict: 'id' });
+        if (insertErr && isMissingColumnError(insertErr)) {
+          const fallback = await supabase.from('workers').upsert(baseWorkerPayload, { onConflict: 'id' });
+          insertErr = fallback.error;
+        }
+
+        if (insertErr) {
+          throw new Error(`Không thể thêm vào danh sách công nhân: ${insertErr.message}`);
+        }
+
+        // 2. Mark registration as approved
+        const { error: updateErr } = await supabase
+          .from('worker_registrations')
+          .update({
+            ho_va_ten: regToApprove.ho_va_ten || '',
+            ma_nv: regToApprove.ma_nv || '',
+            so_cccd: regToApprove.so_cccd || '',
+            so_dien_thoai: regToApprove.so_dien_thoai || '',
+            ngay_sinh: regToApprove.ngay_sinh || '',
+            que_quan: regToApprove.que_quan || regToApprove.ho_khau_tinh || '',
+            gioi_tinh: regToApprove.gioi_tinh || '',
+            don_vi: regToApprove.don_vi || '',
+            tieu_doan: regToApprove.tieu_doan || '',
+            to_truong: regToApprove.to_truong || '',
+            sdt_to_truong: regToApprove.sdt_to_truong || '',
+            ho_khau_tinh: regToApprove.ho_khau_tinh || '',
+            ktx: ktxVal,
+            day: dayVal,
+            phong_so: roomVal,
+            giuong: bedVal,
+            ngay_vao_ktx: regToApprove.ngay_vao_ktx || '',
+            ghi_chu: regToApprove.ghi_chu || '',
+            status: 'approved',
+            reviewed_by: currentUser?.id,
+            reviewed_at: nowStr,
+          })
+          .eq('id', regToApprove.id);
+
+        if (updateErr) throw new Error(updateErr.message);
+
+        // 2b. Defense-in-depth: detect & purge any rogue duplicate row spawned by a legacy
+        // DB trigger on `worker_registrations` when `status` flips to 'approved' (different UUID).
+        try {
+          const cleanRegName = (regToApprove.ho_va_ten || '').trim().replace(/\s+/g, ' ');
+          const safeNameToken = cleanRegName.replace(/[%_]/g, '');
+          if (safeNameToken) {
+            const recentSinceIso = new Date(Date.now() - 25_000).toISOString();
+            const { data: recentSameName } = await supabase
+              .from('workers')
+              .select('id, ho_va_ten, ktx, day, phong_so, cccd, created_at')
+              .ilike('ho_va_ten', `%${safeNameToken}%`)
+              .gte('created_at', recentSinceIso)
+              .limit(10);
+
+            const normRegName = cleanRegName.normalize('NFC').toLowerCase();
+            const normRegKtx = ktxVal.replace(/[\s\-_.]+/g, '').toLowerCase();
+            const normRegRoom = normalizeRoomLabel(roomVal);
+            const rogueDuplicateIds = (recentSameName || [])
+              .filter((r: any) => {
+                if (!r?.id || String(r.id) === workerId) return false;
+                const rName = String(r.ho_va_ten || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+                const rKtx = String(r.ktx || '').replace(/[\s\-_.]+/g, '').toLowerCase();
+                const rRoom = normalizeRoomLabel(String(r.phong_so || ''));
+                return (
+                  rName === normRegName &&
+                  (!normRegKtx || !rKtx || rKtx === normRegKtx) &&
+                  (!normRegRoom || !rRoom || rRoom === normRegRoom)
+                );
+              })
+              .map((r: any) => String(r.id));
+
+            if (rogueDuplicateIds.length > 0) {
+              console.warn(
+                '[QRPortal] Phát hiện trigger CSDL cũ tự nhân bản công nhân khi duyệt worker_registrations. Đang tự dọn bản ghi trùng:',
+                rogueDuplicateIds
+              );
+              await supabase.from('workers').delete().in('id', rogueDuplicateIds);
+            }
+          }
+        } catch (sweepErr) {
+          console.warn('[QRPortal] Duplicate-trigger sweep warning:', sweepErr);
+        }
+
+        // 3. Sync bed assignment into `beds` table so Bed Management updates immediately
+        await syncBedForWorkerSave(supabase, undefined, {
+          id: workerId,
+          stt: nextStt,
+          hoVaTen: regToApprove.ho_va_ten || '',
+          maNV: regToApprove.ma_nv || '',
+          tieuDoan: regToApprove.tieu_doan || '',
+          ktx: ktxVal,
+          donVi: regToApprove.don_vi || '',
+          gioiTinh: regToApprove.gioi_tinh || '',
+          ngaySinh: regToApprove.ngay_sinh || '',
+          soDienThoai: regToApprove.so_dien_thoai || '',
+          day: dayVal,
+          phongSo: roomVal,
+          giuong: bedVal,
+          cccd: regToApprove.so_cccd || '',
+          hoKhauTinh: regToApprove.ho_khau_tinh || regToApprove.que_quan || '',
+          toTruong: regToApprove.to_truong || '',
+          sdtToTruong: regToApprove.sdt_to_truong || '',
+          ngayVaoKTX: regToApprove.ngay_vao_ktx || '',
+          ghiChu: regToApprove.ghi_chu || '',
+          khoaTraCuu: `${ktxVal}|${dayVal}|${roomVal}`,
+          tamTruStatus,
+        });
+
+        // 3b. Auto-fulfill any active bed reservation on this bed slot
+        if (ktxVal && dayVal && roomVal && bedVal) {
+          await fulfillReservationForBed(
+            { ktx: ktxVal, day: dayVal, phong_so: roomVal, giuong: bedVal },
+            workerId,
+            supabase
+          );
+        }
       }
 
       try {

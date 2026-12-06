@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   X,
@@ -13,14 +13,17 @@ import {
   Loader2,
   Users,
   ShieldCheck,
+  History,
 } from 'lucide-react';
 import { Worker } from '@/data/workers';
 import {
   TAM_TRU_TYPES,
   getTodayDDMMYYYY,
   addMonthsToDateDDMMYYYY,
+  getTamTruLoaiLabel,
   type TamTruLoai,
 } from '@/lib/cccdHelpers';
+import { fetchTamTruBatches, type TamTruBatchRow } from '@/lib/databaseUpgrade';
 
 export interface TamTruBatchUpdatePayload {
   ids: string[];
@@ -73,9 +76,30 @@ export default function TamTruBatchUpdateModal({
   onClose,
 }: Props) {
   const hasInitialSelection = initialTargetIds.length > 0;
-  const [activeTab, setActiveTab] = useState<'selected' | 'reconcile'>(
+  const [activeTab, setActiveTab] = useState<'selected' | 'reconcile' | 'history'>(
     initialTab ?? (hasInitialSelection ? 'selected' : 'reconcile')
   );
+  const [batches, setBatches] = useState<TamTruBatchRow[]>([]);
+  const [loadingBatches, setLoadingBatches] = useState(false);
+  const [batchesTableMissing, setBatchesTableMissing] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== 'history') return;
+    let mounted = true;
+    setLoadingBatches(true);
+    fetchTamTruBatches(40)
+      .then(res => {
+        if (!mounted) return;
+        setBatches(res.data || []);
+        setBatchesTableMissing(res.tableMissing);
+      })
+      .finally(() => {
+        if (mounted) setLoadingBatches(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [activeTab]);
 
   // Batch legal details form
   const today = useMemo(() => getTodayDDMMYYYY(), []);
@@ -320,37 +344,113 @@ export default function TamTruBatchUpdateModal({
 
         {/* Mode Switcher */}
         <div className="px-5 pt-3 pb-2 border-b border-bdr bg-surf2/35 shrink-0">
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-act border border-bdr2">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-act border border-bdr2">
             <button
               type="button"
               onClick={() => setActiveTab('reconcile')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'reconcile'
                   ? 'bg-surf text-lnk shadow-sm border border-bdr2'
                   : 'text-mu hover:text-tx'
               }`}
             >
               <FileSpreadsheet size={13} />
-              <span>Nạp file Excel / Dán CCCD</span>
+              <span className="truncate">Nạp Excel / CCCD</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('selected')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'selected'
                   ? 'bg-surf text-lnk shadow-sm border border-bdr2'
                   : 'text-mu hover:text-tx'
               }`}
             >
               <Users size={13} />
-              <span>Danh sách đã chọn ({selectedAnalysis.authorized.length})</span>
+              <span className="truncate">Đã chọn ({selectedAnalysis.authorized.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'history'
+                  ? 'bg-surf text-lnk shadow-sm border border-bdr2'
+                  : 'text-mu hover:text-tx'
+              }`}
+            >
+              <History size={13} />
+              <span className="truncate">Lịch sử đợt nộp</span>
             </button>
           </div>
         </div>
 
         {/* Scrollable Content */}
         <div className="p-5 space-y-4 overflow-y-auto scrollbar-thin flex-1">
-          {activeTab === 'reconcile' ? (
+          {activeTab === 'history' ? (
+            <div className="space-y-3">
+              {loadingBatches ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-xs text-mu">
+                  <Loader2 size={15} className="animate-spin text-pri2" />
+                  <span>Đang tải nhật ký các đợt nộp tạm trú...</span>
+                </div>
+              ) : batchesTableMissing ? (
+                <div className="rounded-xl border border-dashed border-bdr3 bg-act/30 p-5 text-center space-y-1.5 text-xs text-mu">
+                  <History size={22} className="mx-auto opacity-50" />
+                  <p className="font-bold text-tx">Chưa kích hoạt bảng nhật ký đợt nộp (tam_tru_batches)</p>
+                  <p>Chạy file SQL nâng cấp Giai đoạn 3 trên Supabase để tự động lưu lịch sử từng đợt nộp DVC/ASM.</p>
+                </div>
+              ) : batches.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-bdr3 bg-act/30 p-5 text-center space-y-1.5 text-xs text-mu">
+                  <History size={22} className="mx-auto opacity-50" />
+                  <p className="font-semibold text-tx">Chưa có đợt cập nhật tạm trú nào được ghi nhận.</p>
+                  <p>Mỗi lần bấm Xác nhận cập nhật hàng loạt, hệ thống sẽ tự lưu 1 dòng nhật ký tại đây.</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {batches.map(b => (
+                    <div
+                      key={b.id}
+                      className="rounded-xl border border-bdr2 bg-surf p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-extrabold text-lnk">
+                            {b.batch_code || 'Đợt cập nhật'}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              b.tam_tru_status === 'registered'
+                                ? 'bg-okbg/70 text-ok border border-ok2/35'
+                                : 'bg-wn/15 text-wn border border-wn/35'
+                            }`}
+                          >
+                            {b.tam_tru_status === 'registered'
+                              ? `Đã ĐK · ${getTamTruLoaiLabel(b.tam_tru_loai)}`
+                              : 'Chuyển Chưa ĐK'}
+                          </span>
+                          <span className="text-xs font-bold font-mono text-tx">{b.worker_count} người</span>
+                        </div>
+                        <p className="text-[11px] text-mu truncate">
+                          {[
+                            b.ngay_dk ? `Ngày ĐK: ${b.ngay_dk}` : '',
+                            b.het_han ? `Hạn: ${b.het_han}` : '',
+                            b.ktx_scope ? b.ktx_scope : '',
+                            b.source_label ? b.source_label : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <div className="text-left sm:text-right shrink-0 text-[10px] text-mu font-mono">
+                        <div>{new Date(b.created_at).toLocaleString('vi-VN')}</div>
+                        {b.submitted_by && <div className="font-sans text-tx/80">{b.submitted_by}</div>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : activeTab === 'reconcile' ? (
             <div className="space-y-3">
               {/* Upload Excel file */}
               <div className="rounded-xl border border-dashed border-bdr3 bg-act/30 p-3.5 space-y-2.5">
@@ -529,6 +629,7 @@ export default function TamTruBatchUpdateModal({
           )}
 
           {/* Legal Temporary Residence Details Form (applied to whole batch) */}
+          {activeTab !== 'history' && (
           <div className="rounded-xl border border-bdr2 bg-surf p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-bold text-tx flex items-center gap-1.5">
@@ -633,13 +734,20 @@ export default function TamTruBatchUpdateModal({
               </div>
             )}
           </div>
+          )}
         </div>
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-bdr bg-surf flex items-center justify-between gap-2 shrink-0">
           <span className="text-xs text-mu">
-            Sẵn sàng cập nhật:{' '}
-            <strong className="text-tx font-mono">{finalTargets.length}</strong> công nhân
+            {activeTab === 'history' ? (
+              <>Tổng cộng: <strong className="text-tx font-mono">{batches.length}</strong> đợt gần nhất</>
+            ) : (
+              <>
+                Sẵn sàng cập nhật:{' '}
+                <strong className="text-tx font-mono">{finalTargets.length}</strong> công nhân
+              </>
+            )}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -650,28 +758,30 @@ export default function TamTruBatchUpdateModal({
             >
               Đóng
             </button>
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={submitting || finalTargets.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-ok2 hover:opacity-90 text-ok2-fg text-xs font-bold transition-opacity disabled:opacity-45 cursor-pointer"
-            >
-              {submitting ? (
-                <>
-                  <Loader2 size={13} className="animate-spin" />
-                  <span>Đang cập nhật...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 size={14} />
-                  <span>
-                    {status === 'registered'
-                      ? `Xác nhận Đã ĐK (${finalTargets.length})`
-                      : `Chuyển Chưa ĐK (${finalTargets.length})`}
-                  </span>
-                </>
-              )}
-            </button>
+            {activeTab !== 'history' && (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={submitting || finalTargets.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-ok2 hover:opacity-90 text-ok2-fg text-xs font-bold transition-opacity disabled:opacity-45 cursor-pointer"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 size={13} className="animate-spin" />
+                    <span>Đang cập nhật...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={14} />
+                    <span>
+                      {status === 'registered'
+                        ? `Xác nhận Đã ĐK (${finalTargets.length})`
+                        : `Chuyển Chưa ĐK (${finalTargets.length})`}
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>
