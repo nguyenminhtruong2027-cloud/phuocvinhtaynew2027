@@ -1,10 +1,16 @@
 import { Worker, naturalSortCompare } from '@/data/workers';
-import { exportToExcel } from '@/lib/exportExcel';
+import {
+  exportToExcel,
+  exportFormattedSheetToExcel,
+  type ExcelFormalDocumentOptions,
+  type ExcelSignatureSlot,
+} from '@/lib/exportExcel';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import {
   getDateExpiryStatus,
   normalizeToDDMMYYYY,
+  parseFlexibleVnDate,
   validateWorkerForTamTru,
   type TamTruExportTemplate,
   type TamTruValidationItem,
@@ -12,6 +18,113 @@ import {
 
 export type TamTruExportScope = 'unregistered' | 'overdue' | 'expiring' | 'today' | 'all';
 export type { TamTruExportTemplate };
+
+export interface TamTruDocumentMeta {
+  includeFormalHeader?: boolean;
+  fromDate?: string;
+  toDate?: string;
+  location?: string;
+  customTitle?: string;
+  placeDateLine?: string;
+}
+
+export const DEFAULT_TAM_TRU_SIGNATURES: ExcelSignatureSlot[] = [
+  { title: 'CÔNG AN XÃ', subtitle: '(Ký, ghi rõ họ tên và đóng dấu)' },
+  { title: 'BAN CHỈ HUY', subtitle: '(Ký, ghi rõ họ tên)' },
+  { title: 'BAN QUẢN LÝ KÝ TÚC XÁ', subtitle: '(Ký, ghi rõ họ tên)' },
+];
+
+export function buildTamTruPlaceDateLine(place = 'Phước Vĩnh Tây'): string {
+  const todayIso = getVNDateString(); // YYYY-MM-DD
+  const [y, m, d] = todayIso.split('-');
+  return `${place}, ngày ${d} tháng ${m} năm ${y}`;
+}
+
+export function buildTamTruDocumentTitle(params: {
+  fromDate?: string;
+  toDate?: string;
+  location?: string;
+  customTitle?: string;
+}): string {
+  if (params.customTitle?.trim()) return params.customTitle.trim().toUpperCase();
+  const from = (params.fromDate || '').trim();
+  const to = (params.toDate || '').trim();
+  const loc = (params.location || '').trim() || 'KTX Phước Vĩnh Tây';
+
+  let timeClause = '';
+  if (from && to && from !== to) {
+    timeClause = ` từ ngày ${from} đến ngày ${to}`;
+  } else if (from) {
+    timeClause = ` từ ngày ${from}`;
+  } else if (to) {
+    timeClause = ` đến ngày ${to}`;
+  }
+
+  return `DANH SÁCH CÔNG NHÂN ĐĂNG KÝ LƯU TRÚ${timeClause} Ở ${loc}`.toUpperCase();
+}
+
+export function inferDefaultTamTruDocMeta(
+  list: Worker[],
+  ktxFilter?: string
+): Required<Pick<TamTruDocumentMeta, 'fromDate' | 'toDate' | 'location' | 'placeDateLine'>> {
+  const todayIso = getVNDateString();
+  const todayVN = normalizeToDDMMYYYY(todayIso);
+
+  let earliestTs = Infinity;
+  let earliestVN = '';
+  for (const w of list) {
+    const raw = (w.ngayVaoKTX || '').trim();
+    if (!raw) continue;
+    const d = parseFlexibleVnDate(raw);
+    if (d && d.getTime() < earliestTs) {
+      earliestTs = d.getTime();
+      earliestVN = normalizeToDDMMYYYY(raw);
+    }
+  }
+
+  const ktxSet = Array.from(new Set(list.map(w => (w.ktx || '').trim()).filter(Boolean)));
+  const location =
+    ktxFilter && ktxFilter !== 'all'
+      ? ktxFilter.trim()
+      : ktxSet.length === 1
+      ? ktxSet[0]
+      : ktxSet.length > 1
+      ? ktxSet.join(', ')
+      : 'KTX Phước Vĩnh Tây';
+
+  return {
+    fromDate: earliestVN || todayVN,
+    toDate: todayVN,
+    location,
+    placeDateLine: buildTamTruPlaceDateLine(),
+  };
+}
+
+export function buildTamTruExcelDocOptions(
+  list: Worker[],
+  meta?: TamTruDocumentMeta,
+  ktxFilter?: string
+): ExcelFormalDocumentOptions {
+  const defaults = inferDefaultTamTruDocMeta(list, ktxFilter);
+  const fromDate = meta?.fromDate !== undefined ? meta.fromDate : defaults.fromDate;
+  const toDate = meta?.toDate !== undefined ? meta.toDate : defaults.toDate;
+  const location = meta?.location !== undefined ? meta.location : defaults.location;
+  const placeDateLine = meta?.placeDateLine?.trim() || defaults.placeDateLine;
+  const todayVN = normalizeToDDMMYYYY(getVNDateString());
+
+  return {
+    nationalHeader: true,
+    title: buildTamTruDocumentTitle({
+      fromDate,
+      toDate,
+      location,
+      customTitle: meta?.customTitle,
+    }),
+    subtitle: `Địa điểm lưu trú: ${location || 'KTX Phước Vĩnh Tây'} · Tổng số: ${list.length} công nhân · Ngày xuất: ${todayVN}`,
+    placeDateLine,
+    signatures: DEFAULT_TAM_TRU_SIGNATURES,
+  };
+}
 
 export interface TamTruExportResult {
   ok: boolean;
@@ -134,7 +247,8 @@ export function exportTamTruDeclaration(
   workers: Worker[],
   scope: TamTruExportScope,
   ktxFilter?: string,
-  template: TamTruExportTemplate = 'ct01'
+  template: TamTruExportTemplate = 'ct01',
+  docMeta?: TamTruDocumentMeta
 ): TamTruExportResult {
   const todayVN = getVNDateString();
   const list = filterWorkersForTamTru(workers, scope, ktxFilter);
@@ -156,6 +270,15 @@ export function exportTamTruDeclaration(
   if (list.length === 0) {
     return { ok: false, count: 0, fileName };
   }
+
+  const useFormalLayout =
+    docMeta?.includeFormalHeader !== undefined
+      ? docMeta.includeFormalHeader
+      : template !== 'asm';
+
+  const formalOptions = useFormalLayout
+    ? buildTamTruExcelDocOptions(list, docMeta, ktxFilter)
+    : undefined;
 
   if (template === 'asm') {
     const asmRows = list.map((w, idx) => {
@@ -179,7 +302,9 @@ export function exportTamTruDeclaration(
         'Số phòng': roomLabel,
       };
     });
-    const ok = exportToExcel(asmRows, fileName, 'ASM_LuuTru');
+    const ok = formalOptions
+      ? exportFormattedSheetToExcel(asmRows, fileName, 'ASM_LuuTru', formalOptions)
+      : exportToExcel(asmRows, fileName, 'ASM_LuuTru');
     return { ok, count: list.length, fileName };
   }
 
@@ -232,6 +357,8 @@ export function exportTamTruDeclaration(
     };
   });
 
-  const ok = exportToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01');
+  const ok = formalOptions
+    ? exportFormattedSheetToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01', formalOptions)
+    : exportToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01');
   return { ok, count: list.length, fileName };
 }

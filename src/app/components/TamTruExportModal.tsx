@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   FileSpreadsheet,
@@ -16,8 +16,11 @@ import { Worker } from '@/data/workers';
 import {
   TamTruExportScope,
   TamTruExportTemplate,
+  DEFAULT_TAM_TRU_SIGNATURES,
+  buildTamTruDocumentTitle,
   exportTamTruDeclaration,
   filterWorkersForTamTru,
+  inferDefaultTamTruDocMeta,
   summarizeTamTruValidation,
 } from '@/lib/tamTruExport';
 
@@ -102,13 +105,55 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
   const selectedList = scopedLists[scope];
   const selectedCount = selectedList.length;
 
+  const defaultDocMeta = useMemo(
+    () => inferDefaultTamTruDocMeta(selectedList, ktxFilter),
+    [selectedList, ktxFilter]
+  );
+  const [includeFormalHeader, setIncludeFormalHeader] = useState(true);
+  const [fromDate, setFromDate] = useState(() => inferDefaultTamTruDocMeta(workers, ktxFilter).fromDate);
+  const [toDate, setToDate] = useState(() => inferDefaultTamTruDocMeta(workers, ktxFilter).toDate);
+  const [stayLocation, setStayLocation] = useState(() => inferDefaultTamTruDocMeta(workers, ktxFilter).location);
+  const [customTitle, setCustomTitle] = useState('');
+  const [userEditedMeta, setUserEditedMeta] = useState(false);
+
+  useEffect(() => {
+    if (!userEditedMeta) {
+      setFromDate(defaultDocMeta.fromDate);
+      setToDate(defaultDocMeta.toDate);
+      setStayLocation(defaultDocMeta.location);
+    }
+  }, [defaultDocMeta, userEditedMeta]);
+
+  const previewTitle = useMemo(
+    () =>
+      buildTamTruDocumentTitle({
+        fromDate,
+        toDate,
+        location: stayLocation,
+        customTitle,
+      }),
+    [fromDate, toDate, stayLocation, customTitle]
+  );
+
+  const handleSelectTemplate = (next: TamTruExportTemplate) => {
+    setTemplate(next);
+    // Default ON for CT01 submission sheet, OFF for ASM software import (still toggleable)
+    setIncludeFormalHeader(next !== 'asm');
+  };
+
   const validation = useMemo(
     () => summarizeTamTruValidation(selectedList, template),
     [selectedList, template]
   );
 
   const handleExport = () => {
-    const res = exportTamTruDeclaration(workers, scope, ktxFilter, template);
+    const res = exportTamTruDeclaration(workers, scope, ktxFilter, template, {
+      includeFormalHeader,
+      fromDate,
+      toDate,
+      location: stayLocation,
+      customTitle,
+    });
     if (!res.ok) {
       toast.warning('Không có công nhân nào phù hợp trong nhóm đã chọn để xuất file.');
       return;
@@ -165,7 +210,7 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => setTemplate(t.id)}
+                    onClick={() => handleSelectTemplate(t.id)}
                     className={`p-3 rounded-xl border text-left transition-colors cursor-pointer space-y-1 ${
                       active
                         ? 'bg-bdg border-pri2'
@@ -230,6 +275,87 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
                 );
               })}
             </div>
+          </div>
+
+          {/* Step 3: Formal Header Title & 3-Party Signature Block */}
+          <div className="rounded-xl border border-bdr2 bg-page p-3 space-y-2.5">
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <span className="text-xs font-bold text-tx">
+                3. Tiêu đề biểu mẫu &amp; Khung chữ ký (Công an xã · Ban chỉ huy · BQL KTX)
+              </span>
+              <input
+                type="checkbox"
+                checked={includeFormalHeader}
+                onChange={e => setIncludeFormalHeader(e.target.checked)}
+                className="accent-primary w-4 h-4 cursor-pointer shrink-0"
+              />
+            </label>
+
+            {includeFormalHeader ? (
+              <div className="space-y-2 pt-0.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-mu mb-0.5">Từ ngày</label>
+                    <input
+                      type="text"
+                      value={fromDate}
+                      onChange={e => { setFromDate(e.target.value); setUserEditedMeta(true); }}
+                      placeholder="DD/MM/YYYY"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-mu mb-0.5">Đến ngày (tùy chọn)</label>
+                    <input
+                      type="text"
+                      value={toDate}
+                      onChange={e => { setToDate(e.target.value); setUserEditedMeta(true); }}
+                      placeholder="DD/MM/YYYY"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-semibold text-mu mb-0.5">Địa điểm lưu trú (ở ...)</label>
+                  <input
+                    type="text"
+                    value={stayLocation}
+                    onChange={e => { setStayLocation(e.target.value); setUserEditedMeta(true); }}
+                    placeholder="VD: KTX Phước Vĩnh Tây"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-semibold text-mu mb-0.5">Tiêu đề tùy chỉnh (để trống để tự ghép)</label>
+                  <input
+                    type="text"
+                    value={customTitle}
+                    onChange={e => setCustomTitle(e.target.value)}
+                    placeholder={previewTitle}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                  />
+                </div>
+
+                <div className="rounded-lg bg-surf border border-bdr px-3 py-2 space-y-1.5">
+                  <p className="text-[10px] font-bold text-tx text-center leading-snug">
+                    {previewTitle}
+                  </p>
+                  <div className="grid grid-cols-3 gap-1 pt-1 border-t border-bdr text-center">
+                    {DEFAULT_TAM_TRU_SIGNATURES.map(sig => (
+                      <div key={sig.title} className="text-[9px] font-bold text-mu leading-tight">
+                        {sig.title}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-mu">
+                Đang tắt tiêu đề &amp; chữ ký để giữ dòng 1 là tên cột (phù hợp import thẳng vào phần mềm ASM / Cổng DVC).
+              </p>
+            )}
           </div>
 
           {/* Pre-export Legal Data Completeness Banner */}

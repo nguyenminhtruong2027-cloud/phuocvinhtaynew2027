@@ -217,33 +217,63 @@ export default function TamTruBatchUpdateModal({
         return;
       }
       const ws = wb.Sheets[firstSheetName];
-      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
-      if (rows.length === 0) {
+      // Parse as 2D array so files with formal title headers (rows 1..6) & bottom signature blocks are handled cleanly
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+      if (matrix.length === 0) {
         setFileError('File Excel rỗng, không tìm thấy dòng dữ liệu nào.');
         return;
       }
 
-      const headers = Object.keys(rows[0] || {});
-      const cccdCol = headers.find(h => {
-        const nk = normalizeHeaderKey(h);
-        return CCCD_HEADER_HINTS.some(hint => nk === hint || nk.includes(hint));
-      });
-      const maNvCol = headers.find(h => {
-        const nk = normalizeHeaderKey(h);
-        return MANV_HEADER_HINTS.some(hint => nk === hint || nk.includes(hint));
-      });
+      let headerRowIdx = -1;
+      let cccdColIdx = -1;
+      let maNvColIdx = -1;
 
+      const scanLimit = Math.min(matrix.length, 20);
+      for (let rIdx = 0; rIdx < scanLimit; rIdx++) {
+        const rowCells = Array.isArray(matrix[rIdx]) ? matrix[rIdx] : [];
+        let foundCccd = -1;
+        let foundMaNv = -1;
+        for (let cIdx = 0; cIdx < rowCells.length; cIdx++) {
+          const nk = normalizeHeaderKey(String(rowCells[cIdx] ?? ''));
+          if (!nk) continue;
+          if (foundCccd === -1 && CCCD_HEADER_HINTS.some(hint => nk === hint || nk.includes(hint))) {
+            foundCccd = cIdx;
+          }
+          if (foundMaNv === -1 && MANV_HEADER_HINTS.some(hint => nk === hint || nk.includes(hint))) {
+            foundMaNv = cIdx;
+          }
+        }
+        if (foundCccd !== -1 || foundMaNv !== -1) {
+          headerRowIdx = rIdx;
+          cccdColIdx = foundCccd;
+          maNvColIdx = foundMaNv;
+          break;
+        }
+      }
+
+      const dataRows = headerRowIdx >= 0 ? matrix.slice(headerRowIdx + 1) : matrix;
       const extractedTokens: string[] = [];
-      for (const r of rows) {
-        const cccdVal = cccdCol ? normalizeLookupToken(r[cccdCol]) : '';
-        const maVal = maNvCol ? normalizeLookupToken(r[maNvCol]) : '';
+
+      for (const rowCells of dataRows) {
+        if (!Array.isArray(rowCells)) continue;
+        // Stop cleanly if we reached the bottom 3-party signature block
+        const joinedUpper = rowCells.map(c => String(c ?? '').trim().toUpperCase()).join(' ');
+        if (
+          joinedUpper.includes('CÔNG AN XÃ') ||
+          joinedUpper.includes('BAN QUẢN LÝ KÝ TÚC XÁ')
+        ) {
+          break;
+        }
+
+        const cccdVal = cccdColIdx >= 0 ? normalizeLookupToken(rowCells[cccdColIdx]) : '';
+        const maVal = maNvColIdx >= 0 ? normalizeLookupToken(rowCells[maNvColIdx]) : '';
         if (cccdVal.length >= 8) {
           extractedTokens.push(cccdVal);
         } else if (maVal.length >= 3) {
           extractedTokens.push(maVal);
-        } else if (!cccdCol && !maNvCol) {
+        } else if (cccdColIdx === -1 && maNvColIdx === -1) {
           // Fallback: scan any cell containing a 9-12 digit ID
-          for (const val of Object.values(r)) {
+          for (const val of rowCells) {
             const cleaned = normalizeLookupToken(val);
             if (/^\d{9,12}$/.test(cleaned)) {
               extractedTokens.push(cleaned);

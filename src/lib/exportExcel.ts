@@ -52,6 +52,187 @@ export function exportToExcel<T extends Record<string, any>>(
   }
 }
 
+export interface ExcelSignatureSlot {
+  title: string;
+  subtitle?: string;
+}
+
+export interface ExcelFormalDocumentOptions {
+  /** Optional 2-line Vietnamese national motto above the title */
+  nationalHeader?: boolean;
+  /** Main uppercase document title, e.g. "DANH SÁCH CÔNG NHÂN ĐĂNG KÝ LƯU TRÚ TỪ ... Ở ..." */
+  title: string;
+  /** Optional secondary line (location, total count, date) */
+  subtitle?: string;
+  /** Optional date/place line rendered above the rightmost signature block */
+  placeDateLine?: string;
+  /** Signature columns rendered side-by-side below the table (e.g. Công an xã, Ban chỉ huy, Ban quản lý Ký túc xá) */
+  signatures?: ExcelSignatureSlot[];
+}
+
+/**
+ * Xuất file Excel (.xlsx) chuẩn biểu mẫu hành chính (có Tiêu đề gộp ô phía trên và Khung chữ ký nhiều bên phía dưới).
+ * Tự động gộp ô (!merges), cân chỉnh độ rộng cột (!cols) và chiều cao dòng (!rows) để in thẳng trên Excel / WPS Office.
+ */
+export function exportFormattedSheetToExcel<T extends Record<string, any>>(
+  data: T[],
+  fileName: string,
+  sheetName = 'Danh sách',
+  options?: ExcelFormalDocumentOptions
+): boolean {
+  try {
+    if (!data || data.length === 0) {
+      return exportToExcel(data, fileName, sheetName);
+    }
+
+    const keys = Object.keys(data[0] || {});
+    const colCount = Math.max(keys.length, 3);
+    const lastCol = colCount - 1;
+
+    const aoa: (string | number)[][] = [];
+    const merges: XLSX.Range[] = [];
+    const rowHeights: Array<{ hpt?: number }> = [];
+
+    const padRow = (firstCell = ''): (string | number)[] => {
+      const r: (string | number)[] = new Array(colCount).fill('');
+      r[0] = firstCell;
+      return r;
+    };
+
+    const pushMergedLine = (text: string, hpt?: number) => {
+      const rowIdx = aoa.length;
+      aoa.push(padRow(text));
+      if (lastCol > 0) {
+        merges.push({ s: { r: rowIdx, c: 0 }, e: { r: rowIdx, c: lastCol } });
+      }
+      rowHeights[rowIdx] = hpt ? { hpt } : {};
+    };
+
+    // 1. Header block
+    if (options) {
+      if (options.nationalHeader !== false) {
+        pushMergedLine('CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', 22);
+        pushMergedLine('Độc lập - Tự do - Hạnh phúc', 20);
+        pushMergedLine('', 10);
+      }
+      if (options.title?.trim()) {
+        pushMergedLine(options.title.trim(), 28);
+      }
+      if (options.subtitle?.trim()) {
+        pushMergedLine(options.subtitle.trim(), 20);
+      }
+      pushMergedLine('', 10);
+    }
+
+    // 2. Table header + data rows
+    const headerRowIdx = aoa.length;
+    aoa.push(keys);
+    rowHeights[headerRowIdx] = { hpt: 24 };
+
+    for (const row of data) {
+      const r: (string | number)[] = keys.map(k => {
+        const val = row[k];
+        if (val === undefined || val === null) return '';
+        return typeof val === 'number' ? val : String(val);
+      });
+      aoa.push(r);
+      rowHeights.push({ hpt: 20 });
+    }
+
+    // 3. Footer signature block (divided evenly across columns)
+    const sigs = options?.signatures || [];
+    if (sigs.length > 0) {
+      aoa.push(new Array(colCount).fill(''));
+      rowHeights.push({ hpt: 14 });
+
+      // Divide [0..lastCol] into sigs.length balanced horizontal spans
+      const spans: Array<{ start: number; end: number }> = [];
+      for (let i = 0; i < sigs.length; i++) {
+        const start = Math.floor((i * colCount) / sigs.length);
+        const end = Math.max(start, Math.floor(((i + 1) * colCount) / sigs.length) - 1);
+        spans.push({ start, end });
+      }
+
+      if (options?.placeDateLine?.trim()) {
+        const dateRowIdx = aoa.length;
+        const dateRow: (string | number)[] = new Array(colCount).fill('');
+        const lastSpan = spans[spans.length - 1];
+        dateRow[lastSpan.start] = options.placeDateLine.trim();
+        aoa.push(dateRow);
+        if (lastSpan.end > lastSpan.start) {
+          merges.push({ s: { r: dateRowIdx, c: lastSpan.start }, e: { r: dateRowIdx, c: lastSpan.end } });
+        }
+        rowHeights.push({ hpt: 20 });
+      }
+
+      const sigTitleRowIdx = aoa.length;
+      const sigTitleRow: (string | number)[] = new Array(colCount).fill('');
+      sigs.forEach((sig, i) => {
+        const { start, end } = spans[i];
+        sigTitleRow[start] = sig.title;
+        if (end > start) {
+          merges.push({ s: { r: sigTitleRowIdx, c: start }, e: { r: sigTitleRowIdx, c: end } });
+        }
+      });
+      aoa.push(sigTitleRow);
+      rowHeights.push({ hpt: 22 });
+
+      const hasSubtitles = sigs.some(s => Boolean(s.subtitle?.trim()));
+      if (hasSubtitles) {
+        const sigSubRowIdx = aoa.length;
+        const sigSubRow: (string | number)[] = new Array(colCount).fill('');
+        sigs.forEach((sig, i) => {
+          const { start, end } = spans[i];
+          sigSubRow[start] = sig.subtitle || '';
+          if (end > start) {
+            merges.push({ s: { r: sigSubRowIdx, c: start }, e: { r: sigSubRowIdx, c: end } });
+          }
+        });
+        aoa.push(sigSubRow);
+        rowHeights.push({ hpt: 18 });
+      }
+
+      // 4 blank signature rows for wet ink signatures & stamps
+      for (let k = 0; k < 4; k++) {
+        aoa.push(new Array(colCount).fill(''));
+        rowHeights.push({ hpt: 20 });
+      }
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    if (merges.length > 0) {
+      ws['!merges'] = merges;
+    }
+    ws['!rows'] = rowHeights;
+
+    // Auto-calculate column widths from table header + data rows only (avoid giant col 0 from merged title)
+    ws['!cols'] = keys.map((key) => {
+      let maxLen = key.length;
+      for (let i = 0; i < Math.min(data.length, 500); i++) {
+        const val = data[i]?.[key];
+        if (val !== undefined && val !== null) {
+          const str = String(val);
+          if (str.length > maxLen) {
+            maxLen = Math.min(str.length, 56);
+          }
+        }
+      }
+      return { wch: Math.max(maxLen + 4, key === 'STT' ? 6 : 13) };
+    });
+
+    const wb = XLSX.utils.book_new();
+    const safeSheetName = (sheetName || 'Sheet1')
+      .replace(/[:\\/?*[\]]/g, '')
+      .slice(0, 31);
+    XLSX.utils.book_append_sheet(wb, ws, safeSheetName || 'Sheet1');
+
+    return saveWorkbook(wb, fileName);
+  } catch (err) {
+    console.error('Lỗi khi xuất file Excel biểu mẫu:', err);
+    return exportToExcel(data, fileName, sheetName);
+  }
+}
+
 export interface ExcelSheetInput<T extends Record<string, any> = Record<string, any>> {
   name: string;
   data: T[];

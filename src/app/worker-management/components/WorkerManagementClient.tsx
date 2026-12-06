@@ -8,7 +8,13 @@ import WorkerFilters from './WorkerFilters';
 import BulkActionBar from './BulkActionBar';
 import { Plus, Download, Upload, X, FileText, AlertCircle, AlertTriangle, FileCheck, ChevronLeft, ChevronRight, Trash2, Building2, CheckSquare, Filter, Users, ArrowRightLeft, ShieldAlert, UserMinus, MoreHorizontal, Sparkles, Clock, BedDouble, CheckCircle2, CalendarCheck, Columns3, Bookmark, BookmarkPlus, RotateCcw, Rows3 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel, exportFormattedSheetToExcel } from '@/lib/exportExcel';
+import {
+  buildTamTruDocumentTitle,
+  buildTamTruExcelDocOptions,
+  DEFAULT_TAM_TRU_SIGNATURES,
+  inferDefaultTamTruDocMeta,
+} from '@/lib/tamTruExport';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -1412,6 +1418,33 @@ function TamTruExportModal({
 
   const targetList = filter === 'all' ? workers : filter === 'overdue' ? overdueList : unregisteredList;
 
+  const defaultDocMeta = useMemo(() => inferDefaultTamTruDocMeta(targetList), [targetList]);
+  const [includeFormalHeader, setIncludeFormalHeader] = useState(true);
+  const [fromDate, setFromDate] = useState(() => inferDefaultTamTruDocMeta(workers).fromDate);
+  const [toDate, setToDate] = useState(() => inferDefaultTamTruDocMeta(workers).toDate);
+  const [stayLocation, setStayLocation] = useState(() => inferDefaultTamTruDocMeta(workers).location);
+  const [customTitle, setCustomTitle] = useState('');
+  const [userEditedMeta, setUserEditedMeta] = useState(false);
+
+  useEffect(() => {
+    if (!userEditedMeta) {
+      setFromDate(defaultDocMeta.fromDate);
+      setToDate(defaultDocMeta.toDate);
+      setStayLocation(defaultDocMeta.location);
+    }
+  }, [defaultDocMeta, userEditedMeta]);
+
+  const previewTitle = useMemo(
+    () =>
+      buildTamTruDocumentTitle({
+        fromDate,
+        toDate,
+        location: stayLocation,
+        customTitle,
+      }),
+    [fromDate, toDate, stayLocation, customTitle]
+  );
+
   const missingLegalMetaCount = useMemo(
     () => targetList.filter(w => !w.cccd?.trim() || !w.hoKhauTinh?.trim() || !w.cccdNgayCap?.trim()).length,
     [targetList]
@@ -1463,7 +1496,19 @@ function TamTruExportModal({
     const suffix = filter === 'all' ? 'TatCa' : filter === 'overdue' ? 'QuaHan7Ngay' : 'ChuaDangKy';
     const tplTag = template === 'ct01_asm' ? 'CT01_ASM' : 'RutGon';
     const fileName = `KTX_TamTru_${tplTag}_${suffix}_${vnDate}.xlsx`;
-    exportToExcel(data, fileName, 'Tạm trú');
+
+    if (includeFormalHeader) {
+      const docOptions = buildTamTruExcelDocOptions(targetList, {
+        includeFormalHeader: true,
+        fromDate,
+        toDate,
+        location: stayLocation,
+        customTitle,
+      });
+      exportFormattedSheetToExcel(data, fileName, 'Tạm trú', docOptions);
+    } else {
+      exportToExcel(data, fileName, 'Tạm trú');
+    }
     toast.success(`Đã xuất ${data.length} bản ghi tạm trú (${template === 'ct01_asm' ? 'Mẫu CT01/ASM' : 'Mẫu rút gọn'})`);
 
     const eligibleIds = targetList
@@ -1480,18 +1525,18 @@ function TamTruExportModal({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/65 backdrop-blur-sm" onClick={onClose}>
       <div
-        className="surface-elevated rounded-t-3xl sm:rounded-2xl shadow-2xl border border-bdr3 w-full max-w-md overflow-hidden sheet-enter-bottom"
+        className="surface-elevated rounded-t-3xl sm:rounded-2xl shadow-2xl border border-bdr3 w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden sheet-enter-bottom"
         onClick={e => e.stopPropagation()}
       >
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
           <div className="w-10 h-1 rounded-full bg-bdr2" />
         </div>
-        <div className="flex items-center justify-between px-5 py-3.5 sm:py-4 border-b border-border">
+        <div className="flex items-center justify-between px-5 py-3.5 sm:py-4 border-b border-border shrink-0">
           <h2 className="text-base font-bold text-foreground">Xuất file Tạm Trú (Công An / DVC)</h2>
           <button onClick={onClose} className="p-2 rounded-lg text-mu hover:text-tx hover:bg-act transition-colors"><X size={16} /></button>
         </div>
 
-        <div className="p-5 space-y-3.5">
+        <div className="p-5 space-y-3.5 overflow-y-auto flex-1">
           {exportedUnregisteredIds.length > 0 ? (
             <div className="rounded-xl bg-okbg/30 border border-ok2/50 p-4 space-y-3">
               <div className="flex items-start gap-2.5">
@@ -1556,27 +1601,104 @@ function TamTruExportModal({
 
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-muted-foreground">Chọn danh sách cần xuất (theo bộ lọc hiện tại):</p>
-                <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
+                <label className="flex items-center gap-3 p-2.5 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
                   <input type="radio" name="tamtru-filter" value="unregistered" checked={filter === 'unregistered'} onChange={() => setFilter('unregistered')} className="accent-primary" />
                   <div>
                     <p className="text-sm font-semibold text-foreground">Chưa đăng ký tạm trú</p>
                     <p className="text-xs text-muted-foreground font-tabular">{unregisteredList.length} công nhân</p>
                   </div>
                 </label>
-                <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
+                <label className="flex items-center gap-3 p-2.5 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
                   <input type="radio" name="tamtru-filter" value="overdue" checked={filter === 'overdue'} onChange={() => setFilter('overdue')} className="accent-primary" />
                   <div>
                     <p className="text-sm font-semibold text-wn">Quá hạn &gt; 7 ngày chưa đăng ký</p>
                     <p className="text-xs text-muted-foreground font-tabular">{overdueList.length} công nhân ưu tiên nộp gấp</p>
                   </div>
                 </label>
-                <label className="flex items-center gap-3 p-3 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
+                <label className="flex items-center gap-3 p-2.5 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
                   <input type="radio" name="tamtru-filter" value="all" checked={filter === 'all'} onChange={() => setFilter('all')} className="accent-primary" />
                   <div>
                     <p className="text-sm font-semibold text-foreground">Tất cả (theo bộ lọc)</p>
                     <p className="text-xs text-muted-foreground font-tabular">{workers.length} bản ghi</p>
                   </div>
                 </label>
+              </div>
+
+              {/* Formal Header Title & 3-Party Signatures */}
+              <div className="rounded-xl border border-bdr2 bg-act/30 p-3 space-y-2.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-xs font-bold text-tx">
+                    Tiêu đề biểu mẫu &amp; Khung chữ ký trình ký
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={includeFormalHeader}
+                    onChange={e => setIncludeFormalHeader(e.target.checked)}
+                    className="accent-primary w-4 h-4 cursor-pointer"
+                  />
+                </label>
+
+                {includeFormalHeader && (
+                  <div className="space-y-2 pt-0.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-semibold text-mu mb-0.5">Từ ngày</label>
+                        <input
+                          type="text"
+                          value={fromDate}
+                          onChange={e => { setFromDate(e.target.value); setUserEditedMeta(true); }}
+                          placeholder="DD/MM/YYYY"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-mu mb-0.5">Đến ngày (để trống nếu không cần)</label>
+                        <input
+                          type="text"
+                          value={toDate}
+                          onChange={e => { setToDate(e.target.value); setUserEditedMeta(true); }}
+                          placeholder="DD/MM/YYYY"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-semibold text-mu mb-0.5">Địa điểm lưu trú (ở ...)</label>
+                      <input
+                        type="text"
+                        value={stayLocation}
+                        onChange={e => { setStayLocation(e.target.value); setUserEditedMeta(true); }}
+                        placeholder="VD: KTX Phước Vĩnh Tây"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-semibold text-mu mb-0.5">Tiêu đề tùy chỉnh (để trống để tự ghép)</label>
+                      <input
+                        type="text"
+                        value={customTitle}
+                        onChange={e => setCustomTitle(e.target.value)}
+                        placeholder={previewTitle}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx focus:outline-none focus:border-pri2"
+                      />
+                    </div>
+
+                    <div className="rounded-lg bg-surf border border-bdr px-3 py-2 space-y-1.5">
+                      <p className="text-[10px] font-bold text-tx text-center leading-snug">
+                        {previewTitle}
+                      </p>
+                      <div className="grid grid-cols-3 gap-1 pt-1 border-t border-bdr text-center">
+                        {DEFAULT_TAM_TRU_SIGNATURES.map(sig => (
+                          <div key={sig.title} className="text-[9px] font-bold text-mu leading-tight">
+                            {sig.title}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {missingLegalMetaCount > 0 && targetList.length > 0 && (
@@ -1592,7 +1714,7 @@ function TamTruExportModal({
         </div>
 
         {exportedUnregisteredIds.length === 0 && (
-          <div className="px-5 py-3 border-t border-border flex justify-end gap-2">
+          <div className="px-5 py-3 border-t border-border flex justify-end gap-2 shrink-0">
             <button onClick={onClose} className="btn-secondary text-xs">Hủy</button>
             <button onClick={handleExport} disabled={targetList.length === 0} className="btn-primary text-xs disabled:opacity-50">
               <FileCheck size={14} />Xuất Excel ({targetList.length})
