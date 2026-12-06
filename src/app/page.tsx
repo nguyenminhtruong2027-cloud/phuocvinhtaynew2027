@@ -1703,6 +1703,10 @@ export default function OccupancyDashboardPage() {
   const kpiPendingCapacity = systemMetrics.pendingCapacity;
   const kpiReadyRooms = systemMetrics.readyRooms;
   const kpiUninstalledRooms = systemMetrics.uninstalledRooms;
+  const kpiUninstalledShortfall = systemMetrics.uninstalledShortfall;
+  const kpiUnderEquippedRooms = systemMetrics.underEquippedRooms;
+  const kpiUnderEquippedShortfall = systemMetrics.underEquippedShortfall;
+  const hasCapacityTierGap = kpiUninstalledRooms > 0 || kpiDesignCapacity !== kpiReadyCapacity;
   const kpiReadyEmptyRooms = systemMetrics.readyEmptyRooms;
   const kpiFillRate = selectedKTX === 'all' ? fillRateAll : filteredFillRate;
   const kpiDesignFillRate = systemMetrics.designFillRate;
@@ -2240,7 +2244,7 @@ export default function OccupancyDashboardPage() {
                   </span>
                 }
                 sub={
-                  kpiUninstalledRooms > 0
+                  hasCapacityTierGap
                     ? capacityMode === 'design'
                       ? `Thiết kế: ${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ · Khả dụng: ${kpiReadyCapacity.toLocaleString('vi-VN')} (${kpiReadyRooms}P)`
                       : `Khả dụng: ${kpiReadyCapacity.toLocaleString('vi-VN')} chỗ (${kpiReadyRooms}P) · Thiết kế: ${kpiDesignCapacity.toLocaleString('vi-VN')}`
@@ -2249,8 +2253,8 @@ export default function OccupancyDashboardPage() {
                 icon={LayoutGrid}
                 tone="slate"
                 bottomInfo={
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-1.5 text-[11px] sm:text-xs">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] sm:text-xs">
                       <div
                         className="inline-flex items-center p-0.5 rounded-lg bg-act border border-bdr2"
                         role="group"
@@ -2267,7 +2271,7 @@ export default function OccupancyDashboardPage() {
                               ? 'bg-pri text-white shadow-sm'
                               : 'text-mu hover:text-tx'
                           }`}
-                          title={`Tính theo định mức chuẩn ${DEFAULT_ROOM_CAPACITY} chỗ/phòng (${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ)`}
+                          title={`Tính theo định mức chuẩn ${DEFAULT_ROOM_CAPACITY} chỗ/phòng (${kpiRooms}P × ${DEFAULT_ROOM_CAPACITY} = ${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ)`}
                         >
                           Định mức 20/P
                         </button>
@@ -2287,19 +2291,36 @@ export default function OccupancyDashboardPage() {
                           Giường CSVC
                         </button>
                       </div>
-                      {kpiUninstalledRooms > 0 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRoomFilterMode('uninstalled');
-                            setDashboardTab('heatmap');
-                          }}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md tint-wn border border-wn/40 text-wn text-[10px] font-bold font-tabular hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
-                          title={`Bấm để xem ${kpiUninstalledRooms} phòng đang 0 giường (thiếu ${kpiPendingCapacity.toLocaleString('vi-VN')} chỗ so với thiết kế)`}
-                        >
-                          {kpiUninstalledRooms}P 0G (-{kpiPendingCapacity})
-                        </button>
+                      {(kpiUninstalledRooms > 0 || kpiUnderEquippedRooms > 0) && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {kpiUninstalledRooms > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRoomFilterMode('uninstalled');
+                                setDashboardTab('heatmap');
+                              }}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md tint-wn border border-wn/40 text-wn text-[10px] font-bold font-tabular hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+                              title={`Bấm để xem ${kpiUninstalledRooms} phòng đang 0 giường (thiếu ${kpiUninstalledShortfall.toLocaleString('vi-VN')} chỗ so với thiết kế)`}
+                            >
+                              {kpiUninstalledRooms}P 0G (-{kpiUninstalledShortfall})
+                            </button>
+                          )}
+                          {kpiUnderEquippedRooms > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                router.push('/facilities?filter=nonstandard');
+                              }}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md tint-dgr border border-dgr/40 text-dgr text-[10px] font-bold font-tabular hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+                              title={`Có ${kpiUnderEquippedRooms} phòng đã lắp giường nhưng thiếu ${kpiUnderEquippedShortfall} chỗ so với định mức 20 chỗ/phòng — bấm để mở Cơ sở vật chất kiểm tra ngay`}
+                            >
+                              {kpiUnderEquippedRooms}P thiếu giường (-{kpiUnderEquippedShortfall})
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2312,7 +2333,7 @@ export default function OccupancyDashboardPage() {
                 label="Tỷ Lệ Lấp Đầy"
                 value={<AnimatedNumber value={kpiFillRate} format={n => `${Math.round(n)}%`} />}
                 sub={
-                  kpiUninstalledRooms > 0
+                  hasCapacityTierGap
                     ? capacityMode === 'design'
                       ? `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiDesignCapacity.toLocaleString('vi-VN')} thiết kế · Trống ${kpiDesignVacant.toLocaleString('vi-VN')} (${kpiReadyVacant.toLocaleString('vi-VN')} sẵn sàng)`
                       : `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiReadyCapacity.toLocaleString('vi-VN')} khả dụng · Trống ${kpiReadyVacant.toLocaleString('vi-VN')} (${kpiDesignVacant.toLocaleString('vi-VN')} thiết kế)`
@@ -2329,14 +2350,14 @@ export default function OccupancyDashboardPage() {
                   <div className="w-full space-y-1.5">
                     <div className="flex items-center justify-between text-[11px] sm:text-xs gap-1">
                       <span className="text-mu font-medium truncate">
-                        {kpiUninstalledRooms > 0
+                        {hasCapacityTierGap
                           ? capacityMode === 'design'
                             ? 'Đối chiếu khả dụng (CSVC):'
                             : 'Đối chiếu thiết kế (20/P):'
                           : 'Tiến độ lấp đầy'}
                       </span>
                       <span className="text-ok font-bold font-tabular whitespace-nowrap shrink-0">
-                        {kpiUninstalledRooms > 0
+                        {hasCapacityTierGap
                           ? capacityMode === 'design'
                             ? `${kpiActualFillRate}% (${kpiWithRoom}/${kpiReadyCapacity})`
                             : `${kpiDesignFillRate}% (${kpiWithRoom}/${kpiDesignCapacity})`

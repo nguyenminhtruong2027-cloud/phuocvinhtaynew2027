@@ -33,7 +33,7 @@ import {
   normalizeKtxLabel,
   normalizeDayLabel,
 } from '@/lib/ktxStructure';
-import { compareKtxNames, naturalSortCompare } from '@/data/workers';
+import { compareKtxNames, DEFAULT_ROOM_CAPACITY, naturalSortCompare } from '@/data/workers';
 import { getVNDateString } from '@/lib/vnDate';
 import { syncBedsForFacilityRoom } from '@/lib/bedSync';
 import {
@@ -829,6 +829,15 @@ export default function FacilitiesClient() {
   const [filterVisibility, setFilterVisibility] = useState<'all' | 'visible' | 'hidden'>('all');
   const [searchPhong, setSearchPhong] = useState('');
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [filterCapacityGap, setFilterCapacityGap] = useState<'all' | 'zero' | 'nonstandard'>('all');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const param = new URLSearchParams(window.location.search).get('filter');
+    if (param === 'nonstandard' || param === 'zero') {
+      setFilterCapacityGap(param);
+    }
+  }, []);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingRow, setEditingRow] = useState<EditingRow | null>(null);
@@ -1169,6 +1178,16 @@ export default function FacilitiesClient() {
   const accommodationCountInKtx = ktxScopedRows.length - functionalCountInKtx;
   const hiddenCountInKtx = ktxScopedRows.filter(r => r.is_visible === false).length;
   const visibleCountInKtx = ktxScopedRows.length - hiddenCountInKtx;
+  const nonStandardCountInKtx = ktxScopedRows.filter(r => {
+    const isOperational = (r.room_type || 'accommodation') === 'accommodation' && r.is_visible !== false;
+    const cap = Number(r.giuong) || 0;
+    return isOperational && cap > 0 && cap !== DEFAULT_ROOM_CAPACITY;
+  }).length;
+  const underStandardCountInKtx = ktxScopedRows.filter(r => {
+    const isOperational = (r.room_type || 'accommodation') === 'accommodation' && r.is_visible !== false;
+    const cap = Number(r.giuong) || 0;
+    return isOperational && cap > 0 && cap < DEFAULT_ROOM_CAPACITY;
+  }).length;
 
   // Detect any Dãy where accommodation rooms have gaps or don't start cleanly at 1..N
   const daysWithRoomNumberGaps = (() => {
@@ -1213,6 +1232,13 @@ export default function FacilitiesClient() {
     if (filterVisibility === 'hidden' && r.is_visible !== false) return false;
     if (filterVisibility === 'visible' && r.is_visible === false) return false;
     if (onlyIssues && !hasFacilityIssue(r.ghi_chu)) return false;
+    if (filterCapacityGap !== 'all') {
+      const isOperational = (r.room_type || 'accommodation') === 'accommodation' && r.is_visible !== false;
+      const cap = Number(r.giuong) || 0;
+      if (!isOperational) return false;
+      if (filterCapacityGap === 'zero' && cap !== 0) return false;
+      if (filterCapacityGap === 'nonstandard' && (cap <= 0 || cap === DEFAULT_ROOM_CAPACITY)) return false;
+    }
     if (searchPhong.trim()) {
       const q = searchPhong.toLowerCase();
       if (
@@ -1282,7 +1308,7 @@ export default function FacilitiesClient() {
     return grouped;
   })();
 
-  const canDragReorder = sortField === 'day' && sortAsc && !searchPhong.trim() && filterRoomType === 'all' && filterVisibility === 'all' && !onlyIssues;
+  const canDragReorder = sortField === 'day' && sortAsc && !searchPhong.trim() && filterRoomType === 'all' && filterVisibility === 'all' && !onlyIssues && filterCapacityGap === 'all';
 
   const hasCustomOrderInActiveKtx = allDayOptions.some(d => {
     if (filterDay && d !== filterDay) return false;
@@ -1301,6 +1327,9 @@ export default function FacilitiesClient() {
     let opCapacity = 0;
     let opRoomsWithBeds = 0;
     let opUninstalledRooms = 0;
+    let opUnderStandardRooms = 0;
+    let opUnderStandardShortfall = 0;
+    let opNonStandardRooms = 0;
     let nonOpBunks = 0;
     let nonOpCapacity = 0;
 
@@ -1311,14 +1340,34 @@ export default function FacilitiesClient() {
       if (isOperational) {
         opBunks += bunks;
         opCapacity += cap;
-        if (cap > 0) opRoomsWithBeds++;
-        else opUninstalledRooms++;
+        if (cap > 0) {
+          opRoomsWithBeds++;
+          if (cap !== DEFAULT_ROOM_CAPACITY) {
+            opNonStandardRooms++;
+            if (cap < DEFAULT_ROOM_CAPACITY) {
+              opUnderStandardRooms++;
+              opUnderStandardShortfall += DEFAULT_ROOM_CAPACITY - cap;
+            }
+          }
+        } else {
+          opUninstalledRooms++;
+        }
       } else {
         nonOpBunks += bunks;
         nonOpCapacity += cap;
       }
     }
-    return { opBunks, opCapacity, opRoomsWithBeds, opUninstalledRooms, nonOpBunks, nonOpCapacity };
+    return {
+      opBunks,
+      opCapacity,
+      opRoomsWithBeds,
+      opUninstalledRooms,
+      opUnderStandardRooms,
+      opUnderStandardShortfall,
+      opNonStandardRooms,
+      nonOpBunks,
+      nonOpCapacity,
+    };
   }, [filteredRows]);
 
   // ─── Execute Import (shared by direct new-format import & legacy modal confirm) ──
@@ -3067,7 +3116,7 @@ export default function FacilitiesClient() {
   const inputClass = "w-16 px-1.5 py-0.5 text-sm border border-border rounded bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-center";
 
   const hasActiveFilters = Boolean(
-    filterDay || filterRoomType !== 'all' || filterVisibility !== 'all' || searchPhong.trim() || onlyIssues
+    filterDay || filterRoomType !== 'all' || filterVisibility !== 'all' || searchPhong.trim() || onlyIssues || filterCapacityGap !== 'all'
   );
 
   return (
@@ -3516,6 +3565,30 @@ export default function FacilitiesClient() {
             </span>
           )}
         </button>
+        {(nonStandardCountInKtx > 0 || filterCapacityGap === 'nonstandard') && (
+          <button
+            type="button"
+            onClick={() => setFilterCapacityGap(prev => (prev === 'nonstandard' ? 'all' : 'nonstandard'))}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+              filterCapacityGap === 'nonstandard'
+                ? 'tint-dgr text-dgr border-dgr'
+                : 'bg-background text-muted-foreground border-border hover:text-foreground'
+            }`}
+            title={`Lọc nhanh các phòng ở đang hiện có sức chứa khác định mức ${DEFAULT_ROOM_CAPACITY} chỗ/phòng (ví dụ phòng nhập 9 bộ / 18 chỗ)`}
+          >
+            <BedDouble size={13} />
+            <span>
+              {underStandardCountInKtx === nonStandardCountInKtx && underStandardCountInKtx > 0
+                ? 'Phòng thiếu giường (<20 chỗ)'
+                : `Phòng lệch chuẩn (≠${DEFAULT_ROOM_CAPACITY} chỗ)`}
+            </span>
+            {nonStandardCountInKtx > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-red-500/20 text-dgr font-tabular">
+                {nonStandardCountInKtx}
+              </span>
+            )}
+          </button>
+        )}
         {hasActiveFilters && (
           <button
             onClick={() => {
@@ -3524,6 +3597,7 @@ export default function FacilitiesClient() {
               setFilterVisibility('all');
               setSearchPhong('');
               setOnlyIssues(false);
+              setFilterCapacityGap('all');
             }}
             className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground border border-border rounded-lg hover:bg-muted transition-colors"
           >
@@ -3582,9 +3656,26 @@ export default function FacilitiesClient() {
                   </p>
                 )}
                 {isCapCard && operationalMetrics.opUninstalledRooms > 0 && (
-                  <p className="text-[10px] text-amber-500/90 font-tabular leading-tight">
+                  <button
+                    type="button"
+                    onClick={() => setFilterCapacityGap(prev => (prev === 'zero' ? 'all' : 'zero'))}
+                    className="text-left text-[10px] text-amber-500/90 hover:underline font-tabular leading-tight cursor-pointer"
+                    title="Bấm để lọc nhanh danh sách các phòng đang có 0 giường"
+                  >
                     {operationalMetrics.opUninstalledRooms} phòng 0 giường
-                  </p>
+                  </button>
+                )}
+                {isCapCard && operationalMetrics.opNonStandardRooms > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterCapacityGap(prev => (prev === 'nonstandard' ? 'all' : 'nonstandard'))}
+                    className="text-left text-[10px] text-dgr hover:underline font-semibold font-tabular leading-tight cursor-pointer"
+                    title={`Bấm để lọc ngay phòng đang lệch định mức ${DEFAULT_ROOM_CAPACITY} chỗ/phòng để kiểm tra & sửa`}
+                  >
+                    {operationalMetrics.opUnderStandardRooms === operationalMetrics.opNonStandardRooms
+                      ? `${operationalMetrics.opUnderStandardRooms} phòng thiếu giường (-${operationalMetrics.opUnderStandardShortfall})`
+                      : `${operationalMetrics.opNonStandardRooms} phòng lệch chuẩn (≠${DEFAULT_ROOM_CAPACITY})`}
+                  </button>
                 )}
               </div>
             );

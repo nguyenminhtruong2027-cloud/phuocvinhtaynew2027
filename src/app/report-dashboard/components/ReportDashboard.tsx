@@ -671,6 +671,7 @@ export default function ReportDashboard() {
     let designCapacity = 0;
     let readyRooms = 0;
     let uninstalledRooms = 0;
+    let underEquippedRooms = 0;
 
     activeFacilities.forEach(f => {
       const fk = (f.ktx ?? '').trim();
@@ -685,10 +686,15 @@ export default function ReportDashboard() {
       if (!rKeySet.has(rKey)) {
         rKeySet.add(rKey);
         const cap = getRoomCap(fk, fb, fr);
+        const stdCap = resolveDesignRoomCapacity(cap);
         readyCapacity += cap;
-        designCapacity += resolveDesignRoomCapacity(cap);
-        if (cap > 0) readyRooms++;
-        else uninstalledRooms++;
+        designCapacity += stdCap;
+        if (cap > 0) {
+          readyRooms++;
+          if (cap < stdCap) underEquippedRooms++;
+        } else {
+          uninstalledRooms++;
+        }
       }
     });
 
@@ -704,10 +710,15 @@ export default function ReportDashboard() {
         if (!rKeySet.has(rKey) && !hiddenOrFunctionalKeys.has(rKey)) {
           rKeySet.add(rKey);
           const cap = getRoomCap(wk, wb, wr);
+          const stdCap = resolveDesignRoomCapacity(cap);
           readyCapacity += cap;
-          designCapacity += resolveDesignRoomCapacity(cap);
-          if (cap > 0) readyRooms++;
-          else uninstalledRooms++;
+          designCapacity += stdCap;
+          if (cap > 0) {
+            readyRooms++;
+            if (cap < stdCap) underEquippedRooms++;
+          } else {
+            uninstalledRooms++;
+          }
         }
       }
     });
@@ -722,7 +733,7 @@ export default function ReportDashboard() {
     return {
       total, male, female, xd, me, vincons, otherUnit,
       tamTruRegistered, tamTruUnregistered, tamTruOverdue, topContractors,
-      buildingCount, roomCount, readyRooms, uninstalledRooms,
+      buildingCount, roomCount, readyRooms, uninstalledRooms, underEquippedRooms,
       capacity, readyCapacity, designCapacity,
       fillRate, readyFillRate, designFillRate,
       workersWithRoom, missingData
@@ -1302,10 +1313,16 @@ export default function ReportDashboard() {
                   <p className="text-xs font-bold text-mu uppercase tracking-wider">SỐ DÃY / PHÒNG</p>
                   <h3 className="text-3xl font-extrabold text-tx font-tabular mt-1">{stats.buildingCount} / {stats.roomCount}</h3>
                   <p className="text-xs text-mu mt-1">
-                    {stats.uninstalledRooms > 0
-                      ? capacityMode === 'design'
-                        ? `Thiết kế: ${stats.designCapacity.toLocaleString('vi-VN')} · Khả dụng: ${stats.readyCapacity.toLocaleString('vi-VN')} (${stats.uninstalledRooms}P 0G)`
-                        : `Khả dụng: ${stats.readyCapacity.toLocaleString('vi-VN')} · Thiết kế: ${stats.designCapacity.toLocaleString('vi-VN')} (${stats.uninstalledRooms}P 0G)`
+                    {stats.uninstalledRooms > 0 || stats.designCapacity !== stats.readyCapacity
+                      ? (() => {
+                          const notes: string[] = [];
+                          if (stats.uninstalledRooms > 0) notes.push(`${stats.uninstalledRooms}P 0G`);
+                          if (stats.underEquippedRooms > 0) notes.push(`${stats.underEquippedRooms}P thiếu giường`);
+                          const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+                          return capacityMode === 'design'
+                            ? `Thiết kế: ${stats.designCapacity.toLocaleString('vi-VN')} · Khả dụng: ${stats.readyCapacity.toLocaleString('vi-VN')}${suffix}`
+                            : `Khả dụng: ${stats.readyCapacity.toLocaleString('vi-VN')} · Thiết kế: ${stats.designCapacity.toLocaleString('vi-VN')}${suffix}`;
+                        })()
                       : `Sức chứa: ${stats.capacity.toLocaleString('vi-VN')} chỗ`}
                   </p>
                 </div>
@@ -1320,7 +1337,7 @@ export default function ReportDashboard() {
                   <h3 className="text-3xl font-extrabold text-ok font-tabular mt-1">{stats.fillRate}%</h3>
                   <p className="text-xs text-mu mt-1">
                     {stats.workersWithRoom.toLocaleString('vi-VN')}/{stats.capacity.toLocaleString('vi-VN')} chỗ
-                    {stats.uninstalledRooms > 0
+                    {stats.uninstalledRooms > 0 || stats.designCapacity !== stats.readyCapacity
                       ? capacityMode === 'design'
                         ? ` · Khả dụng ${stats.readyFillRate}%`
                         : ` · Thiết kế ${stats.designFillRate}%`
