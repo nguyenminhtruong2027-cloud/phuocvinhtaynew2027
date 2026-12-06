@@ -144,6 +144,16 @@ export interface RetentionCleanupResult {
   error?: string;
 }
 
+export interface PurgeReentryHistoryResult {
+  ok: boolean;
+  history_deleted: number;
+  deletion_log_hidden: number;
+  deletion_log_deleted: number;
+  hard_delete_mode: boolean;
+  total_affected: number;
+  error?: string;
+}
+
 export interface RepairBedSyncResult {
   ok: boolean;
   released_orphans?: number;
@@ -239,6 +249,9 @@ export const PHASE2_MIGRATION_FILE =
 
 export const PHASE3_MIGRATION_FILE =
   'supabase/migrations/20261208000000_database_phase3_integrity_and_tamtru.sql';
+
+export const REENTRY_PURGE_MIGRATION_FILE =
+  'supabase/migrations/20261209000000_reentry_history_purge_rpc.sql';
 
 export function isUpgradeRpcMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -624,5 +637,54 @@ export async function runDatabaseRetentionCleanup(
   return {
     result: (data || null) as RetentionCleanupResult | null,
     rpcMissing: false,
+  };
+}
+
+export async function purgeReentryHistoryAtomic(params: {
+  historyIds: string[];
+  deletionLogIds: string[];
+  hardDeleteDeletionLog?: boolean;
+  sampleLabels?: string[];
+}): Promise<{
+  ok: boolean;
+  rpcMissing: boolean;
+  result?: PurgeReentryHistoryResult;
+  error?: string;
+}> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('purge_reentry_history_atomic', {
+    p_history_ids: params.historyIds,
+    p_deletion_log_ids: params.deletionLogIds,
+    p_hard_delete_deletion_log: Boolean(params.hardDeleteDeletionLog),
+    p_sample_labels: (params.sampleLabels || []).slice(0, 6),
+  });
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      return { ok: false, rpcMissing: true };
+    }
+    return { ok: false, rpcMissing: false, error: error.message };
+  }
+
+  const res = (data || {}) as Partial<PurgeReentryHistoryResult>;
+  if (!res.ok) {
+    return {
+      ok: false,
+      rpcMissing: false,
+      error: res.error || 'Không thể xóa hồ sơ tái nhập.',
+    };
+  }
+
+  return {
+    ok: true,
+    rpcMissing: false,
+    result: {
+      ok: true,
+      history_deleted: res.history_deleted ?? 0,
+      deletion_log_hidden: res.deletion_log_hidden ?? 0,
+      deletion_log_deleted: res.deletion_log_deleted ?? 0,
+      hard_delete_mode: Boolean(res.hard_delete_mode),
+      total_affected: res.total_affected ?? 0,
+    },
   };
 }
