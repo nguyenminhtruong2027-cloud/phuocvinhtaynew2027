@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import {
   DutyKtx,
   SpecialistWithDuty,
@@ -265,28 +266,11 @@ export default function ExecutiveSpecialistsCard({
     loadDutyAssignments();
   }, [loadProfiles, loadDutyAssignments]);
 
-  // 3. Supabase Realtime Subscription + Local Storage sync for table `duty_assignments`
+  // 3. Supabase Realtime Subscription via shared hub for table `duty_assignments`
   useEffect(() => {
-    const supabase = createClient();
-    let channel: any = null;
-    try {
-      channel = supabase
-        .channel('duty_assignments_realtime_channel')
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
-            table: 'duty_assignments',
-          },
-          () => {
-            loadDutyAssignments();
-          }
-        )
-        .subscribe();
-    } catch {
-      // Ignore channel setup errors if table is not in publication yet
-    }
+    const unsubDuty = subscribeTableChangesDebounced('duty_assignments', () => {
+      loadDutyAssignments();
+    }, 350);
 
     const handleFocus = () => {
       loadDutyAssignments();
@@ -315,9 +299,7 @@ export default function ExecutiveSpecialistsCard({
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      if (channel) {
-        supabase.removeChannel(channel);
-      }
+      unsubDuty();
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('ktx_duty_updated', handleDutyEvent);
       window.removeEventListener('ktx_profiles_updated', handleProfilesEvent);

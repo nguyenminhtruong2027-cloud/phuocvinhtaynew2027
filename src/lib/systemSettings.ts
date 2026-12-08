@@ -1,6 +1,8 @@
 'use client';
 
 import { createClient } from '@/lib/supabase/client';
+import { CACHE_KEYS, getCachedData, invalidateDomainCaches, setCachedData } from '@/lib/clientCache';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 
 export interface LegacySentinelSpec {
   ktx: string;
@@ -11,6 +13,13 @@ export interface LegacySentinelSpec {
 // Track whether `public.system_settings` is missing in the current DB so we don't spam 404s
 let _systemSettingsMissing: boolean | null = null;
 
+// Single batched cache for ALL `public.system_settings` rows (turns 6-8 separate calls into 1!)
+const SETTINGS_TTL_MS = 60_000;
+let _allSettingsMap: Record<string, unknown> | null = null;
+let _allSettingsLoadedAt = 0;
+let _inflightAllSettings: Promise<Record<string, unknown> | null> | null = null;
+let _realtimeBound = false;
+
 function isMissingSystemSettingsError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
   if (err.code === '42P01' || err.code === 'PGRST205') return true;
@@ -20,44 +29,140 @@ function isMissingSystemSettingsError(err: { code?: string; message?: string } |
 
 export function resetSystemSettingsAvailabilityFlag(): void {
   _systemSettingsMissing = null;
+  _allSettingsMap = null;
+  _allSettingsLoadedAt = 0;
+  _inflightAllSettings = null;
+}
+
+export function invalidateSystemSettingsCache(): void {
+  _allSettingsMap = null;
+  _allSettingsLoadedAt = 0;
+  _inflightAllSettings = null;
+  invalidateDomainCaches('settings');
 }
 
 /**
- * Reads a JSON configuration object from `public.system_settings` first,
- * falling back seamlessly to the legacy `room_units` sentinel row if the
- * `system_settings` table has not been migrated yet or has no row for this key.
+ * Pre-warms the global `system_settings` cache from `get_dashboard_bootstrap()`
+ * so subsequent `fetchSystemSetting()` calls execute in 0ms with 0 network requests.
  */
-export async function fetchSystemSetting<T>(
-  key: string,
-  legacySentinel?: LegacySentinelSpec
-): Promise<{ found: boolean; value: T | null; source: 'system_settings' | 'room_units' | 'none' }> {
-  const supabase = createClient();
+export function hydrateSystemSettingsMap(map: Record<string, unknown> | null | undefined): void {
+  if (!map || typeof map !== 'object') return;
+  _systemSettingsMissing = false;
+  _allSettingsMap = { ...map };
+  _allSettingsLoadedAt = Date.now();
+  setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, _allSettingsMap, { persist: true });
+}
 
-  if (_systemSettingsMissing !== true) {
+function ensureSettingsRealtimeInvalidation(): void {
+  if (_realtimeBound || typeof window === 'undefined') return;
+  _realtimeBound = true;
+  subscribeTableChanges('system_settings', (payload) => {
+    const row = (payload.new || payload.old) as { key?: string; value?: unknown } | undefined;
+    if (payload.eventType === 'DELETE' && row?.key && _allSettingsMap) {
+      const next = { ..._allSettingsMap };
+      delete next[row.key];
+      _allSettingsMap = next;
+      _allSettingsLoadedAt = Date.now();
+      setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, next, { persist: true });
+      return;
+    }
+    if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && row?.key && _allSettingsMap) {
+      const next = { ..._allSettingsMap, [row.key]: row.value };
+      _allSettingsMap = next;
+      _allSettingsLoadedAt = Date.now();
+      setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, next, { persist: true });
+      return;
+    }
+    _allSettingsLoadedAt = 0;
+  });
+}
+
+/**
+ * Fetches ALL key-value pairs from `public.system_settings` in ONE lightweight query
+ * with 60s TTL, in-flight deduplication, L2 sessionStorage hydration, and Realtime patching.
+ */
+export async function fetchAllSystemSettings(
+  forceRefresh = false
+): Promise<Record<string, unknown> | null> {
+  if (_systemSettingsMissing === true && !forceRefresh) return null;
+  ensureSettingsRealtimeInvalidation();
+
+  const now = Date.now();
+  if (!forceRefresh && _allSettingsMap && now - _allSettingsLoadedAt < SETTINGS_TTL_MS) {
+    return _allSettingsMap;
+  }
+
+  if (!forceRefresh && !_allSettingsMap) {
+    const warm = getCachedData<Record<string, unknown>>(CACHE_KEYS.SYSTEM_SETTINGS_ALL, SETTINGS_TTL_MS, { persist: true });
+    if (warm) {
+      _allSettingsMap = warm;
+      _allSettingsLoadedAt = now;
+      return warm;
+    }
+  }
+
+  if (!forceRefresh && _inflightAllSettings) {
+    return _inflightAllSettings;
+  }
+
+  _inflightAllSettings = (async () => {
     try {
+      const supabase = createClient();
       const { data, error } = await supabase
         .from('system_settings')
-        .select('value')
-        .eq('key', key)
-        .maybeSingle();
+        .select('key, value');
 
       if (error) {
         if (isMissingSystemSettingsError(error)) {
           _systemSettingsMissing = true;
         }
-      } else {
-        _systemSettingsMissing = false;
-        if (data && data.value !== null && data.value !== undefined) {
-          return { found: true, value: data.value as T, source: 'system_settings' };
-        }
+        return _allSettingsMap;
       }
+
+      _systemSettingsMissing = false;
+      const map: Record<string, unknown> = {};
+      (data || []).forEach((row: { key?: string; value?: unknown }) => {
+        if (row?.key) {
+          map[row.key] = row.value;
+        }
+      });
+      _allSettingsMap = map;
+      _allSettingsLoadedAt = Date.now();
+      setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, map, { persist: true });
+      return map;
     } catch {
-      // fall through to legacy sentinel
+      return _allSettingsMap;
+    } finally {
+      _inflightAllSettings = null;
+    }
+  })();
+
+  return _inflightAllSettings;
+}
+
+/**
+ * Reads a JSON configuration object from the batched `public.system_settings` cache first,
+ * falling back seamlessly to the legacy `room_units` sentinel row if the
+ * `system_settings` table has not been migrated yet or has no row for this key.
+ */
+export async function fetchSystemSetting<T>(
+  key: string,
+  legacySentinel?: LegacySentinelSpec,
+  forceRefresh = false
+): Promise<{ found: boolean; value: T | null; source: 'system_settings' | 'room_units' | 'none' }> {
+  if (_systemSettingsMissing !== true) {
+    const allMap = await fetchAllSystemSettings(forceRefresh);
+    if (allMap && Object.prototype.hasOwnProperty.call(allMap, key)) {
+      const val = allMap[key];
+      if (val !== null && val !== undefined) {
+        return { found: true, value: val as T, source: 'system_settings' };
+      }
     }
   }
 
   if (legacySentinel) {
     try {
+      const supabase = createClient();
       const { data, error } = await supabase
         .from('room_units')
         .select('room_label')
@@ -82,7 +187,7 @@ export async function fetchSystemSetting<T>(
 }
 
 /**
- * Persists a JSON configuration object to `public.system_settings`.
+ * Persists a JSON configuration object to `public.system_settings` and updates the shared cache immediately.
  * Falls back transparently to the legacy `room_units` sentinel row if
  * `system_settings` is not yet deployed in Supabase.
  */
@@ -107,6 +212,9 @@ export async function saveSystemSetting<T>(
       );
       if (!error) {
         _systemSettingsMissing = false;
+        _allSettingsMap = { ...(_allSettingsMap || {}), [key]: value };
+        _allSettingsLoadedAt = Date.now();
+        setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, _allSettingsMap, { persist: true });
         return { saved: true, source: 'system_settings' };
       }
       if (isMissingSystemSettingsError(error)) {
@@ -238,8 +346,8 @@ BEGIN
   IF to_regclass('public.bed_reservations') IS NOT NULL THEN
     DROP POLICY IF EXISTS "bed_reservations_write_staff" ON public.bed_reservations;
     CREATE POLICY "bed_reservations_write_staff" ON public.bed_reservations FOR ALL TO authenticated
-      USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND (p.role IN ('super_admin', 'admin') OR (p.role = 'staff' AND public.can_access_block(bed_reservations.day, bed_reservations.ktx)))))
-      WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND (p.role IN ('super_admin', 'admin') OR (p.role = 'staff' AND public.can_access_block(bed_reservations.day, bed_reservations.ktx)))));
+      USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND (p.role IN ('super_admin', 'admin') OR (p.role = 'staff' AND public.can_access_block(bed_reservations.ktx, bed_reservations.day)))))
+      WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND (p.role IN ('super_admin', 'admin') OR (p.role = 'staff' AND public.can_access_block(bed_reservations.ktx, bed_reservations.day)))));
   END IF;
 END $$;
 

@@ -9,6 +9,7 @@ import BedInspectClient from './BedInspectClient';
 import RoomIssueQrPortalTab from './RoomIssueQrPortalTab';
 import WorkerPortalQrTab from './WorkerPortalQrTab';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import {
   QrCode,
@@ -170,24 +171,10 @@ export default function QRPortalTabsWrapper() {
   useEffect(() => {
     fetchPendingCounts();
     if (isTechnician) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleFetch = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        fetchPendingCounts();
-      }, 450);
-    };
-    const channel = supabase
-      .channel('qr_portal_pending_counts_badge')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'worker_registrations' }, () => {
-        scheduleFetch();
-      })
-      .subscribe();
-    return () => {
-      if (timer) clearTimeout(timer);
-      supabase.removeChannel(channel);
-    };
-  }, [fetchPendingCounts, isTechnician, supabase]);
+    return subscribeTableChangesDebounced('worker_registrations', () => {
+      fetchPendingCounts();
+    }, 450);
+  }, [fetchPendingCounts, isTechnician]);
 
   const tabItems = useMemo(() => {
     const full = [

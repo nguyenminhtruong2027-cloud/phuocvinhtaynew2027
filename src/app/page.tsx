@@ -19,7 +19,10 @@ import { CraftIconBadge, type CraftTone } from '@/components/ui/CraftIcon';
 import { AnimatedNumber, SlidingTabs, StaggerGrid, StaggerItem } from '@/components/ui/MotionPrimitives';
 import dynamic from 'next/dynamic';
 import { createClient } from '@/lib/supabase/client';
-import { subscribeTableChanges } from '@/lib/realtimeHub';
+import { subscribeTableChanges, subscribeTableChangesDebounced } from '@/lib/realtimeHub';
+import { fetchDashboardBootstrap } from '@/lib/databaseUpgrade';
+import { hydrateSystemSettingsMap } from '@/lib/systemSettings';
+import { fetchProfilesCached, hydrateProfilesCache, type CachedProfileRow } from '@/lib/profilesCache';
 import ExecutiveSpecialistsCard from './components/ExecutiveSpecialistsCard';
 import DataQualityAlert from './components/DataQualityAlert';
 import OperationalReadinessCard from './components/OperationalReadinessCard';
@@ -756,9 +759,9 @@ export default function OccupancyDashboardPage() {
   const [drawerRoom, setDrawerRoom] = useState<{ ktx: string; building: string; room: string } | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<string | null>(null);
   const cachedDashboardSupport = getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT);
-  const cachedDashboardFacilities = getCachedData<FacilityItem[]>(CACHE_KEYS.DASHBOARD_FACILITIES);
+  const cachedDashboardFacilities = getCachedData<FacilityItem[]>(CACHE_KEYS.DASHBOARD_FACILITIES, 15 * 60 * 1000, { persist: true });
   const [todayStats, setTodayStats] = useState<{ entered: number; left: number }>(
-    () => getCachedData<{ entered: number; left: number }>(CACHE_KEYS.DASHBOARD_TODAY_STATS) ?? { entered: 0, left: 0 }
+    () => getCachedData<{ entered: number; left: number }>(CACHE_KEYS.DASHBOARD_TODAY_STATS, 15 * 60 * 1000, { persist: true }) ?? { entered: 0, left: 0 }
   );
   const [blockAssignments, setBlockAssignments] = useState<BlockAssignment[]>([]);
   const [specialists, setSpecialists] = useState<{ id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }[]>([]);
@@ -888,7 +891,7 @@ export default function OccupancyDashboardPage() {
       try {
         const facs = await fetchFacilitiesList(force);
         if (active) {
-          setCachedData(CACHE_KEYS.DASHBOARD_FACILITIES, facs);
+          setCachedData(CACHE_KEYS.DASHBOARD_FACILITIES, facs, { persist: true });
           setFacilitiesList(facs);
           setCapacities(buildRoomCapacityMapFromFacilities(facs));
         }
@@ -1286,79 +1289,89 @@ export default function OccupancyDashboardPage() {
     return Array.from(set).sort(naturalSortCompare);
   }, [accommodationFacilities, filteredWorkers, selectedKTX]);
 
-  // ── Load block assignments & specialists from profiles ───────────────────
+  // ── Phase 4 Fast Bootstrap (1 RPC pre-warms system_settings, profiles, maintenance beds, QR & today stats) ──
+  const applyProfilesToState = useCallback((rawProfiles: CachedProfileRow[]) => {
+    const assignments: BlockAssignment[] = [];
+    const listById = new Map<string, { id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }>();
+    rawProfiles.forEach((profile, idx) => {
+      const id = profile.id || `sp-${idx}`;
+      const blocks = Array.isArray(profile.assigned_blocks) ? profile.assigned_blocks : [];
+      const resolvedRole = profile.role;
+      const displayName = String(
+        profile.full_name || profile.email?.split('@')[0] || (resolvedRole === 'technician' ? `Kỹ thuật viên ${idx + 1}` : `Chuyên viên ${idx + 1}`)
+      ).trim();
+      if (!listById.has(id) && resolvedRole === 'staff') {
+        blocks.forEach(block => {
+          if (block && displayName) {
+            assignments.push({ blockKey: block, staffName: displayName });
+          }
+        });
+      }
+      listById.set(id, {
+        id,
+        name: displayName,
+        email: profile.email,
+        role: resolvedRole,
+        assignedBlocks: blocks,
+      });
+    });
+
+    setBlockAssignments(assignments);
+    setSpecialists(Array.from(listById.values()));
+  }, []);
+
   useEffect(() => {
-    const loadStaff = async () => {
-      let rawProfiles: any[] = [];
+    let active = true;
+    const bootstrapDashboard = async () => {
       try {
-        const raw = typeof window !== 'undefined' ? localStorage.getItem('ktx_local_profiles') : null;
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) rawProfiles = parsed;
+        const res = await fetchDashboardBootstrap();
+        if (!active || res.rpcMissing || !res.snapshot) {
+          const profs = await fetchProfilesCached(false);
+          if (active) applyProfilesToState(profs);
+          return;
         }
-      } catch {}
-
-      const supabase = createClient();
-      try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('id, full_name, email, role, assigned_blocks');
-
-        if (!error && data && data.length > 0) {
-          rawProfiles = data;
-          try {
-            localStorage.setItem('ktx_local_profiles', JSON.stringify(data));
-          } catch {}
+        const snap = res.snapshot;
+        if (snap.settings) hydrateSystemSettingsMap(snap.settings);
+        const hydratedProfiles = hydrateProfilesCache(snap.profiles || []);
+        applyProfilesToState(hydratedProfiles);
+        if (Array.isArray(snap.maintenance_beds)) {
+          setMaintenanceBeds(snap.maintenance_beds as MaintenanceBedItem[]);
         }
-      } catch {}
-
-      const assignments: BlockAssignment[] = [];
-      const listById = new Map<string, { id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }>();
-      rawProfiles.forEach((profile, idx) => {
-        const rawRole = String(profile?.role || '').toLowerCase();
-        const id = String(profile?.id || `sp-${idx}`);
-        const blocks: string[] = Array.isArray(profile?.assigned_blocks) ? profile.assigned_blocks : [];
-        const resolvedRole: 'super_admin' | 'admin' | 'staff' | 'technician' =
-          rawRole === 'super_admin'
-            ? 'super_admin'
-            : rawRole === 'admin'
-              ? 'admin'
-              : rawRole === 'technician'
-                ? 'technician'
-                : 'staff';
-        const displayName = String(
-          profile?.full_name || profile?.name || profile?.email?.split('@')[0] || (resolvedRole === 'technician' ? `Kỹ thuật viên ${idx + 1}` : `Chuyên viên ${idx + 1}`)
-        ).trim();
-        if (!listById.has(id) && resolvedRole === 'staff') {
-          blocks.forEach(block => {
-            if (block && displayName) {
-              assignments.push({ blockKey: block, staffName: displayName });
-            }
+        if (snap.pending_qr) {
+          setPendingQrSummary({
+            registrations: Number(snap.pending_qr.registrations || 0),
+            checkouts: Number(snap.pending_qr.checkouts || 0),
           });
         }
-        listById.set(id, {
-          id,
-          name: displayName,
-          email: profile?.email,
-          role: resolvedRole,
-          assignedBlocks: blocks,
-        });
-      });
-
-      setBlockAssignments(assignments);
-      setSpecialists(Array.from(listById.values()));
+        if (snap.today_fluctuation) {
+          const nextStats = {
+            entered: Number(snap.today_fluctuation.entered || 0),
+            left: Number(snap.today_fluctuation.left || 0),
+          };
+          setTodayStats(nextStats);
+          setCachedData(CACHE_KEYS.DASHBOARD_TODAY_STATS, nextStats, { persist: true });
+        }
+      } catch {
+        const profs = await fetchProfilesCached(false);
+        if (active) applyProfilesToState(profs);
+      }
     };
 
-    loadStaff();
-    window.addEventListener('ktx_profiles_updated', loadStaff);
-    const unsubscribeProfiles = subscribeTableChanges('profiles', () => {
-      void loadStaff();
-    });
+    const reloadProfilesOnly = () => {
+      void fetchProfilesCached(true).then(profs => {
+        if (active) applyProfilesToState(profs);
+      });
+    };
+
+    void bootstrapDashboard();
+    window.addEventListener('ktx_profiles_updated', reloadProfilesOnly);
+    const unsubscribeProfiles = subscribeTableChangesDebounced('profiles', reloadProfilesOnly, 400);
     return () => {
-      window.removeEventListener('ktx_profiles_updated', loadStaff);
+      active = false;
+      window.removeEventListener('ktx_profiles_updated', reloadProfilesOnly);
       unsubscribeProfiles();
     };
-  }, []);
+  }, [applyProfilesToState]);
 
   // ── Derive room → don_vi mapping directly from loaded workers (zero extra queries) ──
   const roomUnitMap = useMemo<Record<string, string>>(() => {

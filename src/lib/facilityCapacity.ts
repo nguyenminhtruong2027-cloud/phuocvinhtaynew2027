@@ -335,6 +335,12 @@ function bindFacilityCacheInvalidation(): void {
   });
 }
 
+const FACILITIES_SELECT_COLS =
+  'id, ktx, day, phong_khu_vuc, so_bo_giuong, giuong, dieu_hoa, tu, quat, o_cam_dien, remote, bong_tuyp, ban_an, ghe_an, ghi_chu, room_type, is_visible';
+const FACILITIES_SELECT_COLS_LEGACY =
+  'id, ktx, day, phong_khu_vuc, giuong, dieu_hoa, tu, quat, o_cam_dien, remote, bong_tuyp, ban_an, ghe_an, ghi_chu, room_type, is_visible';
+let _supportsNativeBunkCol = true;
+
 /** Fetch all physical facilities from the database catalog (paginated, cached & deduplicated) */
 export async function fetchFacilitiesList(forceRefresh = false): Promise<FacilityItem[]> {
   bindFacilityCacheInvalidation();
@@ -354,13 +360,33 @@ export async function fetchFacilitiesList(forceRefresh = false): Promise<Facilit
       const overridesPromise = fetchBunkOverridesMap();
       let from = 0;
       for (let page = 0; page < 30; page++) {
-        const { data, error } = await supabase
+        const selectCols: string = _supportsNativeBunkCol
+          ? FACILITIES_SELECT_COLS
+          : FACILITIES_SELECT_COLS_LEGACY;
+        const primaryRes = await supabase
           .from('facilities')
-          .select('*')
+          .select(selectCols)
           .order('day', { ascending: true })
           .order('phong_khu_vuc', { ascending: true })
           .order('id', { ascending: true })
           .range(from, from + PAGE_SIZE - 1);
+
+        let data: Record<string, unknown>[] | null = (primaryRes.data as Record<string, unknown>[] | null) ?? null;
+        let error = primaryRes.error;
+
+        if (error && _supportsNativeBunkCol && isMissingBunkColumnError(error)) {
+          _supportsNativeBunkCol = false;
+          const legacyCols: string = FACILITIES_SELECT_COLS_LEGACY;
+          const fallback = await supabase
+            .from('facilities')
+            .select(legacyCols)
+            .order('day', { ascending: true })
+            .order('phong_khu_vuc', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          data = (fallback.data as Record<string, unknown>[] | null) ?? null;
+          error = fallback.error;
+        }
 
         if (error) {
           console.warn('[facilityCapacity] fetchFacilitiesList error:', error.message);

@@ -40,6 +40,7 @@ export interface Worker {
   ngayDuKienRa?: string;
   tamTruMaHoSo?: string;
   createdAt?: string;
+  updatedAt?: string;
   deletedAt?: string;
 }
 

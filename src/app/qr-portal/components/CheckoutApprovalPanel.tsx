@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
@@ -420,15 +421,12 @@ export default function CheckoutApprovalPanel({
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => fetchCheckouts(true), 450);
     };
-    const channel = supabase
-      .channel('worker_registrations_checkout_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'worker_registrations' }, scheduleReload)
-      .subscribe();
+    const unsub = subscribeTableChanges('worker_registrations', scheduleReload);
     return () => {
       if (timer) clearTimeout(timer);
-      supabase.removeChannel(channel);
+      unsub();
     };
-  }, [fetchCheckouts, supabase]);
+  }, [fetchCheckouts]);
 
   // Phân quyền Staff (Requirement 5)
   const scopedCheckouts = useMemo(() => {

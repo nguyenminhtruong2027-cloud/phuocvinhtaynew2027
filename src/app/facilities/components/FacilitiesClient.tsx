@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
@@ -1033,26 +1034,15 @@ export default function FacilitiesClient() {
     };
   }, []);
 
-  // Realtime: keep facilities list in sync across devices silently without unmounting table or jumping scroll
+  // Realtime: keep facilities list in sync across devices silently via shared hub
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const channel = supabase
-      .channel('facilities_realtime_list')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'facilities' }, () => {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
-          // Bỏ qua phản hồi lặp từ chính thao tác vừa lưu và không làm gián đoạn khi đang nhập liệu
-          if (Date.now() < suppressRealtimeUntilRef.current) return;
-          if (isEditingAnyRef.current) return;
-          fetchFacilities({ silent: true });
-        }, 650);
-      })
-      .subscribe();
-    return () => {
-      if (timer) clearTimeout(timer);
-      supabase.removeChannel(channel);
-    };
-  }, [fetchFacilities, supabase]);
+    return subscribeTableChangesDebounced('facilities', () => {
+      // Bỏ qua phản hồi lặp từ chính thao tác vừa lưu và không làm gián đoạn khi đang nhập liệu
+      if (Date.now() < suppressRealtimeUntilRef.current) return;
+      if (isEditingAnyRef.current) return;
+      fetchFacilities({ silent: true });
+    }, 650);
+  }, [fetchFacilities]);
 
   // ─── Derived KTX tabs from actual DB data ────────────────────────────────
   const allKtxTabs = Array.from(

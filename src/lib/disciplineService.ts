@@ -159,7 +159,7 @@ export async function fetchDisciplines(): Promise<{
   try {
     const { data, error } = await supabase
       .from('worker_disciplines')
-      .select('*')
+      .select('id, worker_id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, ktx, day, phong_so, category, severity, title, description, action_taken, incident_date, status, recorded_by, recorded_by_email, created_at')
       .order('created_at', { ascending: false })
       .limit(1000);
 
@@ -286,7 +286,7 @@ export async function fetchBlacklist(): Promise<{
   try {
     const { data, error } = await supabase
       .from('worker_blacklist')
-      .select('*')
+      .select('id, cccd, ma_nv, ho_va_ten, don_vi, reason, severity, banned_until, is_active, banned_by, banned_by_email, revoked_by, revoked_at, revoke_note, created_at')
       .order('created_at', { ascending: false })
       .limit(1000);
 

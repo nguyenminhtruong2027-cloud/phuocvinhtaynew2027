@@ -192,6 +192,8 @@ export async function syncRoomGenderToSupabase(
         );
     }
 
+    _roomLabelsCache = null;
+    _roomLabelsCachedAt = 0;
     return true;
   } catch (err) {
     console.warn('syncRoomGenderToSupabase notice:', err);
@@ -199,43 +201,70 @@ export async function syncRoomGenderToSupabase(
   }
 }
 
+const ROOM_LABELS_TTL_MS = 30_000;
+let _roomLabelsCache: Record<string, 'male' | 'female' | 'auto'> | null = null;
+let _roomLabelsCachedAt = 0;
+let _roomLabelsInflight: Promise<{ data: Record<string, 'male' | 'female' | 'auto'>; ok: boolean }> | null = null;
+
+export function invalidateRoomLabelsCache(): void {
+  _roomLabelsCache = null;
+  _roomLabelsCachedAt = 0;
+  _roomLabelsInflight = null;
+}
+
 /**
  * Loads all room_label values from Supabase `room_units` along with fetch success flag
- * so callers can treat Supabase as the Single Source of Truth when online.
+ * so callers can treat Supabase as the Single Source of Truth when online (cached 30s).
  */
-export async function fetchRoomLabelsAuthoritative(): Promise<{
+export async function fetchRoomLabelsAuthoritative(forceRefresh = false): Promise<{
   data: Record<string, 'male' | 'female' | 'auto'>;
   ok: boolean;
 }> {
-  try {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('room_units')
-      .select('ktx, day_nha, phong_so, room_label')
-      .not('room_label', 'is', null);
-
-    if (error || !data) return { data: {}, ok: false };
-
-    const map: Record<string, 'male' | 'female' | 'auto'> = {};
-    data.forEach((row: any) => {
-      if (!row.ktx || !row.day_nha || !row.phong_so || !row.room_label) return;
-      const k = row.ktx.trim();
-      const d = row.day_nha.trim();
-      if ((k.startsWith('__') && k.endsWith('__')) || (d.startsWith('__') && d.endsWith('__'))) return;
-      const key = `${k}||${d}||${row.phong_so.trim()}`;
-      const norm = row.room_label.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-      if (norm === 'nam' || norm === 'phong nam') {
-        map[key] = 'male';
-      } else if (norm === 'nu' || norm === 'phong nu') {
-        map[key] = 'female';
-      }
-    });
-
-    return { data: map, ok: true };
-  } catch (err) {
-    console.warn('fetchRoomLabelsFromSupabase notice:', err);
-    return { data: {}, ok: false };
+  const now = Date.now();
+  if (!forceRefresh && _roomLabelsCache && now - _roomLabelsCachedAt < ROOM_LABELS_TTL_MS) {
+    return { data: _roomLabelsCache, ok: true };
   }
+  if (!forceRefresh && _roomLabelsInflight) {
+    return _roomLabelsInflight;
+  }
+
+  _roomLabelsInflight = (async () => {
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('room_units')
+        .select('ktx, day_nha, phong_so, room_label')
+        .not('room_label', 'is', null);
+
+      if (error || !data) return { data: _roomLabelsCache || {}, ok: false };
+
+      const map: Record<string, 'male' | 'female' | 'auto'> = {};
+      data.forEach((row: any) => {
+        if (!row.ktx || !row.day_nha || !row.phong_so || !row.room_label) return;
+        const k = row.ktx.trim();
+        const d = row.day_nha.trim();
+        if ((k.startsWith('__') && k.endsWith('__')) || (d.startsWith('__') && d.endsWith('__'))) return;
+        const key = `${k}||${d}||${row.phong_so.trim()}`;
+        const norm = row.room_label.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+        if (norm === 'nam' || norm === 'phong nam') {
+          map[key] = 'male';
+        } else if (norm === 'nu' || norm === 'phong nu') {
+          map[key] = 'female';
+        }
+      });
+
+      _roomLabelsCache = map;
+      _roomLabelsCachedAt = Date.now();
+      return { data: map, ok: true };
+    } catch (err) {
+      console.warn('fetchRoomLabelsFromSupabase notice:', err);
+      return { data: _roomLabelsCache || {}, ok: false };
+    } finally {
+      _roomLabelsInflight = null;
+    }
+  })();
+
+  return _roomLabelsInflight;
 }
 
 /**

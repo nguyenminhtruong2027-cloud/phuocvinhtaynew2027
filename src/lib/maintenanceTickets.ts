@@ -119,7 +119,7 @@ export async function fetchMaintenanceTickets(opts?: {
   const supabase = createClient();
   let query = supabase
     .from('maintenance_tickets')
-    .select('*')
+    .select('id, ticket_code, ktx, day, phong_so, category, priority, description, reporter_name, reporter_phone, source, status, assigned_to_id, assigned_to_name, started_at, resolved_by_id, resolved_by_name, resolved_at, resolution_note, created_at, updated_at')
     .order('created_at', { ascending: false })
     .limit(1000);
 

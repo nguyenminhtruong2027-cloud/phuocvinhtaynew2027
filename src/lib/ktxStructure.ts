@@ -4,7 +4,9 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { compareKtxNames } from '@/data/workers';
 import { fetchFacilitiesList } from '@/lib/facilityCapacity';
+import { fetchProfilesCached } from '@/lib/profilesCache';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
+import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 
 export interface KtxBlockGroup {
   ktx: string;
@@ -55,25 +57,59 @@ export function normalizeDayLabel(raw: string): string {
   return trimmed;
 }
 
-// Module-level cache to ensure fast single-fetch across all mounting components
+// Module-level cache with 60s TTL + worker injection to avoid redundant full-table worker scans
+const KTX_STRUCTURE_TTL_MS = 60_000;
 let _cachedKtxStructure: KtxBlockGroup[] | null = null;
+let _cachedKtxStructureAt = 0;
 let _inflightPromise: Promise<KtxBlockGroup[]> | null = null;
+let _knownWorkerLocs: Array<{ ktx: string; day: string }> | null = null;
+
+/**
+ * Feeds already-loaded worker locations from WorkerContext so `fetchDynamicKtxStructure`
+ * reuses them directly instead of executing a duplicate paginated scan of `public.workers`.
+ */
+export function setKnownWorkersForStructure(workers: Array<{ ktx?: string; day?: string }>): void {
+  const uniq = new Set<string>();
+  const locs: Array<{ ktx: string; day: string }> = [];
+  for (const w of workers) {
+    const k = (w.ktx || '').trim();
+    const d = (w.day || '').trim();
+    if (!k) continue;
+    const key = `${k}||${d}`;
+    if (!uniq.has(key)) {
+      uniq.add(key);
+      locs.push({ ktx: k, day: d });
+    }
+  }
+  _knownWorkerLocs = locs;
+}
 
 export function invalidateKtxStructureCache(): void {
   _cachedKtxStructure = null;
+  _cachedKtxStructureAt = 0;
   _inflightPromise = null;
 }
 
 /**
- * Fetches dynamic KTX & block structure 100% directly from Supabase (Single Source of Truth):
+ * Fetches dynamic KTX & block structure from shared cached sources (Single Source of Truth):
  * 1. `facilities` (cached via facilityCapacity)
  * 2. `room_units` table (ktx, day_nha)
- * 3. `workers` table (ktx, day)
- * 4. `profiles` table (assigned_blocks)
+ * 3. `workers` (reuses WorkerContext locations when available — 0 extra worker queries!)
+ * 4. `profiles` (cached via profilesCache)
  */
 export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<KtxBlockGroup[]> {
-  if (!forceRefresh && _cachedKtxStructure) {
+  const now = Date.now();
+  if (!forceRefresh && _cachedKtxStructure && now - _cachedKtxStructureAt < KTX_STRUCTURE_TTL_MS) {
     return _cachedKtxStructure;
+  }
+
+  if (!forceRefresh && !_cachedKtxStructure) {
+    const warm = getCachedData<KtxBlockGroup[]>(CACHE_KEYS.KTX_STRUCTURE, KTX_STRUCTURE_TTL_MS, { persist: true });
+    if (warm && warm.length > 0) {
+      _cachedKtxStructure = warm;
+      _cachedKtxStructureAt = now;
+      return warm;
+    }
   }
 
   if (!forceRefresh && _inflightPromise) {
@@ -135,7 +171,7 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
             break;
           }
           if (!roomRows || roomRows.length === 0) break;
-          rows.push(...(roomRows as any));
+          rows.push(...(roomRows as Array<{ ktx: string; day_nha: string }>));
           if (roomRows.length < PAGE_SIZE) break;
           from += PAGE_SIZE;
         }
@@ -143,6 +179,10 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
       };
 
       const loadWorkerLocs = async () => {
+        // Reuse already-loaded WorkerContext locations whenever available (eliminates full table re-scan!)
+        if (_knownWorkerLocs !== null) {
+          return _knownWorkerLocs;
+        }
         const rows: Array<{ ktx: string; day: string }> = [];
         let from = 0;
         while (true) {
@@ -156,28 +196,18 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
             break;
           }
           if (!workerRows || workerRows.length === 0) break;
-          rows.push(...(workerRows as any));
+          rows.push(...(workerRows as Array<{ ktx: string; day: string }>));
           if (workerRows.length < PAGE_SIZE) break;
           from += PAGE_SIZE;
         }
         return rows;
       };
 
-      const loadProfiles = async () => {
-        try {
-          const { data, error } = await supabase.from('profiles').select('assigned_blocks');
-          if (error || !data) return [];
-          return data;
-        } catch {
-          return [];
-        }
-      };
-
       const [facilityRows, roomRows, workerRows, profileRows] = await Promise.all([
         loadFacilities(),
         loadRoomUnits(),
         loadWorkerLocs(),
-        loadProfiles(),
+        fetchProfilesCached(forceRefresh),
       ]);
 
       facilityRows.forEach(row => {
@@ -194,7 +224,7 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
         addEntry(row.ktx, row.day);
       });
 
-      profileRows.forEach((p: any) => {
+      profileRows.forEach((p) => {
         if (Array.isArray(p.assigned_blocks)) {
           p.assigned_blocks.forEach((blockStr: string) => {
             if (typeof blockStr === 'string' && blockStr.includes(' - ')) {
@@ -209,14 +239,12 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
         }
       });
 
-      // Strictly dynamic: no static fallback if database has no entries
-
       if (ktxMap.size === 0) {
         _cachedKtxStructure = [];
+        _cachedKtxStructureAt = Date.now();
         return [];
       }
 
-      // Sort KTX names with natural sorting (KTX 1, KTX 2, KTX 3, KTX 4...)
       const sortedKtxNames = Array.from(ktxMap.keys()).sort(compareKtxNames);
 
       const result: KtxBlockGroup[] = sortedKtxNames.map((ktx, index) => {
@@ -233,11 +261,12 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
       });
 
       _cachedKtxStructure = result;
+      _cachedKtxStructureAt = Date.now();
+      setCachedData(CACHE_KEYS.KTX_STRUCTURE, result, { persist: true });
       return result;
     } catch (err) {
       console.warn('[ktxStructure] Connection error while fetching structure:', err);
-      _cachedKtxStructure = [];
-      return [];
+      return _cachedKtxStructure ?? [];
     } finally {
       _inflightPromise = null;
     }
@@ -337,8 +366,11 @@ function ensureSharedRealtimeSubscription() {
  * React Hook for consuming dynamic KTX and block structure throughout the app
  */
 export function useKtxStructure() {
-  const [ktxGroups, setKtxGroups] = useState<KtxBlockGroup[]>(() => _cachedKtxStructure || []);
-  const [loading, setLoading] = useState(!_cachedKtxStructure);
+  const [ktxGroups, setKtxGroups] = useState<KtxBlockGroup[]>(() => {
+    if (_cachedKtxStructure) return _cachedKtxStructure;
+    return getCachedData<KtxBlockGroup[]>(CACHE_KEYS.KTX_STRUCTURE, KTX_STRUCTURE_TTL_MS, { persist: true }) || [];
+  });
+  const [loading, setLoading] = useState(() => ktxGroups.length === 0);
 
   const reload = useCallback(async (force = true) => {
     setLoading(true);
@@ -353,8 +385,8 @@ export function useKtxStructure() {
   }, []);
 
   useEffect(() => {
-    if (!_cachedKtxStructure) {
-      reload(false);
+    if (!_cachedKtxStructure || Date.now() - _cachedKtxStructureAt >= KTX_STRUCTURE_TTL_MS) {
+      void reload(false);
     }
   }, [reload]);
 

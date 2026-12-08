@@ -27,6 +27,9 @@ import {
   Zap,
   FileWarning,
   Trash2,
+  Gauge,
+  Radio,
+  Wand2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -36,19 +39,25 @@ import { removeAccents } from '@/data/workers';
 import { getVNDateString } from '@/lib/vnDate';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { StatusTag } from '@/components/ui/StatusTag';
+import { getActiveRealtimeChannelCount } from '@/lib/realtimeHub';
 import {
   DatabaseHealthAuditReport,
   DatabaseStorageTelemetry,
   DailyOccupancySnapshot,
   WorkerStayHistoryRow,
   RetentionCleanupResult,
+  QueryLatencyMetric,
   UPGRADE_MIGRATION_FILE,
   PHASE2_MIGRATION_FILE,
   PHASE3_MIGRATION_FILE,
+  PHASE4_MIGRATION_FILE,
   runDatabaseHealthAudit,
   repairDatabaseBedSync,
   runDatabaseHousekeeping,
   runDatabaseRetentionCleanup,
+  normalizeAllDataCanonical,
+  measureDatabaseQueryLatencies,
+  resetPhase4RpcFlags,
   fetchDatabaseStorageTelemetry,
   captureDailyOccupancySnapshot,
   fetchDailyOccupancySnapshots,
@@ -61,7 +70,7 @@ const SECURITY_CHECK_META: Array<{
   key: keyof DatabaseHealthAuditReport['security_checks'];
   title: string;
   desc: string;
-  phase: 1 | 2 | 3;
+  phase: 1 | 2 | 3 | 4;
 }> = [
   {
     key: 'attendance_locked',
@@ -177,6 +186,30 @@ const SECURITY_CHECK_META: Array<{
     desc: 'Hỗ trợ xem trước & cắt tỉa nhật ký/đơn QR cũ >120–180 ngày mà giữ nguyên dữ liệu lõi.',
     phase: 3,
   },
+  {
+    key: 'phase4_canonical_triggers_ready',
+    title: 'Trigger tự động chuẩn hóa dữ liệu gốc (KTX/Dãy/Phòng/Giường/CCCD/Ngày)',
+    desc: 'Tự động chuẩn hóa định dạng DD/MM/YYYY, CCCD số sạch và tên vị trí ngay trước khi ghi vào PostgreSQL.',
+    phase: 4,
+  },
+  {
+    key: 'phase4_atomic_worker_rpcs_ready',
+    title: 'Lưu & Xóa công nhân nguyên tử kèm chống ghi đè đồng thời (Optimistic Lock)',
+    desc: 'Kích hoạt save_worker_atomic & delete_workers_atomic kiểm tra updated_at và khóa hàng giường FOR UPDATE.',
+    phase: 4,
+  },
+  {
+    key: 'phase4_dashboard_bootstrap_ready',
+    title: 'Gói khởi động nhanh 1 vòng truy vấn (get_dashboard_bootstrap)',
+    desc: 'Gộp cấu hình, nhân sự quản trị, giường bảo trì, QR chờ duyệt và biến động trong ngày thành 1 RPC duy nhất.',
+    phase: 4,
+  },
+  {
+    key: 'phase4_perf_indexes_ready',
+    title: 'Bộ 7 chỉ mục tăng tốc lịch sử, nhật ký, giường & hồ sơ',
+    desc: 'Tăng tốc truy vấn audit_logs, stay_history, entry/deletion log, lọc giường theo vị trí và đồng bộ updated_at.',
+    phase: 4,
+  },
 ];
 
 function formatBytes(bytes: number): string {
@@ -196,6 +229,7 @@ export default function DbHealthClient() {
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [phase2Missing, setPhase2Missing] = useState(false);
   const [phase3Missing, setPhase3Missing] = useState(false);
+  const [phase4Missing, setPhase4Missing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<DatabaseHealthAuditReport | null>(null);
   const [telemetry, setTelemetry] = useState<DatabaseStorageTelemetry | null>(null);
@@ -206,9 +240,13 @@ export default function DbHealthClient() {
 
   const [repairing, setRepairing] = useState(false);
   const [housekeeping, setHousekeeping] = useState(false);
+  const [normalizing, setNormalizing] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [retentionLoading, setRetentionLoading] = useState(false);
   const [retentionPreview, setRetentionPreview] = useState<RetentionCleanupResult | null>(null);
+  const [latencies, setLatencies] = useState<QueryLatencyMetric[]>([]);
+  const [measuringLatency, setMeasuringLatency] = useState(false);
+  const [activeRealtimeChannels, setActiveRealtimeChannels] = useState<number>(0);
   const [auditRetentionDays, setAuditRetentionDays] = useState(180);
   const [qrRetentionDays, setQrRetentionDays] = useState(120);
   const [snapshotDate, setSnapshotDate] = useState<string>(() => getVNDateString());
@@ -219,21 +257,31 @@ export default function DbHealthClient() {
   const loadAll = useCallback(async (showToast = false) => {
     setLoading(true);
     setErrorMsg(null);
+    resetPhase4RpcFlags();
     try {
-      const [auditRes, telRes, snapRes, histRes] = await Promise.all([
+      const [auditRes, telRes, snapRes, histRes, latencyMetrics] = await Promise.all([
         runDatabaseHealthAudit(),
         fetchDatabaseStorageTelemetry(),
         fetchDailyOccupancySnapshots(90),
         searchWorkerStayHistoryFast('', 120),
+        measureDatabaseQueryLatencies(),
       ]);
 
-      setMigrationMissing(auditRes.migrationMissing);
-      setPhase2Missing(!auditRes.migrationMissing && telRes.migrationMissing);
-      setPhase3Missing(
+      const isP2Missing = !auditRes.migrationMissing && telRes.migrationMissing;
+      const isP3Missing =
         !auditRes.migrationMissing &&
-          !telRes.migrationMissing &&
-          !auditRes.report?.security_checks?.retention_cleanup_ready
-      );
+        !telRes.migrationMissing &&
+        !auditRes.report?.security_checks?.retention_cleanup_ready;
+      const isP4Missing =
+        !auditRes.migrationMissing &&
+        !isP2Missing &&
+        !isP3Missing &&
+        !auditRes.report?.security_checks?.phase4_canonical_triggers_ready;
+
+      setMigrationMissing(auditRes.migrationMissing);
+      setPhase2Missing(isP2Missing);
+      setPhase3Missing(isP3Missing);
+      setPhase4Missing(isP4Missing);
       if (auditRes.error) {
         setErrorMsg(auditRes.error);
       }
@@ -242,6 +290,8 @@ export default function DbHealthClient() {
       setSnapshots(snapRes.data || []);
       setStayHistory(histRes.data || []);
       setUsingTrigramSearch(histRes.usedServerTrigram);
+      setLatencies(latencyMetrics);
+      setActiveRealtimeChannels(getActiveRealtimeChannelCount());
 
       if (showToast && !auditRes.migrationMissing && !auditRes.error) {
         toast.success('Đã hoàn tất quét chẩn đoán cơ sở dữ liệu.');
@@ -401,6 +451,46 @@ export default function DbHealthClient() {
     }
   };
 
+  const handleNormalizeCanonical = async () => {
+    setNormalizing(true);
+    try {
+      const res = await normalizeAllDataCanonical();
+      if (res.rpcMissing) {
+        setPhase4Missing(true);
+        toast.warning('Vui lòng chạy file SQL nâng cấp Giai đoạn 4 trước khi chạy chuẩn hóa dữ liệu.');
+        return;
+      }
+      if (res.error || !res.result?.ok) {
+        toast.error(res.error || res.result?.error || 'Chuẩn hóa dữ liệu thất bại.');
+        return;
+      }
+      const r = res.result;
+      toast.success(
+        `Đã chuẩn hóa xong: ${r.workers_normalized} công nhân, ${r.beds_normalized} giường, ${r.facilities_normalized} phòng CSVC và dọn ${r.garbage_beds_removed} giường rác.`
+      );
+      addLog(
+        currentUser?.name || currentUser?.email || 'Admin',
+        'BED_REASSIGN',
+        `Chuẩn hóa dữ liệu chuẩn gốc (GĐ 4): ${r.workers_normalized} CN, ${r.beds_normalized} giường, ${r.facilities_normalized} phòng CSVC, xóa ${r.garbage_beds_removed} giường rác.`
+      );
+      await Promise.all([loadAll(false), refreshWorkers()]);
+    } finally {
+      setNormalizing(false);
+    }
+  };
+
+  const handleMeasureLatency = async () => {
+    setMeasuringLatency(true);
+    try {
+      const metrics = await measureDatabaseQueryLatencies();
+      setLatencies(metrics);
+      setActiveRealtimeChannels(getActiveRealtimeChannelCount());
+      toast.success('Đã cập nhật kết quả đo tốc độ truy vấn thực tế.');
+    } finally {
+      setMeasuringLatency(false);
+    }
+  };
+
   const healthMetrics = useMemo(() => {
     if (!report) {
       return {
@@ -413,6 +503,7 @@ export default function DbHealthClient() {
         existingTables: 0,
         integrityIssues: 0,
         housekeepingPending: 0,
+        formattingIssues: 0,
       };
     }
 
@@ -429,7 +520,12 @@ export default function DbHealthClient() {
     const bedDrift = report.integrity.orphan_beds + report.integrity.unlinked_workers;
     const housekeepingPending =
       (report.integrity.expired_reservations ?? 0) + (report.integrity.stale_attendance_sessions ?? 0);
-    const integrityIssues = dupCount + bedDrift + housekeepingPending;
+    const formattingIssues =
+      (report.integrity.unnormalized_dates ?? 0) +
+      (report.integrity.unnormalized_cccd ?? 0) +
+      (report.integrity.unnormalized_locations ?? 0) +
+      (report.integrity.garbage_beds ?? 0);
+    const integrityIssues = dupCount + bedDrift + housekeepingPending + formattingIssues;
 
     let score = 100;
     score -= Math.round(((secTotal - secPassed) / secTotal) * 35);
@@ -438,6 +534,7 @@ export default function DbHealthClient() {
     score -= Math.round(((idxTotal - idxReady) / idxTotal) * 10);
     if (bedDrift > 0) score -= Math.min(10, 4 + Math.ceil(bedDrift / 5));
     if (dupCount > 0) score -= Math.min(10, dupCount * 3);
+    if (formattingIssues > 0) score -= Math.min(5, Math.ceil(formattingIssues / 10));
 
     return {
       score: Math.max(0, Math.min(100, score)),
@@ -449,6 +546,7 @@ export default function DbHealthClient() {
       existingTables: existingTables.length,
       integrityIssues,
       housekeepingPending,
+      formattingIssues,
     };
   }, [report]);
 
@@ -579,10 +677,15 @@ export default function DbHealthClient() {
                 Cần chạy file SQL nâng cấp trên Supabase SQL Editor để kích hoạt chẩn đoán CSDL
               </h2>
               <p className="text-xs sm:text-sm text-tx/85 leading-relaxed">
-                Hãy mở Supabase SQL Editor và chạy lần lượt 2 file nâng cấp dưới đây:
+                Hãy mở Supabase SQL Editor và chạy lần lượt các file nâng cấp dưới đây:
               </p>
               <div className="flex flex-col gap-2 pt-1">
-                {[UPGRADE_MIGRATION_FILE, PHASE2_MIGRATION_FILE, PHASE3_MIGRATION_FILE].map(file => (
+                {[
+                  UPGRADE_MIGRATION_FILE,
+                  PHASE2_MIGRATION_FILE,
+                  PHASE3_MIGRATION_FILE,
+                  PHASE4_MIGRATION_FILE,
+                ].map(file => (
                   <div key={file} className="flex flex-wrap items-center gap-2">
                     <code className="px-3 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-mono text-lnk break-all">
                       {file}
@@ -603,40 +706,46 @@ export default function DbHealthClient() {
         </div>
       )}
 
-      {/* Phase 2 / Phase 3 Migration Pending Notice */}
-      {!migrationMissing && (phase2Missing || phase3Missing) && (
-        <div className="rounded-2xl tint-wn border border-wn/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <Zap size={18} className="text-wn shrink-0 mt-0.5" />
-            <div className="min-w-0 space-y-1">
-              <p className="text-xs sm:text-sm font-bold text-tx">
-                {phase2Missing
-                  ? 'Có bản nâng cấp CSDL Giai đoạn 2 & 3 (Vá Trigger lịch sử, RLS, Storage, Atomic RPC, Nhật ký đợt Tạm trú & Dọn gọn Free 500MB)'
-                  : 'Có bản nâng cấp CSDL Giai đoạn 3 (Vá Trigger lịch sử, Khóa RLS/Giao ca/Storage, Atomic duyệt QR & Tạm trú, Dọn gọn 500MB)'}
-              </p>
-              <code className="inline-block px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-mono text-lnk break-all">
-                {phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE}
-              </code>
+      {/* Phase 2 / Phase 3 / Phase 4 Migration Pending Notice */}
+      {!migrationMissing && (phase2Missing || phase3Missing || phase4Missing) && (() => {
+        const nextFile = phase2Missing
+          ? PHASE2_MIGRATION_FILE
+          : phase3Missing
+            ? PHASE3_MIGRATION_FILE
+            : PHASE4_MIGRATION_FILE;
+        const bannerTitle = phase2Missing
+          ? 'Có bản nâng cấp CSDL Giai đoạn 2, 3 & 4 (RLS, Storage, Atomic RPC, Tốc độ & Chuẩn hóa dữ liệu)'
+          : phase3Missing
+            ? 'Có bản nâng cấp CSDL Giai đoạn 3 & 4 (Vá Trigger lịch sử, Khóa RLS/Giao ca, Atomic RPC & Tốc độ)'
+            : 'Có bản nâng cấp CSDL Giai đoạn 4 (Tăng tốc 3–5x, Chuẩn hóa dữ liệu tự động, Chống ghi đè đồng thời & 7 chỉ mục hiệu năng)';
+        return (
+          <div className="rounded-2xl tint-wn border border-wn/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Zap size={18} className="text-wn shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs sm:text-sm font-bold text-tx">{bannerTitle}</p>
+                <code className="inline-block px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-mono text-lnk break-all">
+                  {nextFile}
+                </code>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyPath(nextFile)}
+              className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              {copiedPath === nextFile ? (
+                <Check size={13} className="text-ok" />
+              ) : (
+                <Copy size={13} />
+              )}
+              <span>
+                {copiedPath === nextFile ? 'Đã sao chép' : 'Sao chép tên file'}
+              </span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleCopyPath(phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE)}
-            className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            {copiedPath === (phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE) ? (
-              <Check size={13} className="text-ok" />
-            ) : (
-              <Copy size={13} />
-            )}
-            <span>
-              {copiedPath === (phase2Missing ? PHASE2_MIGRATION_FILE : PHASE3_MIGRATION_FILE)
-                ? 'Đã sao chép'
-                : 'Sao chép tên file'}
-            </span>
-          </button>
-        </div>
-      )}
+        );
+      })()}
 
       {errorMsg && !migrationMissing && (
         <div className="rounded-2xl tint-dgr border border-dgr/45 p-4 flex items-center gap-3 text-sm text-dgr">
@@ -791,6 +900,9 @@ export default function DbHealthClient() {
                             )}
                             {item.phase === 3 && (
                               <StatusTag tone="teal">GĐ 3</StatusTag>
+                            )}
+                            {item.phase === 4 && (
+                              <StatusTag tone="blue">GĐ 4</StatusTag>
                             )}
                           </div>
                           <p className="text-[11px] sm:text-xs text-mu mt-0.5">{item.desc}</p>
@@ -978,6 +1090,46 @@ export default function DbHealthClient() {
             </button>
           </div>
 
+          {/* Canonical Data Normalization & Legacy Garbage Sweeper (Phase 4) */}
+          <div className="bg-surf border border-bdr rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Wand2 size={18} className="text-lnk" />
+                <h2 className="text-base font-bold text-tx">Chuẩn Hóa Định Dạng &amp; Dọn Giường Rác (Canonical Engine)</h2>
+                <StatusTag tone="blue">GĐ 4</StatusTag>
+              </div>
+              <p className="text-xs sm:text-sm text-mu max-w-2xl">
+                Đồng nhất toàn bộ dữ liệu cũ về chuẩn duy nhất: ngày <code>DD/MM/YYYY</code>, CCCD chỉ giữ chữ số sạch, tên KTX/Dãy/Phòng/Giường thống nhất và tự động dọn các bản ghi giường trống lệch chuẩn (<code>101</code>, <code>P.1</code>...) không còn người ở.
+              </p>
+              {report && (
+                <div className="flex items-center gap-2.5 pt-1 flex-wrap text-xs">
+                  <StatusTag tone={(report.integrity.unnormalized_dates ?? 0) > 0 ? 'amber' : 'teal'}>
+                    Ngày lệch chuẩn: {report.integrity.unnormalized_dates ?? 0}
+                  </StatusTag>
+                  <StatusTag tone={(report.integrity.unnormalized_cccd ?? 0) > 0 ? 'amber' : 'teal'}>
+                    CCCD chứa ký tự thừa: {report.integrity.unnormalized_cccd ?? 0}
+                  </StatusTag>
+                  <StatusTag tone={(report.integrity.unnormalized_locations ?? 0) > 0 ? 'amber' : 'teal'}>
+                    Vị trí chưa chuẩn: {report.integrity.unnormalized_locations ?? 0}
+                  </StatusTag>
+                  <StatusTag tone={(report.integrity.garbage_beds ?? 0) > 0 ? 'amber' : 'teal'}>
+                    Giường trống rác: {report.integrity.garbage_beds ?? 0}
+                  </StatusTag>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={normalizing || migrationMissing || phase4Missing}
+              onClick={() => void handleNormalizeCanonical()}
+              className="px-4 py-2.5 rounded-xl bg-act hover:bg-page border border-bdr2 text-tx text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 cursor-pointer"
+            >
+              {normalizing ? <Loader2 size={15} className="animate-spin text-pri2" /> : <Wand2 size={15} className="text-lnk" />}
+              <span>Chuẩn hóa &amp; Dọn rác 1 chạm</span>
+            </button>
+          </div>
+
           {/* Server-Side Legal Expiry Alerts Card (Phase 3) */}
           {report?.legal_alerts && (
             <div className="bg-surf border border-bdr rounded-2xl p-5 space-y-3.5">
@@ -1150,9 +1302,74 @@ export default function DbHealthClient() {
         </div>
       )}
 
-      {/* TAB 3: STORAGE & PERFORMANCE TELEMETRY (PHASE 2) */}
+      {/* TAB 3: STORAGE & PERFORMANCE TELEMETRY (PHASE 2 + PHASE 4) */}
       {activeTab === 'storage' && (
-        <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="space-y-4">
+          {/* Live Query Latency & Shared Realtime Hub Monitor (Phase 4) */}
+          <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-tx flex items-center gap-2 flex-wrap">
+                  <Gauge size={16} className="text-lnk" />
+                  <span>Đo Tốc Độ Truy Vấn Thực Tế &amp; Trục Realtime Hợp Nhất</span>
+                  <StatusTag tone="blue">GĐ 4</StatusTag>
+                </h2>
+                <p className="text-xs text-mu mt-0.5">
+                  Theo dõi độ trễ mạng thực tế đến Supabase PostgreSQL và số kênh WebSocket đang mở trong phiên trình duyệt này.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <StatusTag mono tone={activeRealtimeChannels <= 8 ? 'teal' : 'amber'} icon={Radio}>
+                  Realtime Hub: {activeRealtimeChannels} kênh
+                </StatusTag>
+                <button
+                  type="button"
+                  disabled={measuringLatency}
+                  onClick={() => void handleMeasureLatency()}
+                  className="px-3 py-1.5 rounded-xl bg-act hover:bg-page border border-bdr2 text-xs font-bold text-tx inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw size={13} className={measuringLatency ? 'animate-spin text-pri2' : 'text-lnk'} />
+                  <span>Đo lại tốc độ</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {latencies.map(m => {
+                const tone =
+                  m.status === 'fast'
+                    ? 'teal'
+                    : m.status === 'normal'
+                      ? 'blue'
+                      : m.status === 'slow'
+                        ? 'amber'
+                        : 'slate';
+                const statusLabel =
+                  m.status === 'fast'
+                    ? 'Rất nhanh'
+                    : m.status === 'normal'
+                      ? 'Ổn định'
+                      : m.status === 'slow'
+                        ? 'Chậm'
+                        : 'Chưa bật RPC';
+                return (
+                  <div key={m.key} className="p-3 rounded-xl bg-page/60 border border-bdr space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-mu truncate" title={m.label}>
+                        {m.label}
+                      </span>
+                      <StatusTag tone={tone}>{statusLabel}</StatusTag>
+                    </div>
+                    <div className="text-xl font-extrabold font-tabular text-tx">
+                      {m.status === 'missing' ? '—' : `${m.ms} ms`}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="text-sm sm:text-base font-bold text-tx flex items-center gap-2">
@@ -1315,6 +1532,7 @@ export default function DbHealthClient() {
                 </button>
               </div>
             </div>
+          </div>
           </div>
         </div>
       )}

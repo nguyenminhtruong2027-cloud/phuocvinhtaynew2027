@@ -12,15 +12,53 @@ export interface RealtimeTablePayload {
 }
 
 type RealtimeListener = (payload: RealtimeTablePayload) => void;
+type ReconnectListener = () => void;
 
 interface TableHubEntry {
   listeners: Set<RealtimeListener>;
   channel: RealtimeChannel | null;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  retryAttempt: number;
+  everSubscribed: boolean;
 }
 
 const tableHubs = new Map<string, TableHubEntry>();
+const reconnectListeners = new Set<ReconnectListener>();
 const CHANNEL_IDLE_TEARDOWN_MS = 2500;
+const MAX_RETRY_DELAY_MS = 30_000;
+
+function notifyReconnectListeners() {
+  reconnectListeners.forEach(fn => {
+    try {
+      fn();
+    } catch {
+      // non-blocking
+    }
+  });
+}
+
+function scheduleChannelReconnect(table: string, entry: TableHubEntry) {
+  if (entry.retryTimer || entry.listeners.size === 0) return;
+  const delay = Math.min(MAX_RETRY_DELAY_MS, 1500 * Math.pow(2, Math.min(entry.retryAttempt, 4)));
+  entry.retryAttempt += 1;
+
+  entry.retryTimer = setTimeout(() => {
+    entry.retryTimer = null;
+    const latest = tableHubs.get(table);
+    if (!latest || latest.listeners.size === 0) return;
+    if (latest.channel) {
+      try {
+        const supabase = createClient();
+        void supabase.removeChannel(latest.channel);
+      } catch {
+        // non-blocking
+      }
+      latest.channel = null;
+    }
+    ensureTableChannel(table, latest);
+  }, delay);
+}
 
 function ensureTableChannel(table: string, entry: TableHubEntry) {
   if (entry.cleanupTimer) {
@@ -46,11 +84,23 @@ function ensureTableChannel(table: string, entry: TableHubEntry) {
           });
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          const wasReconnect = entry.everSubscribed && entry.retryAttempt > 0;
+          entry.everSubscribed = true;
+          entry.retryAttempt = 0;
+          if (wasReconnect) {
+            notifyReconnectListeners();
+          }
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          scheduleChannelReconnect(table, entry);
+        }
+      });
 
     entry.channel = channel;
   } catch (err) {
     console.warn(`[realtimeHub] failed to subscribe to ${table}:`, err);
+    scheduleChannelReconnect(table, entry);
   }
 }
 
@@ -70,7 +120,14 @@ export function subscribeTableChanges(
 
   let entry = tableHubs.get(normalizedTable);
   if (!entry) {
-    entry = { listeners: new Set(), channel: null, cleanupTimer: null };
+    entry = {
+      listeners: new Set(),
+      channel: null,
+      cleanupTimer: null,
+      retryTimer: null,
+      retryAttempt: 0,
+      everSubscribed: false,
+    };
     tableHubs.set(normalizedTable, entry);
   }
 
@@ -90,6 +147,10 @@ export function subscribeTableChanges(
       current.cleanupTimer = setTimeout(() => {
         const latest = tableHubs.get(normalizedTable);
         if (!latest || latest.listeners.size > 0) return;
+        if (latest.retryTimer) {
+          clearTimeout(latest.retryTimer);
+          latest.retryTimer = null;
+        }
         if (latest.channel) {
           try {
             const supabase = createClient();
@@ -107,6 +168,29 @@ export function subscribeTableChanges(
 }
 
 /**
+ * Subscribe to a table with built-in trailing debounce so burst updates
+ * (e.g. bulk Excel import or room renumbering) collapse into a single reload.
+ */
+export function subscribeTableChangesDebounced(
+  table: string,
+  onDebouncedChange: (lastPayload: RealtimeTablePayload) => void,
+  delayMs = 350
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const unsub = subscribeTableChanges(table, (payload) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      onDebouncedChange(payload);
+    }, delayMs);
+  });
+  return () => {
+    if (timer) clearTimeout(timer);
+    unsub();
+  };
+}
+
+/**
  * Subscribe to multiple tables with one callback and return a single unsubscribe handle.
  */
 export function subscribeTablesChanges(
@@ -119,4 +203,21 @@ export function subscribeTablesChanges(
   return () => {
     unsubs.forEach(fn => fn());
   };
+}
+
+/** Register a callback fired when the Realtime Hub recovers after a transient drop. */
+export function onRealtimeReconnect(listener: ReconnectListener): () => void {
+  reconnectListeners.add(listener);
+  return () => {
+    reconnectListeners.delete(listener);
+  };
+}
+
+/** Diagnostic count of currently active shared WebSocket table channels. */
+export function getActiveRealtimeChannelCount(): number {
+  let count = 0;
+  tableHubs.forEach(entry => {
+    if (entry.channel) count += 1;
+  });
+  return count;
 }

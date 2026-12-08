@@ -113,7 +113,7 @@ export async function fetchActiveReservations(
   const supabase = supabaseClient ?? createClient();
   const { data, error } = await supabase
     .from('bed_reservations')
-    .select('*')
+    .select('id, ktx, day, phong_so, giuong, group_name, expected_date, note, status, created_by, fulfilled_worker_id, created_at, updated_at')
     .eq('status', 'active')
     .order('expected_date', { ascending: true })
     .order('created_at', { ascending: false });

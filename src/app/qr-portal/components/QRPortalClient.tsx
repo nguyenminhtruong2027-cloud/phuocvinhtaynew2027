@@ -1,6 +1,7 @@
 'use client';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 import {
   CheckCircle2,
   XCircle,
@@ -1402,20 +1403,17 @@ export default function QRPortalClient({
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => fetchRegistrations(true), 400);
     };
-    const channel = supabase
-      .channel('worker_registrations_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'worker_registrations' }, (payload: any) => {
-        const note = String(payload?.new?.ghi_chu ?? payload?.old?.ghi_chu ?? '');
-        const regType = String(payload?.new?.type ?? payload?.old?.type ?? '');
-        if (note.startsWith('[CHECKOUT]') || regType === 'CHECKOUT') return;
-        scheduleReload();
-      })
-      .subscribe();
+    const unsub = subscribeTableChanges('worker_registrations', (payload) => {
+      const note = String(payload?.new?.ghi_chu ?? payload?.old?.ghi_chu ?? '');
+      const regType = String(payload?.new?.type ?? payload?.old?.type ?? '');
+      if (note.startsWith('[CHECKOUT]') || regType === 'CHECKOUT') return;
+      scheduleReload();
+    });
     return () => {
       if (timer) clearTimeout(timer);
-      supabase.removeChannel(channel);
+      unsub();
     };
-  }, [fetchRegistrations, supabase]);
+  }, [fetchRegistrations]);
 
   // Phân quyền Staff (Requirement 5)
   const scopedRegistrations = useMemo(() => {

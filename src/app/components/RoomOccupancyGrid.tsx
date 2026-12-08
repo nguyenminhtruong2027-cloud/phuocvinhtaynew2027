@@ -14,6 +14,7 @@ import { useWorkers } from '@/context/WorkerContext';
 import { Users, Building } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import {
   compareRoomsInBuilding,
   fetchRoomOrderMap,
@@ -154,11 +155,14 @@ export default function RoomOccupancyGrid() {
       }, 450);
     };
 
-    const channel = supabase
-      .channel('room_occupancy_grid_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'facilities' }, scheduleFacReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'room_units' }, scheduleUnitReload)
-      .subscribe();
+    const unsubFac = subscribeTableChangesDebounced('facilities', () => {
+      loadFacilities();
+      fetchCapacities();
+    }, 450);
+
+    const unsubUnit = subscribeTableChangesDebounced('room_units', () => {
+      fetchRoomUnitAssignments();
+    }, 450);
 
     const handleFacUpdate = () => {
       scheduleFacReload();
@@ -168,7 +172,8 @@ export default function RoomOccupancyGrid() {
     return () => {
       if (facTimer) clearTimeout(facTimer);
       if (unitTimer) clearTimeout(unitTimer);
-      supabase.removeChannel(channel);
+      unsubFac();
+      unsubUnit();
       window.removeEventListener('ktx_facilities_updated', handleFacUpdate);
     };
   }, [loadFacilities, fetchRoomUnitAssignments, fetchCapacities]);

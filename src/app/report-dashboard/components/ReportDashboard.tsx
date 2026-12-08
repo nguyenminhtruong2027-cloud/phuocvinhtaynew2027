@@ -32,6 +32,7 @@ import {
   RoomCapacityMap,
 } from '@/lib/facilityCapacity';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChangesDebounced, subscribeTablesChanges } from '@/lib/realtimeHub';
 import {
   DailyFluctuation,
   FluctuationSummary,
@@ -307,20 +308,9 @@ export default function ReportDashboard() {
 
   useEffect(() => {
     loadFacilities(false);
-    const supabase = createClient();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleReload = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => loadFacilities(true), 250);
-    };
-    const channel = supabase
-      .channel('report_facilities_realtime_v1')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'facilities' }, scheduleReload)
-      .subscribe();
-    return () => {
-      if (timer) clearTimeout(timer);
-      supabase.removeChannel(channel);
-    };
+    return subscribeTableChangesDebounced('facilities', () => {
+      loadFacilities(true);
+    }, 250);
   }, [loadFacilities]);
 
   const loadSupportCounts = useCallback(async () => {
@@ -430,10 +420,9 @@ export default function ReportDashboard() {
     }
   }, [visitedBienDong, workers.length, fetchFluctuation]);
 
-  // Instant Supabase Realtime subscription on workers & worker_deletion_log once bien-dong is visited
+  // Instant Supabase Realtime subscription on workers & worker_deletion_log via shared hub
   useEffect(() => {
     if (!visitedBienDong) return;
-    const supabase = createClient();
 
     const scheduleSilentRefresh = () => {
       if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
@@ -442,18 +431,14 @@ export default function ReportDashboard() {
       }, 300);
     };
 
-    const channel = supabase
-      .channel('report_fluctuation_realtime_v1')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'workers' }, scheduleSilentRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'worker_deletion_log' }, scheduleSilentRefresh)
-      .subscribe();
+    const unsub = subscribeTablesChanges(['workers', 'worker_deletion_log'], scheduleSilentRefresh);
 
     return () => {
       if (realtimeTimerRef.current) {
         clearTimeout(realtimeTimerRef.current);
         realtimeTimerRef.current = null;
       }
-      supabase.removeChannel(channel);
+      unsub();
     };
   }, [visitedBienDong, fetchFluctuation]);
 

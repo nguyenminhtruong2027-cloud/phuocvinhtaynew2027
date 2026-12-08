@@ -26,6 +26,7 @@ import { invalidateWorkerHierarchyCache } from '@/lib/workerHierarchy';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { exportToExcel } from '@/lib/exportExcel';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
+import { subscribeTableChanges, subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative } from '@/lib/roomGender';
 import { compareRoomsInBuilding, fetchRoomOrderMap, loadLocalRoomOrderMap, RoomOrderMap } from '@/lib/roomOrder';
 import {
@@ -367,7 +368,11 @@ export default function BedManagementClient() {
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
-      const rows = await fetchAllRows<Record<string, unknown>>(supabase, 'beds', '*');
+      const rows = await fetchAllRows<Record<string, unknown>>(
+        supabase,
+        'beds',
+        'id, ktx, day, phong_so, giuong, status, ma_nv, ho_va_ten, worker_id'
+      );
       const mapped: BedRow[] = (rows || [])
         .filter(r => {
           const ktx = String(r?.ktx ?? '').trim().toLowerCase();
@@ -437,14 +442,21 @@ export default function BedManagementClient() {
   }, []);
 
   const loadReservations = useCallback(async () => {
-    const expired = await autoExpireOverdueReservations(supabase, 1);
     const res = await fetchActiveReservations(supabase);
-    setCachedData(CACHE_KEYS.BEDS_RESERVATIONS, res.data);
-    setReservations(res.data);
-    setReservationsMissingTable(res.missingTable);
-    if (expired.expiredCount > 0) {
-      toast.info(`Đã tự động giải phóng ${expired.expiredCount} suất giữ chỗ quá hạn quá 1 ngày.`);
+    let activeList = res.data;
+    // Only trigger server-side expiry write if overdue reservations actually exist (avoid DB write on every mount)
+    const hasOverdue = activeList.some(r => isReservationOverdue(r));
+    if (hasOverdue) {
+      const expired = await autoExpireOverdueReservations(supabase, 1);
+      if (expired.expiredCount > 0) {
+        const refreshed = await fetchActiveReservations(supabase);
+        activeList = refreshed.data;
+        toast.info(`Đã tự động giải phóng ${expired.expiredCount} suất giữ chỗ quá hạn quá 1 ngày.`);
+      }
     }
+    setCachedData(CACHE_KEYS.BEDS_RESERVATIONS, activeList);
+    setReservations(activeList);
+    setReservationsMissingTable(res.missingTable);
   }, [supabase]);
 
   useEffect(() => {
@@ -455,64 +467,56 @@ export default function BedManagementClient() {
   }, [loadBeds, loadCapacities, loadReservations]);
 
   useEffect(() => {
-    let channel: ReturnType<typeof supabase.channel> | null = null;
-    let facTimer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      channel = supabase
-        .channel('bed_management_realtime')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'beds' }, (payload) => {
-          if (payload.eventType === 'UPDATE' && payload.new) {
-            const r = payload.new as Record<string, unknown>;
-            const rid = String(r?.id ?? '');
-            if (!rid) return;
-            const rawRoom = String(r?.phong_so ?? '').trim();
-            const rawBed = String(r?.giuong ?? '').trim();
-            const mappedRow: BedRow = {
-              id: rid,
-              ktx: String(r?.ktx ?? '').trim(),
-              day: String(r?.day ?? '').trim(),
-              phong_so: extractRoomNumber(rawRoom) || rawRoom,
-              giuong: normalizeBedLabel(rawBed) || rawBed,
-              status: r?.status === 'occupied' ? 'occupied' : r?.status === 'maintenance' ? 'maintenance' : 'empty',
-              ma_nv: r?.ma_nv ? String(r.ma_nv) : null,
-              ho_va_ten: r?.ho_va_ten ? String(r.ho_va_ten) : null,
-              worker_id: r?.worker_id ? String(r.worker_id) : null,
-            };
-            setBeds(prev => {
-              const next = deduplicateBedRows(prev.map(b => (b.id === rid ? mappedRow : b))).kept;
-              setCachedData(CACHE_KEYS.BEDS_LIST, next);
-              return next;
-            });
-            setDrawerBed(prev => (prev && prev.id === rid ? mappedRow : prev));
-          } else if (payload.eventType === 'DELETE' && payload.old) {
-            const rid = String((payload.old as Record<string, unknown>)?.id ?? '');
-            if (rid) {
-              setBeds(prev => {
-                const next = prev.filter(b => b.id !== rid);
-                setCachedData(CACHE_KEYS.BEDS_LIST, next);
-                return next;
-              });
-            }
-          } else {
-            if (facTimer) clearTimeout(facTimer);
-            facTimer = setTimeout(() => loadBeds(true), 400);
-          }
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'facilities' }, () => {
-          if (facTimer) clearTimeout(facTimer);
-          facTimer = setTimeout(() => loadCapacities(), 350);
-        })
-        .subscribe();
-    } catch (err) {
-      console.warn('[bed-management] realtime subscribe failed:', err);
-    }
+    let bedsReloadTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubBeds = subscribeTableChanges('beds', (payload) => {
+      if (payload.eventType === 'UPDATE' && payload.new) {
+        const r = payload.new as Record<string, unknown>;
+        const rid = String(r?.id ?? '');
+        if (!rid) return;
+        const rawRoom = String(r?.phong_so ?? '').trim();
+        const rawBed = String(r?.giuong ?? '').trim();
+        const mappedRow: BedRow = {
+          id: rid,
+          ktx: String(r?.ktx ?? '').trim(),
+          day: String(r?.day ?? '').trim(),
+          phong_so: extractRoomNumber(rawRoom) || rawRoom,
+          giuong: normalizeBedLabel(rawBed) || rawBed,
+          status: r?.status === 'occupied' ? 'occupied' : r?.status === 'maintenance' ? 'maintenance' : 'empty',
+          ma_nv: r?.ma_nv ? String(r.ma_nv) : null,
+          ho_va_ten: r?.ho_va_ten ? String(r.ho_va_ten) : null,
+          worker_id: r?.worker_id ? String(r.worker_id) : null,
+        };
+        setBeds(prev => {
+          const next = deduplicateBedRows(prev.map(b => (b.id === rid ? mappedRow : b))).kept;
+          setCachedData(CACHE_KEYS.BEDS_LIST, next);
+          return next;
+        });
+        setDrawerBed(prev => (prev && prev.id === rid ? mappedRow : prev));
+      } else if (payload.eventType === 'DELETE' && payload.old) {
+        const rid = String((payload.old as Record<string, unknown>)?.id ?? '');
+        if (rid) {
+          setBeds(prev => {
+            const next = prev.filter(b => b.id !== rid);
+            setCachedData(CACHE_KEYS.BEDS_LIST, next);
+            return next;
+          });
+        }
+      } else {
+        if (bedsReloadTimer) clearTimeout(bedsReloadTimer);
+        bedsReloadTimer = setTimeout(() => loadBeds(true), 400);
+      }
+    });
+
+    const unsubFacilities = subscribeTableChangesDebounced('facilities', () => {
+      void loadCapacities();
+    }, 350);
+
     return () => {
-      if (facTimer) clearTimeout(facTimer);
-      try {
-        if (channel) supabase.removeChannel(channel);
-      } catch {}
+      if (bedsReloadTimer) clearTimeout(bedsReloadTimer);
+      unsubBeds();
+      unsubFacilities();
     };
-  }, [supabase, loadBeds, loadCapacities]);
+  }, [loadBeds, loadCapacities]);
 
   // ─── Derived data (null-safe) ──────────────────────────────────────────────
   const workerById = useMemo(() => {

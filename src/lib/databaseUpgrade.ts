@@ -57,6 +57,11 @@ export interface DatabaseHealthAuditReport {
     phase3_atomic_rpcs_ready?: boolean;
     cccd_tamtru_schema_ready?: boolean;
     retention_cleanup_ready?: boolean;
+    // Phase 4 checks
+    phase4_canonical_triggers_ready?: boolean;
+    phase4_atomic_worker_rpcs_ready?: boolean;
+    phase4_dashboard_bootstrap_ready?: boolean;
+    phase4_perf_indexes_ready?: boolean;
   };
   indexes: AuditedIndexStatus[];
   integrity: {
@@ -66,6 +71,10 @@ export interface DatabaseHealthAuditReport {
     unlinked_workers: number;
     expired_reservations?: number;
     stale_attendance_sessions?: number;
+    unnormalized_dates?: number;
+    unnormalized_cccd?: number;
+    unnormalized_locations?: number;
+    garbage_beds?: number;
   };
   counts: {
     workers: number;
@@ -252,6 +261,9 @@ export const PHASE3_MIGRATION_FILE =
 
 export const REENTRY_PURGE_MIGRATION_FILE =
   'supabase/migrations/20261209000000_reentry_history_purge_rpc.sql';
+
+export const PHASE4_MIGRATION_FILE =
+  'supabase/migrations/20261210000000_database_phase4_speed_accuracy_engine.sql';
 
 export function isUpgradeRpcMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -688,3 +700,274 @@ export async function purgeReentryHistoryAtomic(params: {
     },
   };
 }
+
+// ─── Phase 4: Speed, Canonical Normalization, Optimistic Locking & Latency ──
+
+export interface DashboardBootstrapSnapshot {
+  server_time: string;
+  today: string;
+  settings: Record<string, unknown>;
+  profiles: Array<{
+    id: string;
+    full_name: string;
+    email: string;
+    role: string;
+    assigned_blocks: string[];
+  }>;
+  maintenance_beds: Array<{
+    id: string;
+    ktx: string;
+    day: string;
+    phong_so: string;
+    giuong: string;
+  }>;
+  open_tickets_count: number;
+  pending_qr: {
+    registrations: number;
+    checkouts: number;
+  };
+  today_fluctuation: {
+    date: string;
+    entered: number;
+    left: number;
+  };
+}
+
+export interface SaveWorkerAtomicResult {
+  ok: boolean;
+  rpcMissing: boolean;
+  conflict?: boolean;
+  bedConflict?: boolean;
+  notFound?: boolean;
+  worker?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface DeleteWorkersAtomicResult {
+  ok: boolean;
+  rpcMissing: boolean;
+  deletedCount?: number;
+  deletedIds?: string[];
+  releasedBeds?: number;
+  error?: string;
+}
+
+export interface NormalizeCanonicalResult {
+  ok: boolean;
+  workers_normalized: number;
+  beds_normalized: number;
+  facilities_normalized: number;
+  garbage_beds_removed: number;
+  ran_at?: string;
+  error?: string;
+}
+
+export interface QueryLatencyMetric {
+  key: string;
+  label: string;
+  ms: number;
+  status: 'fast' | 'normal' | 'slow' | 'missing';
+}
+
+let _bootstrapRpcMissing: boolean | null = null;
+let _atomicWorkerRpcMissing: boolean | null = null;
+
+export function resetPhase4RpcFlags(): void {
+  _bootstrapRpcMissing = null;
+  _atomicWorkerRpcMissing = null;
+}
+
+export async function fetchDashboardBootstrap(): Promise<{
+  snapshot: DashboardBootstrapSnapshot | null;
+  rpcMissing: boolean;
+  error?: string;
+}> {
+  if (_bootstrapRpcMissing === true) {
+    return { snapshot: null, rpcMissing: true };
+  }
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('get_dashboard_bootstrap');
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      _bootstrapRpcMissing = true;
+      return { snapshot: null, rpcMissing: true };
+    }
+    return { snapshot: null, rpcMissing: false, error: error.message };
+  }
+
+  _bootstrapRpcMissing = false;
+  return {
+    snapshot: (data || null) as DashboardBootstrapSnapshot | null,
+    rpcMissing: false,
+  };
+}
+
+export async function saveWorkerAtomic(
+  mode: 'insert' | 'update',
+  workerPayload: Record<string, unknown>,
+  expectedUpdatedAt?: string | null
+): Promise<SaveWorkerAtomicResult> {
+  if (_atomicWorkerRpcMissing === true) {
+    return { ok: false, rpcMissing: true };
+  }
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('save_worker_atomic', {
+    p_mode: mode,
+    p_worker: workerPayload,
+    p_expected_updated_at: expectedUpdatedAt || null,
+  });
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      _atomicWorkerRpcMissing = true;
+      return { ok: false, rpcMissing: true };
+    }
+    return { ok: false, rpcMissing: false, error: error.message };
+  }
+
+  _atomicWorkerRpcMissing = false;
+  const res = (data || {}) as {
+    ok?: boolean;
+    conflict?: boolean;
+    bed_conflict?: boolean;
+    not_found?: boolean;
+    worker?: Record<string, unknown>;
+    error?: string;
+  };
+  if (!res.ok) {
+    return {
+      ok: false,
+      rpcMissing: false,
+      conflict: Boolean(res.conflict),
+      bedConflict: Boolean(res.bed_conflict),
+      notFound: Boolean(res.not_found),
+      error: res.error || 'Không thể lưu hồ sơ công nhân.',
+    };
+  }
+
+  return {
+    ok: true,
+    rpcMissing: false,
+    worker: res.worker,
+  };
+}
+
+export async function deleteWorkersAtomic(
+  workerIds: string[],
+  actor?: string
+): Promise<DeleteWorkersAtomicResult> {
+  if (_atomicWorkerRpcMissing === true) {
+    return { ok: false, rpcMissing: true };
+  }
+  const cleanIds = Array.from(new Set(workerIds.map(id => String(id || '').trim()).filter(Boolean)));
+  if (cleanIds.length === 0) {
+    return { ok: true, rpcMissing: false, deletedCount: 0, deletedIds: [], releasedBeds: 0 };
+  }
+
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('delete_workers_atomic', {
+    p_worker_ids: cleanIds,
+    p_actor: actor || 'Admin',
+  });
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      _atomicWorkerRpcMissing = true;
+      return { ok: false, rpcMissing: true };
+    }
+    return { ok: false, rpcMissing: false, error: error.message };
+  }
+
+  _atomicWorkerRpcMissing = false;
+  const res = (data || {}) as {
+    ok?: boolean;
+    deleted_count?: number;
+    deleted_ids?: string[];
+    released_beds?: number;
+    error?: string;
+  };
+  if (!res.ok) {
+    return {
+      ok: false,
+      rpcMissing: false,
+      error: res.error || 'Không thể xóa hồ sơ công nhân.',
+    };
+  }
+
+  return {
+    ok: true,
+    rpcMissing: false,
+    deletedCount: res.deleted_count ?? cleanIds.length,
+    deletedIds: Array.isArray(res.deleted_ids) ? res.deleted_ids.map(String) : cleanIds,
+    releasedBeds: res.released_beds ?? 0,
+  };
+}
+
+export async function normalizeAllDataCanonical(): Promise<{
+  result: NormalizeCanonicalResult | null;
+  rpcMissing: boolean;
+  error?: string;
+}> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc('normalize_all_data_canonical');
+
+  if (error) {
+    if (isUpgradeRpcMissingError(error)) {
+      return { result: null, rpcMissing: true };
+    }
+    return { result: null, rpcMissing: false, error: error.message };
+  }
+
+  return {
+    result: (data || null) as NormalizeCanonicalResult | null,
+    rpcMissing: false,
+  };
+}
+
+export async function measureDatabaseQueryLatencies(): Promise<QueryLatencyMetric[]> {
+  const supabase = createClient();
+
+  const timeQuery = async (
+    key: string,
+    label: string,
+    fn: () => Promise<{ error: { code?: string; message?: string } | null }>
+  ): Promise<QueryLatencyMetric> => {
+    const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const { error } = await fn();
+      const ms = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - start));
+      if (error && isUpgradeRpcMissingError(error)) {
+        return { key, label, ms, status: 'missing' };
+      }
+      return {
+        key,
+        label,
+        ms,
+        status: ms <= 250 ? 'fast' : ms <= 700 ? 'normal' : 'slow',
+      };
+    } catch {
+      return { key, label, ms: 0, status: 'missing' };
+    }
+  };
+
+  return Promise.all([
+    timeQuery('settings', 'Cấu hình hệ thống (system_settings)', async () => {
+      const r = await supabase.from('system_settings').select('key').limit(20);
+      return { error: r.error };
+    }),
+    timeQuery('workers_head', 'Quét chỉ mục Công nhân (workers)', async () => {
+      const r = await supabase.from('workers').select('id', { count: 'exact', head: true });
+      return { error: r.error };
+    }),
+    timeQuery('facilities', 'Danh mục Cơ sở vật chất (facilities)', async () => {
+      const r = await supabase.from('facilities').select('id, ktx, day, giuong').limit(200);
+      return { error: r.error };
+    }),
+    timeQuery('bootstrap', 'Gói khởi động nhanh (get_dashboard_bootstrap)', async () => {
+      const r = await supabase.rpc('get_dashboard_bootstrap');
+      return { error: r.error };
+    }),
+  ]);
+}
+

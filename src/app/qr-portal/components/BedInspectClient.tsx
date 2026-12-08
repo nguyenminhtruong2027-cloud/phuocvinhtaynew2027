@@ -8,6 +8,7 @@ import {
   Camera, ArrowLeft, Clock, Building2, QrCode,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import {
@@ -464,27 +465,14 @@ export default function BedInspectClient() {
     }
   }, [supabase]);
 
-  // Realtime sync with beds table
+  // Realtime sync with beds table via shared hub
   useEffect(() => {
     if (!isMounted || !bedLookup) return;
     loadBedData();
-    let channel: ReturnType<typeof supabase.channel> | null = null;
-    try {
-      channel = supabase
-        .channel('bed_inspect_realtime')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'beds' }, () => {
-          loadBedData(true);
-          loadDirectoryBeds();
-        })
-        .subscribe();
-    } catch (err) {
-      console.warn('[bed-inspector] realtime failed:', err);
-    }
-    return () => {
-      try {
-        if (channel) supabase.removeChannel(channel);
-      } catch {}
-    };
+    return subscribeTableChangesDebounced('beds', () => {
+      loadBedData(true);
+      loadDirectoryBeds();
+    }, 300);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isMounted, bedLookup]);
 

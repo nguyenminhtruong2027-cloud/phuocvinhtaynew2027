@@ -82,6 +82,7 @@ import {
   type RoomCapacityMap,
 } from '@/lib/facilityCapacity';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
+import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import {
   fetchRoomLabelsAuthoritative,
   getRoomGenderInfo,
@@ -385,46 +386,25 @@ export default function Ktx3DTestClient() {
     roomBedsCacheRef.current.clear();
   }, [workers]);
 
-  // Supabase Realtime subscription for `beds` & `facilities` (debounced 850ms for zero frame stutter)
+  // Supabase Realtime subscription for `beds` & `facilities` via shared hub (debounced for zero frame stutter)
   useEffect(() => {
-    const supabase = createClient();
-    let bedsTimer: number | null = null;
-    let facTimer: number | null = null;
+    const unsubBeds = subscribeTableChangesDebounced('beds', () => {
+      roomBedsCacheRef.current.clear();
+      setRefreshSeq(prev => prev + 1);
+    }, 850);
 
-    const channel = supabase
-      .channel('ktx-3d-live-sync')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'beds' },
-        () => {
-          if (bedsTimer) window.clearTimeout(bedsTimer);
-          bedsTimer = window.setTimeout(() => {
-            roomBedsCacheRef.current.clear();
-            setRefreshSeq(prev => prev + 1);
-          }, 850);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'facilities' },
-        () => {
-          if (facTimer) window.clearTimeout(facTimer);
-          facTimer = window.setTimeout(() => {
-            void fetchFacilitiesList(true)
-              .then(facs => {
-                setFacilities(facs);
-                setCapacities(buildRoomCapacityMapFromFacilities(facs));
-              })
-              .catch(() => {});
-          }, 1000);
-        }
-      )
-      .subscribe();
+    const unsubFac = subscribeTableChangesDebounced('facilities', () => {
+      void fetchFacilitiesList(true)
+        .then(facs => {
+          setFacilities(facs);
+          setCapacities(buildRoomCapacityMapFromFacilities(facs));
+        })
+        .catch(() => {});
+    }, 1000);
 
     return () => {
-      if (bedsTimer) window.clearTimeout(bedsTimer);
-      if (facTimer) window.clearTimeout(facTimer);
-      void supabase.removeChannel(channel);
+      unsubBeds();
+      unsubFac();
     };
   }, []);
 
@@ -608,21 +588,13 @@ export default function Ktx3DTestClient() {
 
     void fetchMaintenanceCounts();
 
-    let rtTimer: ReturnType<typeof setTimeout> | null = null;
-    const channel = supabase
-      .channel('ktx_3d_maintenance_tickets_rt')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'maintenance_tickets' }, () => {
-        if (rtTimer) clearTimeout(rtTimer);
-        rtTimer = setTimeout(() => {
-          if (!cancelled) void fetchMaintenanceCounts();
-        }, 400);
-      })
-      .subscribe();
+    const unsubTickets = subscribeTableChangesDebounced('maintenance_tickets', () => {
+      if (!cancelled) void fetchMaintenanceCounts();
+    }, 400);
 
     return () => {
       cancelled = true;
-      if (rtTimer) clearTimeout(rtTimer);
-      supabase.removeChannel(channel);
+      unsubTickets();
     };
   }, [refreshSeq]);
 

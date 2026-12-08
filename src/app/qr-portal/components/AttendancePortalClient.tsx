@@ -1,6 +1,7 @@
 'use client';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { QrCode, Calendar, Play, Square, Users, UserCheck, UserX, Download, RefreshCw, Loader2, CheckCircle2, Clock, Edit3, Save, X, AlertCircle, Search, Trash2, Filter, MapPin, Bell, BellRing, UserPlus, Copy, Check, Printer, History, ArrowUpRight } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
@@ -436,15 +437,11 @@ export default function AttendancePortalClient() {
   useEffect(() => { fetchSessions(selectedDate); }, [selectedDate, fetchSessions]);
 
   useEffect(() => {
-    const channel = supabase
-      .channel('attendance_sessions_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance_sessions' }, () => {
-        fetchSessions(selectedDate, true);
-        fetchRecentSessions();
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [fetchSessions, fetchRecentSessions, selectedDate, supabase]);
+    return subscribeTableChangesDebounced('attendance_sessions', () => {
+      fetchSessions(selectedDate, true);
+      fetchRecentSessions();
+    }, 300);
+  }, [fetchSessions, fetchRecentSessions, selectedDate]);
 
   // ─── Load records ─────────────────────────────────────────────────────────
   const activeSessionId = activeSession?.id ?? null;

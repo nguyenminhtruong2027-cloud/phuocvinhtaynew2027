@@ -19,8 +19,17 @@ import {
   syncBedForWorkerSave,
 } from '@/lib/bedSync';
 import { useAuth } from '@/context/AuthContext';
-import { subscribeTableChanges } from '@/lib/realtimeHub';
+import { onRealtimeReconnect, subscribeTableChanges } from '@/lib/realtimeHub';
 import { isMissingColumnError } from '@/lib/cccdHelpers';
+import {
+  CACHE_KEYS,
+  getCachedData,
+  invalidateDomainCaches,
+  setCacheUserScope,
+  setCachedData,
+} from '@/lib/clientCache';
+import { setKnownWorkersForStructure } from '@/lib/ktxStructure';
+import { deleteWorkersAtomic, saveWorkerAtomic } from '@/lib/databaseUpgrade';
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue'];
 
@@ -96,6 +105,7 @@ function dbRowToWorker(row: Record<string, unknown>): Worker {
     ngayDuKienRa: row.ngay_du_kien_ra ? String(row.ngay_du_kien_ra) : '',
     tamTruMaHoSo: row.tam_tru_ma_ho_so ? String(row.tam_tru_ma_ho_so) : '',
     createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     deletedAt: row.deleted_at ? String(row.deleted_at) : undefined,
   };
 }
@@ -205,7 +215,7 @@ const RECENTLY_DELETED_TTL_MS = 30_000;
 const WORKER_LIST_COLUMNS_BASE =
   'id, stt, ho_va_ten, ma_nv, tieu_doan, ktx, don_vi, gioi_tinh, ngay_sinh, so_dien_thoai, day, phong_so, giuong, cccd, ho_khau_tinh, to_truong, sdt_to_truong, ngay_vao_ktx, ngay_ra_ktx, ghi_chu, khoa_tra_cuu, tam_tru_status, created_at';
 const WORKER_LIST_COLUMNS_EXTENDED =
-  `${WORKER_LIST_COLUMNS_BASE}, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, que_quan, nghe_nghiep, tam_tru_loai, tam_tru_ngay_dk, tam_tru_het_han, ngay_du_kien_ra, tam_tru_ma_ho_so`;
+  `${WORKER_LIST_COLUMNS_BASE}, updated_at, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, que_quan, nghe_nghiep, tam_tru_loai, tam_tru_ngay_dk, tam_tru_het_han, ngay_du_kien_ra, tam_tru_ma_ho_so`;
 
 export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const { currentUser, isAdmin, isTechnician, canWriteBlock, loading: authLoading } = useAuth();
@@ -222,6 +232,12 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const fetchSeqRef = useRef<number>(0);
   const recentlyDeletedIdsRef = useRef<Map<string, number>>(new Map());
   const supportsExtendedSchemaRef = useRef<boolean>(true);
+  const hasWarmHydratedRef = useRef<boolean>(false);
+
+  const persistWorkersSnapshot = useCallback((rows: Worker[]) => {
+    setKnownWorkersForStructure(rows);
+    setCachedData(CACHE_KEYS.WORKERS_LIST, rows, { persist: true });
+  }, []);
 
   const pruneRecentlyDeleted = useCallback(() => {
     const now = Date.now();
@@ -270,9 +286,13 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
 
     setWorkers(prev => {
       const next = prev.filter(w => !idSet.has(w.id));
+      if (next.length !== prev.length) {
+        persistWorkersSnapshot(next);
+      }
       return next.length === prev.length ? prev : next;
     });
-  }, []);
+    invalidateDomainCaches('workers');
+  }, [persistWorkersSnapshot]);
 
   const fetchWorkers = useCallback(async (isRefresh = false) => {
     const seq = ++fetchSeqRef.current;
@@ -343,10 +363,11 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       uniqueRows.sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen));
       workerMetaByIdRef.current = metaMap;
       lastFetchedAtRef.current = Date.now();
+      persistWorkersSnapshot(uniqueRows);
       setWorkers(uniqueRows);
     } catch (err: any) {
       console.warn('Load workers warning:', err?.message || err);
-      if (seq === fetchSeqRef.current && !isRefresh) {
+      if (seq === fetchSeqRef.current && !isRefresh && !hasWarmHydratedRef.current) {
         setWorkers([]);
       }
     } finally {
@@ -358,19 +379,37 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         setLoading(false);
       }
     }
-  }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted]);
+  }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted, persistWorkersSnapshot]);
 
   useEffect(() => {
     if (authLoading) return;
+    setCacheUserScope(currentUser?.id || null);
     if (!shouldLoadWorkers) {
       workerMetaByIdRef.current.clear();
+      hasWarmHydratedRef.current = false;
       setWorkers([]);
       setLoading(false);
       return;
     }
-    setLoading(true);
-    fetchWorkers(false);
-  }, [authLoading, shouldLoadWorkers, fetchWorkers]);
+    // Instant SWR hydration from user-scoped Tier-2 cache (0ms render after F5)
+    const warmWorkers = getCachedData<Worker[]>(CACHE_KEYS.WORKERS_LIST, 30 * 60 * 1000, { persist: true });
+    if (warmWorkers && warmWorkers.length > 0) {
+      hasWarmHydratedRef.current = true;
+      const warmMap = new Map<string, Worker>();
+      warmWorkers.forEach(w => {
+        if (w.id) warmMap.set(w.id, w);
+      });
+      workerMetaByIdRef.current = warmMap;
+      setKnownWorkersForStructure(warmWorkers);
+      setWorkers(warmWorkers);
+      setLoading(false);
+      void fetchWorkers(true);
+    } else {
+      hasWarmHydratedRef.current = false;
+      setLoading(true);
+      void fetchWorkers(false);
+    }
+  }, [authLoading, currentUser?.id, shouldLoadWorkers, fetchWorkers]);
 
   useEffect(() => {
     if (!shouldLoadWorkers) return;
@@ -420,6 +459,9 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         markWorkersDeleted(deletedIds);
       }
     });
+    const unsubscribeReconnect = onRealtimeReconnect(() => {
+      void fetchWorkers(true);
+    });
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('ktx_workers_deleted', handleExternalDeleted);
 
@@ -427,6 +469,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('ktx_workers_deleted', handleExternalDeleted);
       unsubscribeCrossTab();
+      unsubscribeReconnect();
       unsubscribeWorkers();
     };
   }, [shouldLoadWorkers, fetchWorkers, isRecentlyDeleted, markWorkersDeleted]);
@@ -439,6 +482,35 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     const fullRow = workerToDbRow(worker, { includeEmptyAvatar: true });
     const id = fullRow.id ? String(fullRow.id) : generateWorkerId();
     fullRow.id = id;
+
+    // Fast path: Phase 4 single-transaction atomic RPC (validates bed lock + normalizes + syncs beds)
+    const atomicRes = await saveWorkerAtomic('insert', fullRow);
+    if (!atomicRes.rpcMissing) {
+      if (!atomicRes.ok) {
+        throw new Error(atomicRes.error || 'Không thể thêm công nhân.');
+      }
+      const savedWorker = atomicRes.worker
+        ? dbRowToWorker(atomicRes.worker)
+        : {
+            ...worker,
+            id,
+            khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
+            createdAt: worker.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+      workerMetaByIdRef.current.set(id, savedWorker);
+      setWorkers(prev => {
+        const next = prev.some(w => w.id === id)
+          ? prev.map(w => (w.id === id ? savedWorker : w))
+          : [...prev, savedWorker].sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen));
+        persistWorkersSnapshot(next);
+        return next;
+      });
+      invalidateDomainCaches('workers');
+      return;
+    }
+
+    // Legacy fallback if Phase 4 SQL has not been deployed yet
     const payload = supportsExtendedSchemaRef.current ? fullRow : stripExtendedColumns(fullRow);
 
     let { data: insertedRow, error } = await supabase
@@ -468,10 +540,14 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     await syncBedForWorkerSave(supabase, undefined, savedWorker);
     workerMetaByIdRef.current.set(id, savedWorker);
     setWorkers(prev => {
-      if (prev.some(w => w.id === id)) return prev.map(w => (w.id === id ? savedWorker : w));
-      return [...prev, savedWorker].sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen));
+      const next = prev.some(w => w.id === id)
+        ? prev.map(w => (w.id === id ? savedWorker : w))
+        : [...prev, savedWorker].sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen));
+      persistWorkersSnapshot(next);
+      return next;
     });
-  }, [supabase]);
+    invalidateDomainCaches('workers');
+  }, [supabase, persistWorkersSnapshot]);
 
   const updateWorker = useCallback(async (worker: Worker) => {
     if (isWorkerTombstoned(worker.id, worker.createdAt)) {
@@ -480,6 +556,36 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
     const prevWorker = workerMetaByIdRef.current.get(worker.id) || workers.find(w => w.id === worker.id);
     const fullRow = workerToDbRow(worker);
+
+    // Fast path: Phase 4 atomic RPC with Optimistic Locking (updated_at) & server-side bed lock
+    const expectedUpdatedAt = worker.updatedAt || prevWorker?.updatedAt || null;
+    const atomicRes = await saveWorkerAtomic('update', fullRow, expectedUpdatedAt);
+    if (!atomicRes.rpcMissing) {
+      if (!atomicRes.ok) {
+        if (atomicRes.notFound) {
+          markWorkersDeleted([worker.id]);
+        }
+        throw new Error(atomicRes.error || 'Không thể cập nhật hồ sơ công nhân.');
+      }
+      const updatedWorker: Worker = atomicRes.worker
+        ? dbRowToWorker(atomicRes.worker)
+        : {
+            ...prevWorker,
+            ...worker,
+            khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
+            updatedAt: new Date().toISOString(),
+          };
+      workerMetaByIdRef.current.set(worker.id, updatedWorker);
+      setWorkers(prev => {
+        const next = prev.map(w => (w.id === worker.id ? updatedWorker : w));
+        persistWorkersSnapshot(next);
+        return next;
+      });
+      invalidateDomainCaches('workers');
+      return;
+    }
+
+    // Legacy fallback if Phase 4 SQL has not been deployed yet
     const payload = supportsExtendedSchemaRef.current ? fullRow : stripExtendedColumns(fullRow);
 
     let { data: updatedRows, error } = await supabase
@@ -511,14 +617,33 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
     };
     workerMetaByIdRef.current.set(worker.id, updatedWorker);
-    setWorkers(prev => prev.map(w => (w.id === worker.id ? updatedWorker : w)));
-  }, [workers, supabase, markWorkersDeleted]);
+    setWorkers(prev => {
+      const next = prev.map(w => (w.id === worker.id ? updatedWorker : w));
+      persistWorkersSnapshot(next);
+      return next;
+    });
+    invalidateDomainCaches('workers');
+  }, [workers, supabase, markWorkersDeleted, persistWorkersSnapshot]);
 
   const deleteWorker = useCallback(async (id: string) => {
     const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
     const workerToDelete = workerMetaByIdRef.current.get(id) || workers.find(w => w.id === id);
     if (workerToDelete) {
       preserveDeletedWorkerEntries([workerToDelete]);
+    }
+
+    // Fast path: Phase 4 single-transaction atomic delete (deletion log + workers delete + bed release)
+    const atomicRes = await deleteWorkersAtomic([id], actorLabel);
+    if (!atomicRes.rpcMissing) {
+      if (!atomicRes.ok) {
+        throw new Error(atomicRes.error || 'Không thể xóa hồ sơ công nhân này trên CSDL.');
+      }
+      markWorkersDeleted([id]);
+      return;
+    }
+
+    // Legacy fallback if Phase 4 SQL has not been deployed yet
+    if (workerToDelete) {
       try {
         await supabase
           .from('worker_deletion_log')
@@ -587,6 +712,28 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     if (workersToDelete.length > 0) {
       preserveDeletedWorkerEntries(workersToDelete);
     }
+
+    // Fast path: Phase 4 atomic batch delete (single transaction per chunk, no duplicate logs)
+    const ATOMIC_CHUNK = 250;
+    let usedAtomicDelete = true;
+    const atomicDeletedAll: string[] = [];
+    for (let i = 0; i < ids.length; i += ATOMIC_CHUNK) {
+      const chunk = ids.slice(i, i + ATOMIC_CHUNK);
+      const atomicRes = await deleteWorkersAtomic(chunk, actorLabel);
+      if (atomicRes.rpcMissing) {
+        usedAtomicDelete = false;
+        break;
+      }
+      if (!atomicRes.ok) {
+        throw new Error(atomicRes.error || 'Không thể xóa hàng loạt hồ sơ công nhân.');
+      }
+      atomicDeletedAll.push(...(atomicRes.deletedIds || chunk));
+    }
+    if (usedAtomicDelete) {
+      markWorkersDeleted(atomicDeletedAll.length > 0 ? atomicDeletedAll : ids);
+      return;
+    }
+
     const logRows = ids.map(id => {
       const w = workerMetaByIdRef.current.get(id) || workers.find(wk => wk.id === id);
       return {
@@ -663,6 +810,27 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     if (ids.length === 0) {
       await releaseAllOccupiedBeds(supabase);
       setWorkers([]);
+      invalidateDomainCaches('workers');
+      return;
+    }
+
+    // Fast path: Phase 4 atomic chunk delete
+    const ATOMIC_BATCH = 250;
+    let usedAtomicAll = true;
+    for (let i = 0; i < ids.length; i += ATOMIC_BATCH) {
+      const chunk = ids.slice(i, i + ATOMIC_BATCH);
+      const atomicRes = await deleteWorkersAtomic(chunk, actorLabel);
+      if (atomicRes.rpcMissing) {
+        usedAtomicAll = false;
+        break;
+      }
+      if (!atomicRes.ok) {
+        throw new Error(atomicRes.error || 'Không thể xóa toàn bộ hồ sơ công nhân.');
+      }
+    }
+    if (usedAtomicAll) {
+      await releaseAllOccupiedBeds(supabase);
+      markWorkersDeleted(ids);
       return;
     }
 
