@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/client';
 import { releaseBedsForWorkers } from '@/lib/bedSync';
+import { getVNDateString } from '@/lib/vnDate';
 import { CheckoutRequest } from '@/types/checkout';
 
 const CHECKOUT_TAG_PREFIX = '[CHECKOUT_PENDING]';
@@ -165,7 +166,7 @@ export async function getCheckoutRequests(): Promise<CheckoutRequest[]> {
               phong_so: parsed.phong_so || w.phong_so,
               giuong: parsed.giuong || w.giuong,
               ly_do: parsed.ly_do || 'Dọn ra KTX',
-              ngay_don_ra: parsed.ngay_don_ra || w.ngay_ra_ktx || new Date().toISOString().split('T')[0],
+              ngay_don_ra: parsed.ngay_don_ra || w.ngay_ra_ktx || getVNDateString(),
               ghi_chu: parsed.ghi_chu || '',
               status: parsed.status || 'pending',
               created_at: parsed.created_at || new Date().toISOString(),
@@ -358,25 +359,26 @@ export async function approveCheckoutRequest(
 ): Promise<void> {
   const supabase = createClient();
   const now = new Date().toISOString();
-  const checkoutDate = request.ngay_don_ra || now.split('T')[0];
+  const checkoutDate = request.ngay_don_ra || getVNDateString();
 
   // 1. Locate and free up worker from room/bed in `workers`
   try {
+    const workerCols = 'id, ho_va_ten, ma_nv, cccd, ktx, day, phong_so, giuong, ghi_chu';
     let workerRow: any = null;
     if (request.worker_id) {
-      const { data } = await supabase.from('workers').select('*').eq('id', request.worker_id).maybeSingle();
+      const { data } = await supabase.from('workers').select(workerCols).eq('id', request.worker_id).maybeSingle();
       workerRow = data;
     }
     if (!workerRow && request.ma_nv) {
-      const { data } = await supabase.from('workers').select('*').eq('ma_nv', request.ma_nv).maybeSingle();
+      const { data } = await supabase.from('workers').select(workerCols).eq('ma_nv', request.ma_nv).maybeSingle();
       workerRow = data;
     }
     if (!workerRow && request.so_cccd) {
-      const { data } = await supabase.from('workers').select('*').eq('cccd', request.so_cccd).maybeSingle();
+      const { data } = await supabase.from('workers').select(workerCols).eq('cccd', request.so_cccd).maybeSingle();
       workerRow = data;
     }
     if (!workerRow && request.ho_va_ten && request.phong_so) {
-      const { data } = await supabase.from('workers').select('*')
+      const { data } = await supabase.from('workers').select(workerCols)
         .eq('ho_va_ten', request.ho_va_ten)
         .eq('phong_so', request.phong_so)
         .maybeSingle();

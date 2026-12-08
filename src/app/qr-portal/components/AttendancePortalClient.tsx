@@ -1,7 +1,7 @@
 'use client';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
+import { subscribeTableChanges, subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { QrCode, Calendar, Play, Square, Users, UserCheck, UserX, Download, RefreshCw, Loader2, CheckCircle2, Clock, Edit3, Save, X, AlertCircle, Search, Trash2, Filter, MapPin, Bell, BellRing, UserPlus, Copy, Check, Printer, History, ArrowUpRight } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
@@ -210,7 +210,6 @@ export default function AttendancePortalClient() {
   // Realtime
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [newCheckInFlash, setNewCheckInFlash] = useState(false);
-  const realtimeChannelRef = useRef<ReturnType<ReturnType<typeof createClient>['channel']> | null>(null);
 
   // Absence alerts
   const [absenceAlerts, setAbsenceAlerts] = useState<AbsenceAlert[]>([]);
@@ -413,7 +412,7 @@ export default function AttendancePortalClient() {
     try {
       const { data, error } = await supabase
         .from('attendance_sessions')
-        .select('*')
+        .select('id, session_date, opened_by, opened_at, is_active, zone_ktx, zone_day, zone_phong')
         .eq('session_date', date)
         .order('opened_at', { ascending: true });
       if (!error) {
@@ -475,43 +474,43 @@ export default function AttendancePortalClient() {
     if (activeSessionId) fetchRecords();
   }, [activeSessionId, fetchRecords]);
 
-  // ─── Realtime subscription ────────────────────────────────────────────────
+  // ─── Realtime subscription (shared via realtimeHub) ───────────────────────
   useEffect(() => {
-    if (!activeSessionId) return;
-    if (realtimeChannelRef.current) {
-      supabase.removeChannel(realtimeChannelRef.current);
-      realtimeChannelRef.current = null;
+    if (!activeSessionId) {
+      setRealtimeConnected(false);
+      return;
     }
-    const channel = supabase
-      .channel(`attendance_records_${activeSessionId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance_records', filter: `session_id=eq.${activeSessionId}` },
-        (payload) => {
-          if (payload.eventType === 'INSERT') {
-            const newRec = payload.new as AttendanceRecord;
-            setRecords(prev => {
-              const exists = prev.some(r => r.id === newRec.id);
-              if (exists) return prev;
-              setNewCheckInFlash(true);
-              setTimeout(() => setNewCheckInFlash(false), 3000);
-              return [newRec, ...prev];
-            });
-          } else if (payload.eventType === 'UPDATE') {
-            const updated = payload.new as AttendanceRecord;
-            setRecords(prev => prev.map(r => r.id === updated.id ? updated : r));
-          } else if (payload.eventType === 'DELETE') {
-            const deleted = payload.old as { id: string };
-            setRecords(prev => prev.filter(r => r.id !== deleted.id));
-          }
+    const unsub = subscribeTableChanges(
+      'attendance_records',
+      payload => {
+        if (payload.eventType === 'INSERT') {
+          const newRec = payload.new as unknown as AttendanceRecord | undefined;
+          if (!newRec?.id || newRec.session_id !== activeSessionId) return;
+          setRecords(prev => {
+            const exists = prev.some(r => r.id === newRec.id);
+            if (exists) return prev;
+            setNewCheckInFlash(true);
+            setTimeout(() => setNewCheckInFlash(false), 3000);
+            return [newRec, ...prev];
+          });
+        } else if (payload.eventType === 'UPDATE') {
+          const updated = payload.new as unknown as AttendanceRecord | undefined;
+          if (!updated?.id || updated.session_id !== activeSessionId) return;
+          setRecords(prev => prev.map(r => r.id === updated.id ? updated : r));
+        } else if (payload.eventType === 'DELETE') {
+          const deleted = payload.old as { id?: string; session_id?: string } | undefined;
+          if (!deleted?.id) return;
+          if (deleted.session_id && deleted.session_id !== activeSessionId) return;
+          setRecords(prev => prev.filter(r => r.id !== deleted.id));
         }
-      )
-      .subscribe((status) => { setRealtimeConnected(status === 'SUBSCRIBED'); });
-    realtimeChannelRef.current = channel;
+      },
+      { onStatus: setRealtimeConnected }
+    );
     return () => {
-      supabase.removeChannel(channel);
-      realtimeChannelRef.current = null;
+      unsub();
       setRealtimeConnected(false);
     };
-  }, [activeSessionId, supabase]);
+  }, [activeSessionId]);
 
   // ─── Compute consecutive absence alerts ──────────────────────────────────
   const computeAbsenceAlerts = useCallback(async () => {

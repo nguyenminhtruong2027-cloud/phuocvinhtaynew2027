@@ -25,6 +25,7 @@ import { verifyWorkerDeletionIntegrity, invalidateDeletedTombstoneCache } from '
 import { invalidateWorkerHierarchyCache } from '@/lib/workerHierarchy';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { exportToExcel } from '@/lib/exportExcel';
+import { getVNDateString } from '@/lib/vnDate';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import { subscribeTableChanges, subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative } from '@/lib/roomGender';
@@ -1593,7 +1594,7 @@ export default function BedManagementClient() {
         'Ngày vào KTX': w?.ngayVaoKTX || '',
       };
     });
-    const today = new Date().toISOString().split('T')[0];
+    const today = getVNDateString();
     const scope = filterKtx ? filterKtx.replace(/\s+/g, '_') : 'TatCa';
     const ok = exportToExcel(rows, `DanhSach_Giuong_${scope}_${today}.xlsx`, 'Danh sách giường');
     if (ok) {

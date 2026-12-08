@@ -26,7 +26,7 @@ import { FacilityItem, fetchFacilitiesList, fetchRoomCapacities, resolveRoomCapa
 import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bedReservations';
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative, normalizeGender } from '@/lib/roomGender';
 import { BatchAssignmentPlanItem } from '@/lib/smartRoomAssign';
-import { daysSinceVN } from '@/lib/vnDate';
+import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import {
@@ -788,7 +788,7 @@ function ExcelImportModal({
       return;
     }
 
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const today = getVNDateString().replace(/-/g, '');
     exportToExcel(issueRows, `Dong_loi_canh_bao_import_${today}.xlsx`, 'Dong_Loi_Canh_Bao');
     toast.success(`Đã xuất ${issueRows.length} dòng lỗi/cảnh báo ra file Excel.`);
   };
@@ -2641,18 +2641,31 @@ export function WorkerManagementClient() {
       const userName = currentUser?.name ?? userEmail;
       const now = formatDateVN(nowVN());
       try {
-        await bulkUpdateWorkers(ids, { tamTruStatus: 'registered' });
+        let updatedCount = ids.length;
+        const rpcRes = await bulkUpdateTamTruAtomic({
+          workerIds: ids,
+          status: 'registered',
+          sourceLabel: 'Đánh dấu nhanh Đã ĐK',
+        });
+        if (rpcRes.rpcMissing) {
+          await bulkUpdateWorkers(ids, { tamTruStatus: 'registered' });
+        } else if (!rpcRes.ok) {
+          throw new Error(rpcRes.error || 'Không thể cập nhật tạm trú hàng loạt.');
+        } else {
+          updatedCount = rpcRes.updatedCount ?? ids.length;
+          await refreshWorkers();
+        }
         addLog(
           `${userName} (${userEmail})`,
           'Đổi trạng thái tạm trú',
-          `[${now}] Đánh dấu Đã ĐK tạm trú hàng loạt cho ${ids.length} công nhân`
+          `[${now}] Đánh dấu Đã ĐK tạm trú hàng loạt cho ${updatedCount} công nhân`
         );
-        toast.success(`Đã đánh dấu ${ids.length} công nhân sang "Đã ĐK tạm trú"`);
+        toast.success(`Đã đánh dấu ${updatedCount} công nhân sang "Đã ĐK tạm trú"`);
       } catch (err) {
         toast.error(`Lỗi cập nhật tạm trú: ${err instanceof Error ? err.message : 'Không thể cập nhật'}`);
       }
     },
-    [currentUser, bulkUpdateWorkers, addLog]
+    [currentUser, bulkUpdateWorkers, refreshWorkers, addLog]
   );
 
   const totalPages = Math.ceil(filtered.length / pageSize);
@@ -2956,18 +2969,31 @@ export function WorkerManagementClient() {
     const userName = currentUser?.name ?? userEmail;
     const now = formatDateVN(nowVN());
     try {
-      await bulkUpdateWorkers(ids, { tamTruStatus: status });
+      let updatedCount = ids.length;
+      const rpcRes = await bulkUpdateTamTruAtomic({
+        workerIds: ids,
+        status,
+        sourceLabel: 'Cập nhật hàng loạt',
+      });
+      if (rpcRes.rpcMissing) {
+        await bulkUpdateWorkers(ids, { tamTruStatus: status });
+      } else if (!rpcRes.ok) {
+        throw new Error(rpcRes.error || 'Không thể cập nhật tạm trú hàng loạt.');
+      } else {
+        updatedCount = rpcRes.updatedCount ?? ids.length;
+        await refreshWorkers();
+      }
       addLog(
         `${userName} (${userEmail})`,
         'Đổi trạng thái tạm trú',
-        `[${now}] Cập nhật hàng loạt ${ids.length} công nhân → Chưa ĐK tạm trú`
+        `[${now}] Cập nhật hàng loạt ${updatedCount} công nhân → Chưa ĐK tạm trú`
       );
       setSelectedIds(new Set());
-      toast.success(`Đã cập nhật ${ids.length} công nhân sang "Chưa ĐK tạm trú"`);
+      toast.success(`Đã cập nhật ${updatedCount} công nhân sang "Chưa ĐK tạm trú"`);
     } catch (err) {
       toast.error(`Lỗi cập nhật hàng loạt: ${err instanceof Error ? err.message : 'Không thể cập nhật'}`);
     }
-  }, [workers, selectedIds, isAdmin, canWriteBlock, currentUser, bulkUpdateWorkers, addLog]);
+  }, [workers, selectedIds, isAdmin, canWriteBlock, currentUser, bulkUpdateWorkers, refreshWorkers, addLog]);
 
   const handleBulkTransfer = useCallback(async (target: {
     ktx: string;

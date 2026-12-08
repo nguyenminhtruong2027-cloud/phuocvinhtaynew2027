@@ -62,6 +62,10 @@ interface WorkerLite {
   giuong: string;
 }
 
+const BED_INSPECT_COLUMNS = 'id, ktx, day, phong_so, giuong, status, ma_nv, ho_va_ten, worker_id';
+const WORKER_LITE_COLUMNS =
+  'id, ho_va_ten, ma_nv, cccd, don_vi, gioi_tinh, so_dien_thoai, ngay_vao_ktx, ktx, day, phong_so, giuong';
+
 interface RecentInspectionItem {
   id: string;
   timestamp: string;
@@ -311,7 +315,7 @@ export default function BedInspectClient() {
           const qr = String(lookup.qr).trim();
           const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(qr);
           if (isUuid) {
-            const { data, error } = await supabase.from('beds').select('*').eq('id', qr).maybeSingle();
+            const { data, error } = await supabase.from('beds').select(BED_INSPECT_COLUMNS).eq('id', qr).maybeSingle();
             if (!error && data) return mapBed(data);
           }
           const parts = qr.split('|').map((p: string) => p.trim());
@@ -324,7 +328,7 @@ export default function BedInspectClient() {
           // Exact match first
           const { data, error } = await supabase
             .from('beds')
-            .select('*')
+            .select(BED_INSPECT_COLUMNS)
             .eq('ktx', targetKtx)
             .eq('day', targetDay)
             .eq('phong_so', targetRoom)
@@ -335,7 +339,7 @@ export default function BedInspectClient() {
           // Canonical fallback match (handles "Phòng 3" vs "3", "G8" vs "8", "Dãy 1" vs "1")
           const { data: ktxRows } = await supabase
             .from('beds')
-            .select('*')
+            .select(BED_INSPECT_COLUMNS)
             .ilike('ktx', targetKtx.trim())
             .limit(1000);
           const normKtx = normalizeKtxCompact(targetKtx);
@@ -383,11 +387,11 @@ export default function BedInspectClient() {
           let w: WorkerLite | null = null;
           try {
             if (found.worker_id) {
-              const { data } = await supabase.from('workers').select('*').eq('id', found.worker_id).maybeSingle();
+              const { data } = await supabase.from('workers').select(WORKER_LITE_COLUMNS).eq('id', found.worker_id).maybeSingle();
               if (data) w = mapWorker(data);
             }
             if (!w && found.ma_nv && !['-', '—', 'chờ mã', 'chưa có'].includes(found.ma_nv.trim().toLowerCase())) {
-              const { data } = await supabase.from('workers').select('*').eq('ma_nv', found.ma_nv.trim()).limit(1);
+              const { data } = await supabase.from('workers').select(WORKER_LITE_COLUMNS).eq('ma_nv', found.ma_nv.trim()).limit(1);
               if (data && data[0]) w = mapWorker(data[0]);
             }
             if (!w && found.ktx) {
@@ -400,7 +404,7 @@ export default function BedInspectClient() {
               while (!matched) {
                 const { data: ktxWorkers, error: kwErr } = await supabase
                   .from('workers')
-                  .select('*')
+                  .select(WORKER_LITE_COLUMNS)
                   .ilike('ktx', found.ktx.trim())
                   .order('id', { ascending: true })
                   .range(from, from + PAGE - 1);

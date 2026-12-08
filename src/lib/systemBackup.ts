@@ -2,6 +2,8 @@
 
 import { createClient } from '@/lib/supabase/client';
 import { exportMultiSheetExcel, ExcelSheetInput } from '@/lib/exportExcel';
+import { invalidateDomainCaches } from '@/lib/clientCache';
+import { reconcileBedsWithWorkers } from '@/lib/bedSync';
 
 export interface BackupTableSummary {
   key: string;
@@ -35,13 +37,19 @@ const BACKUP_TABLES: {
   { key: 'bed_reservations', label: 'Giữ chỗ giường đoàn sắp vào', sheetName: 'Giu_Cho_Giuong', maxRows: 5000, orderBy: 'created_at' },
   { key: 'facilities', label: 'Cơ sở vật chất', sheetName: 'Co_So_Vat_Chat', maxRows: 10000 },
   { key: 'room_units', label: 'Cấu hình Phòng & Giới tính', sheetName: 'Cau_Hinh_Phong', maxRows: 5000 },
+  { key: 'system_settings', label: 'Cấu hình Hệ thống & 3D', sheetName: 'Cau_Hinh_He_Thong', maxRows: 500, orderBy: 'key' },
   { key: 'maintenance_tickets', label: 'Phiếu Kỹ thuật & Bảo trì', sheetName: 'Phieu_Bao_Tri', maxRows: 5000, orderBy: 'created_at' },
   { key: 'worker_registrations', label: 'Hồ sơ Đăng ký QR', sheetName: 'Ho_So_QR', maxRows: 5000, orderBy: 'created_at' },
-  { key: 'worker_entry_log', label: 'Nhật ký Biến động Vào-Ra', sheetName: 'Bien_Dong_Vao_Ra', maxRows: 5000, orderBy: 'created_at' },
+  { key: 'worker_entry_log', label: 'Nhật ký Biến động Vào', sheetName: 'Bien_Dong_Vao', maxRows: 5000, orderBy: 'entered_at' },
+  { key: 'worker_deletion_log', label: 'Nhật ký Biến động Ra', sheetName: 'Bien_Dong_Ra', maxRows: 5000, orderBy: 'deleted_at' },
+  { key: 'worker_stay_history', label: 'Kho Lịch sử Lưu trú', sheetName: 'Lich_Su_Luu_Tru', maxRows: 10000, orderBy: 'archived_at' },
+  { key: 'shift_handover_logs', label: 'Sổ Giao ca 24/7', sheetName: 'So_Giao_Ca', maxRows: 3000, orderBy: 'created_at' },
+  { key: 'tam_tru_batches', label: 'Nhật ký Đợt nộp Tạm trú', sheetName: 'Dot_Nop_Tam_Tru', maxRows: 2000, orderBy: 'created_at' },
+  { key: 'daily_occupancy_snapshots', label: 'Snapshot Quân số Hàng ngày', sheetName: 'Snapshot_Hang_Ngay', maxRows: 3000, orderBy: 'snapshot_date' },
   { key: 'worker_disciplines', label: 'Sổ Vi phạm & Kỷ luật KTX', sheetName: 'Vi_Pham_Ky_Luat', maxRows: 5000, orderBy: 'created_at' },
   { key: 'worker_blacklist', label: 'Danh sách Đen (Blacklist)', sheetName: 'Danh_Sach_Den', maxRows: 5000, orderBy: 'created_at' },
   { key: 'profiles', label: 'Tài khoản & Phân quyền', sheetName: 'Tai_Khoan', maxRows: 1000 },
-  { key: 'audit_logs', label: 'Nhật ký Hệ thống (gần nhất)', sheetName: 'Nhat_Ky_He_Thong', maxRows: 2000, orderBy: 'created_at' },
+  { key: 'audit_logs', label: 'Nhật ký Hệ thống (gần nhất)', sheetName: 'Nhat_Ky_He_Thong', maxRows: 2000, orderBy: 'timestamp' },
 ];
 
 function formatVNFileTimestamp(date: Date): string {
@@ -98,15 +106,29 @@ async function fetchPagedTable(
   const pageSize = 1000;
   const collected: Record<string, unknown>[] = [];
   let from = 0;
+  let activeOrderBy = orderBy;
 
   try {
     while (from < maxRows) {
       const to = Math.min(from + pageSize - 1, maxRows - 1);
       let query = supabase.from(table).select('*').range(from, to);
-      if (orderBy) {
-        query = query.order(orderBy, { ascending: false });
+      if (activeOrderBy) {
+        query = query.order(activeOrderBy, { ascending: false });
       }
-      const { data, error } = await query;
+      let { data, error } = await query;
+
+      // Graceful fallback if configured orderBy column does not exist on an older schema
+      if (
+        error &&
+        activeOrderBy &&
+        (error.code === '42703' || error.message.toLowerCase().includes('does not exist'))
+      ) {
+        activeOrderBy = undefined;
+        const retry = await supabase.from(table).select('*').range(from, to);
+        data = retry.data;
+        error = retry.error;
+      }
+
       if (error) {
         if (collected.length > 0) {
           return { rows: collected, ok: true };
@@ -242,8 +264,11 @@ export const RESTORABLE_TABLES: RestorableTableMeta[] = [
   { key: 'bed_reservations', label: 'Giữ chỗ giường đoàn sắp vào', pk: 'id' },
   { key: 'facilities', label: 'Cơ sở vật chất', pk: 'id' },
   { key: 'room_units', label: 'Cấu hình Phòng & Giới tính', pk: 'id' },
+  { key: 'system_settings', label: 'Cấu hình Hệ thống & 3D', pk: 'key' },
   { key: 'maintenance_tickets', label: 'Phiếu Kỹ thuật & Bảo trì', pk: 'id' },
   { key: 'worker_registrations', label: 'Hồ sơ Đăng ký QR', pk: 'id' },
+  { key: 'shift_handover_logs', label: 'Sổ Giao ca 24/7', pk: 'id' },
+  { key: 'tam_tru_batches', label: 'Nhật ký Đợt nộp Tạm trú', pk: 'id' },
   { key: 'worker_disciplines', label: 'Sổ Vi phạm & Kỷ luật KTX', pk: 'id' },
   { key: 'worker_blacklist', label: 'Danh sách Đen (Blacklist)', pk: 'id' },
 ];
@@ -493,6 +518,20 @@ export async function restoreBackupTables(params: {
       ok: !tableError,
       error: tableError,
     });
+  }
+
+  const restoredWorkersOrBeds = outcomes.some(
+    o => (o.key === 'workers' || o.key === 'beds') && o.restored > 0
+  );
+  if (restoredWorkersOrBeds) {
+    try {
+      await reconcileBedsWithWorkers(supabase, { isAdmin: true });
+    } catch (syncErr) {
+      console.warn('[systemBackup] Post-restore bed reconcile warning:', syncErr);
+    }
+  }
+  if (outcomes.some(o => o.restored > 0)) {
+    invalidateDomainCaches('all');
   }
 
   return outcomes;

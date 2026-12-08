@@ -53,6 +53,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { getVNDateString } from '@/lib/vnDate';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -2662,7 +2663,7 @@ export default function Ktx3DTestClient() {
           ? 'Toan_Khu_KTX'
           : selectedKtxFilter;
     const safeSlug = removeAccents(rawSlug).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = getVNDateString();
     const link = document.createElement('a');
     link.href = finalDataUrl;
     link.download = `KTX_BaoCao3D_${safeSlug}_${stamp}.png`;

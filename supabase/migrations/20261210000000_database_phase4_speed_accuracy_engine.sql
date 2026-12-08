@@ -543,6 +543,16 @@ BEGIN
     END IF;
   END IF;
 
+  -- Preserve entry event in worker_entry_log so same-day check-in + check-out is accurately counted
+  IF v_mode = 'insert' AND to_regclass('public.worker_entry_log') IS NOT NULL THEN
+    INSERT INTO public.worker_entry_log (worker_id, ho_va_ten, ma_nv, ktx, day, entered_at)
+    SELECT v_id::text, v_saved.ho_va_ten, NULLIF(v_saved.ma_nv, ''), v_saved.ktx, v_saved.day, COALESCE(v_saved.created_at, NOW())
+    WHERE NOT EXISTS (
+      SELECT 1 FROM public.worker_entry_log el
+      WHERE el.worker_id::text = v_id::text
+    );
+  END IF;
+
   RETURN jsonb_build_object(
     'ok', true,
     'worker', to_jsonb(v_saved)
@@ -674,7 +684,6 @@ SET search_path = public
 AS $$
 DECLARE
   v_today DATE := (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
-  v_today_ddmm TEXT := TO_CHAR(v_today, 'DD/MM/YYYY');
   v_today_iso TEXT := TO_CHAR(v_today, 'YYYY-MM-DD');
   v_is_staff BOOLEAN := public.is_internal_staff_user();
   v_settings JSONB := '{}'::jsonb;
@@ -685,6 +694,8 @@ DECLARE
   v_entered_today INTEGER := 0;
   v_left_today INTEGER := 0;
   v_open_tickets INTEGER := 0;
+  v_baseline_raw TEXT := NULL;
+  v_baseline_date DATE := NULL;
 BEGIN
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'Yêu cầu đăng nhập để tải dữ liệu khởi động.';
@@ -696,6 +707,21 @@ BEGIN
       INTO v_settings
     FROM public.system_settings;
   END IF;
+
+  -- Parse optional fluctuation_baseline_date so Dashboard matches ReportDashboard 100%
+  BEGIN
+    IF v_settings ? 'fluctuation_baseline_date' THEN
+      v_baseline_raw := COALESCE(
+        v_settings->'fluctuation_baseline_date'->>'baselineDate',
+        TRIM(BOTH '"' FROM (v_settings->'fluctuation_baseline_date')::text)
+      );
+      IF v_baseline_raw ~ '^\d{4}-\d{2}-\d{2}$' THEN
+        v_baseline_date := v_baseline_raw::date;
+      END IF;
+    END IF;
+  EXCEPTION WHEN others THEN
+    v_baseline_date := NULL;
+  END;
 
   -- 2. Lightweight staff profiles
   IF to_regclass('public.profiles') IS NOT NULL THEN
@@ -731,7 +757,7 @@ BEGIN
     WHERE status IN ('open', 'in_progress');
   END IF;
 
-  -- 5. Staff-only metrics (Pending QR + Today Fluctuation)
+  -- 5. Staff-only metrics (Pending QR + Today Fluctuation aligned with workerFluctuation.ts)
   IF v_is_staff THEN
     IF to_regclass('public.worker_registrations') IS NOT NULL THEN
       SELECT
@@ -742,21 +768,34 @@ BEGIN
       WHERE status = 'pending';
     END IF;
 
-    IF to_regclass('public.workers') IS NOT NULL THEN
-      SELECT COUNT(*)::INT INTO v_entered_today
-      FROM public.workers
-      WHERE COALESCE(TRIM(ngay_ra_ktx), '') = ''
-        AND (
-          public.parse_vn_date(ngay_vao_ktx) = v_today
-          OR TRIM(COALESCE(ngay_vao_ktx, '')) IN (v_today_ddmm, v_today_iso)
-        );
-    END IF;
+    IF v_baseline_date IS NULL OR v_today >= v_baseline_date THEN
+      -- Unified deduplicated "Vào hôm nay" across workers.created_at + worker_entry_log.entered_at
+      IF to_regclass('public.workers') IS NOT NULL AND to_regclass('public.worker_entry_log') IS NOT NULL THEN
+        SELECT COUNT(DISTINCT wid)::INT INTO v_entered_today
+        FROM (
+          SELECT w.id::text AS wid
+          FROM public.workers w
+          WHERE w.created_at IS NOT NULL
+            AND (w.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = v_today
+          UNION
+          SELECT COALESCE(NULLIF(el.worker_id::text, ''), el.id::text) AS wid
+          FROM public.worker_entry_log el
+          WHERE el.entered_at IS NOT NULL
+            AND (el.entered_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = v_today
+        ) entries;
+      ELSIF to_regclass('public.workers') IS NOT NULL THEN
+        SELECT COUNT(*)::INT INTO v_entered_today
+        FROM public.workers w
+        WHERE w.created_at IS NOT NULL
+          AND (w.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = v_today;
+      END IF;
 
-    IF to_regclass('public.worker_deletion_log') IS NOT NULL THEN
-      SELECT COUNT(DISTINCT COALESCE(NULLIF(worker_id::text, ''), id::text))::INT
-        INTO v_left_today
-      FROM public.worker_deletion_log
-      WHERE (deleted_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = v_today;
+      IF to_regclass('public.worker_deletion_log') IS NOT NULL THEN
+        SELECT COUNT(DISTINCT COALESCE(NULLIF(worker_id::text, ''), id::text))::INT
+          INTO v_left_today
+        FROM public.worker_deletion_log
+        WHERE (deleted_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = v_today;
+      END IF;
     END IF;
   END IF;
 

@@ -128,11 +128,20 @@ export default function QuickReentryModal({ activeWorkers, onSelectReentry, onCl
     try {
       const supabase = createClient();
 
+      const DELETION_LOG_COLS_EXT =
+        'id, ho_va_ten, ma_nv, don_vi, ktx, day, phong_so, ngay_vao_ktx, deleted_at, hidden_from_reentry';
+      const DELETION_LOG_COLS_CORE =
+        'id, ho_va_ten, ma_nv, don_vi, ktx, day, phong_so, ngay_vao_ktx, deleted_at';
+      const STAY_HISTORY_COLS_EXT =
+        'id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, tieu_doan, gioi_tinh, ngay_sinh, ho_khau_tinh, to_truong, sdt_to_truong, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, que_quan, nghe_nghiep, ktx, day, phong_so, ngay_ra_ktx, archived_at';
+      const STAY_HISTORY_COLS_CORE =
+        'id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, tieu_doan, gioi_tinh, ngay_sinh, ho_khau_tinh, to_truong, sdt_to_truong, ktx, day, phong_so, ngay_ra_ktx, archived_at';
+
       // Query worker_deletion_log with Option A visibility filter, gracefully falling back if column not migrated yet
       const fetchVisibleDeletionLogs = async () => {
         const primary = await supabase
           .from('worker_deletion_log')
-          .select('*')
+          .select(DELETION_LOG_COLS_EXT)
           .or('hidden_from_reentry.is.null,hidden_from_reentry.eq.false')
           .order('deleted_at', { ascending: false })
           .limit(350);
@@ -140,19 +149,32 @@ export default function QuickReentryModal({ activeWorkers, onSelectReentry, onCl
         if (primary.error && (primary.error.code === '42703' || primary.error.message?.includes('hidden_from_reentry'))) {
           return supabase
             .from('worker_deletion_log')
-            .select('*')
+            .select(DELETION_LOG_COLS_CORE)
             .order('deleted_at', { ascending: false })
             .limit(350);
         }
         return primary;
       };
 
-      const [historyRes, delRes, blRes] = await Promise.all([
-        supabase
+      const fetchStayHistory = async () => {
+        const primary = await supabase
           .from('worker_stay_history')
-          .select('*')
+          .select(STAY_HISTORY_COLS_EXT)
           .order('archived_at', { ascending: false })
-          .limit(350),
+          .limit(350);
+
+        if (primary.error && primary.error.code === '42703') {
+          return supabase
+            .from('worker_stay_history')
+            .select(STAY_HISTORY_COLS_CORE)
+            .order('archived_at', { ascending: false })
+            .limit(350);
+        }
+        return primary;
+      };
+
+      const [historyRes, delRes, blRes] = await Promise.all([
+        fetchStayHistory(),
         fetchVisibleDeletionLogs(),
         fetchBlacklist().catch(() => ({ data: [] as BlacklistRecord[], tableMissing: true })),
       ]);

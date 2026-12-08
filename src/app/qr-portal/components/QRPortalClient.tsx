@@ -1369,18 +1369,35 @@ export default function QRPortalClient({
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
-      const [{ data, error }, tombstones] = await Promise.all([
-        supabase
+      const REG_COLS_EXT =
+        'id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ngay_sinh, que_quan, gioi_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ho_khau_tinh, ktx, day, phong_so, giuong, ngay_vao_ktx, cccd_image_url, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, nghe_nghiep, tam_tru_loai, ngay_du_kien_ra, status, reviewed_by, reviewed_at, ghi_chu, created_at';
+      const REG_COLS_CORE =
+        'id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ngay_sinh, que_quan, gioi_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ho_khau_tinh, ktx, day, phong_so, giuong, ngay_vao_ktx, cccd_image_url, status, reviewed_by, reviewed_at, ghi_chu, created_at';
+
+      const fetchRegs = async () => {
+        const primary = await supabase
           .from('worker_registrations')
-          .select('*')
+          .select(REG_COLS_EXT)
           .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false });
+        if (primary.error && isMissingColumnError(primary.error)) {
+          return supabase
+            .from('worker_registrations')
+            .select(REG_COLS_CORE)
+            .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
+            .order('created_at', { ascending: false });
+        }
+        return primary;
+      };
+
+      const [{ data, error }, tombstones] = await Promise.all([
+        fetchRegs(),
         fetchAuthoritativeDeletedRegistrationTombstones(supabase, 48),
       ]);
       if (!error) {
         const deduped = Array.from(
           new Map(
-            (data || [])
+            ((data || []) as unknown as WorkerRegistration[])
               .filter(r => !isRegistrationTombstoned(r.id, r.created_at, tombstones))
               .map(r => [r.id, r])
           ).values()

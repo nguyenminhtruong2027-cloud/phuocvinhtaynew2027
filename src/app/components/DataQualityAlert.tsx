@@ -29,7 +29,7 @@ import {
 } from '@/lib/facilityCapacity';
 import { normalizeBedLabel, reconcileBedsWithWorkers } from '@/lib/bedSync';
 import { exportMultiSheetExcel } from '@/lib/exportExcel';
-import { daysSinceVN } from '@/lib/vnDate';
+import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 
 interface GenderConflictRoom {
   ktx: string;
@@ -354,7 +354,7 @@ export default function DataQualityAlert({
     }));
 
     const scopeLabel = selectedKtx !== 'all' ? selectedKtx.replace(/\s+/g, '_') : 'TatCa_KTX';
-    const today = new Date().toISOString().split('T')[0];
+    const today = getVNDateString();
     const ok = exportMultiSheetExcel(
       [
         {

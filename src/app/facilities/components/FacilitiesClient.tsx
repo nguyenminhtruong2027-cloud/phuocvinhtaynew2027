@@ -925,18 +925,35 @@ export default function FacilitiesClient() {
     const silent = Boolean(options?.silent);
     if (!silent) setLoading(true);
     try {
+      const FACILITY_COLS_EXT =
+        'id, ktx, day, phong_khu_vuc, so_bo_giuong, giuong, dieu_hoa, tu, quat, o_cam_dien, remote, bong_tuyp, ban_an, ghe_an, ghi_chu, room_type, is_visible';
+      const FACILITY_COLS_CORE =
+        'id, ktx, day, phong_khu_vuc, giuong, dieu_hoa, tu, quat, o_cam_dien, remote, bong_tuyp, ban_an, ghe_an, ghi_chu, room_type, is_visible';
+      let selectCols: string = FACILITY_COLS_EXT;
       const overridesPromise = fetchBunkOverridesMap();
       const PAGE_SIZE = 1000;
       const allData: any[] = [];
       let from = 0;
       for (let page = 0; page < 30; page++) {
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('facilities')
-          .select('*')
+          .select(selectCols)
           .order('day', { ascending: true })
           .order('phong_khu_vuc', { ascending: true })
           .order('id', { ascending: true })
           .range(from, from + PAGE_SIZE - 1);
+        if (error && selectCols === FACILITY_COLS_EXT && isMissingBunkColumnError(error)) {
+          selectCols = FACILITY_COLS_CORE;
+          const retry = await supabase
+            .from('facilities')
+            .select(selectCols)
+            .order('day', { ascending: true })
+            .order('phong_khu_vuc', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          data = retry.data;
+          error = retry.error;
+        }
         if (error) {
           console.error('Fetch facilities error:', error.message);
           break;

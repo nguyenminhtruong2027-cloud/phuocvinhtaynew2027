@@ -7,6 +7,7 @@ import {
 } from '@/lib/supabase/client';
 import { invalidateCachedData } from '@/lib/clientCache';
 import { matchesAssignedBlock } from '@/lib/blockScope';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 
 export type UserRole = 'super_admin' | 'admin' | 'staff' | 'technician';
 
@@ -441,23 +442,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [supabase, loadUserProfile, ensureFreshSession]);
 
-  // Keep the current user's displayed name/role in sync with `profiles` in real time.
+  // Keep the current user's displayed name/role in sync with `profiles` in real time via shared realtimeHub.
   useEffect(() => {
     if (!currentUser?.id) return;
-    const channel = supabase
-      .channel(`profile_realtime_${currentUser.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${currentUser.id}` },
-        () => {
-          loadUserProfile(currentUser.id, currentUser.email ?? '', true);
-        }
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [currentUser?.id, currentUser?.email, supabase, loadUserProfile]);
+    const targetUserId = currentUser.id;
+    const targetEmail = currentUser.email ?? '';
+    return subscribeTableChanges('profiles', payload => {
+      const changedId = String(payload.new?.id ?? payload.old?.id ?? '');
+      if (changedId && changedId !== targetUserId) return;
+      loadUserProfile(targetUserId, targetEmail, true);
+    });
+  }, [currentUser?.id, currentUser?.email, loadUserProfile]);
 
   const signIn = useCallback(async (email: string, password: string, rememberMe = true) => {
     const trimmedEmail = (email || '').trim();

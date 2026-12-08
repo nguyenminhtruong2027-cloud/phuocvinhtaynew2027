@@ -79,6 +79,8 @@ interface AuditContextValue {
   fetchFilteredLogs: (filters: AuditFilterParams) => Promise<AuditEntry[]>;
 }
 
+const AUDIT_LOG_COLUMNS = 'id, timestamp, account, action, detail';
+
 const AuditContext = createContext<AuditContextValue | null>(null);
 
 export function AuditProvider({ children }: { children: React.ReactNode }) {
@@ -99,7 +101,7 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
     try {
       const { data, count, error } = await supabase
         .from('audit_logs')
-        .select('*', { count: 'exact' })
+        .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
         .order('timestamp', { ascending: false })
         .limit(500);
       if (!error && data) {
@@ -128,7 +130,7 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
         const to = from + pageSize - 1;
         const { data, count, error } = await supabase
           .from('audit_logs')
-          .select('*', { count: 'exact' })
+          .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
           .order('timestamp', { ascending: false })
           .range(from, to);
         if (error || !data) {
@@ -158,7 +160,7 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
     try {
       let query = supabase
         .from('audit_logs')
-        .select('*')
+        .select(AUDIT_LOG_COLUMNS)
         .order('timestamp', { ascending: false })
         .limit(Math.min(Math.max(filters.limit ?? 2000, 100), 5000));
 

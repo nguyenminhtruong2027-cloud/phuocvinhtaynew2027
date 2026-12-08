@@ -12,21 +12,35 @@ export interface RealtimeTablePayload {
 }
 
 type RealtimeListener = (payload: RealtimeTablePayload) => void;
+type StatusListener = (connected: boolean) => void;
 type ReconnectListener = () => void;
 
 interface TableHubEntry {
   listeners: Set<RealtimeListener>;
+  statusListeners: Set<StatusListener>;
   channel: RealtimeChannel | null;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
   retryAttempt: number;
   everSubscribed: boolean;
+  isSubscribed: boolean;
 }
 
 const tableHubs = new Map<string, TableHubEntry>();
 const reconnectListeners = new Set<ReconnectListener>();
 const CHANNEL_IDLE_TEARDOWN_MS = 2500;
 const MAX_RETRY_DELAY_MS = 30_000;
+
+function notifyStatusListeners(entry: TableHubEntry, connected: boolean) {
+  entry.isSubscribed = connected;
+  entry.statusListeners.forEach(fn => {
+    try {
+      fn(connected);
+    } catch {
+      // non-blocking
+    }
+  });
+}
 
 function notifyReconnectListeners() {
   reconnectListeners.forEach(fn => {
@@ -89,17 +103,22 @@ function ensureTableChannel(table: string, entry: TableHubEntry) {
           const wasReconnect = entry.everSubscribed && entry.retryAttempt > 0;
           entry.everSubscribed = true;
           entry.retryAttempt = 0;
+          notifyStatusListeners(entry, true);
           if (wasReconnect) {
             notifyReconnectListeners();
           }
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          notifyStatusListeners(entry, false);
           scheduleChannelReconnect(table, entry);
+        } else if (status === 'CLOSED') {
+          notifyStatusListeners(entry, false);
         }
       });
 
     entry.channel = channel;
   } catch (err) {
     console.warn(`[realtimeHub] failed to subscribe to ${table}:`, err);
+    notifyStatusListeners(entry, false);
     scheduleChannelReconnect(table, entry);
   }
 }
@@ -111,7 +130,8 @@ function ensureTableChannel(table: string, entry: TableHubEntry) {
  */
 export function subscribeTableChanges(
   table: string,
-  listener: RealtimeListener
+  listener: RealtimeListener,
+  options?: { onStatus?: StatusListener }
 ): () => void {
   const normalizedTable = table.trim();
   if (!normalizedTable || typeof window === 'undefined') {
@@ -122,16 +142,26 @@ export function subscribeTableChanges(
   if (!entry) {
     entry = {
       listeners: new Set(),
+      statusListeners: new Set(),
       channel: null,
       cleanupTimer: null,
       retryTimer: null,
       retryAttempt: 0,
       everSubscribed: false,
+      isSubscribed: false,
     };
     tableHubs.set(normalizedTable, entry);
   }
 
   entry.listeners.add(listener);
+  if (options?.onStatus) {
+    entry.statusListeners.add(options.onStatus);
+    try {
+      options.onStatus(entry.isSubscribed);
+    } catch {
+      // non-blocking
+    }
+  }
   ensureTableChannel(normalizedTable, entry);
 
   let unsubscribed = false;
@@ -142,6 +172,9 @@ export function subscribeTableChanges(
     const current = tableHubs.get(normalizedTable);
     if (!current) return;
     current.listeners.delete(listener);
+    if (options?.onStatus) {
+      current.statusListeners.delete(options.onStatus);
+    }
 
     if (current.listeners.size === 0 && !current.cleanupTimer) {
       current.cleanupTimer = setTimeout(() => {
@@ -160,6 +193,7 @@ export function subscribeTableChanges(
           }
           latest.channel = null;
         }
+        latest.isSubscribed = false;
         latest.cleanupTimer = null;
         tableHubs.delete(normalizedTable);
       }, CHANNEL_IDLE_TEARDOWN_MS);

@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { getVNDateString } from '@/lib/vnDate';
 import type { CampusKtxNode } from '../types';
 import {
   findBuildingBlueprint,
@@ -266,7 +267,7 @@ export default function BlueprintEditorPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ktx_3d_blueprint_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `ktx_3d_blueprint_${getVNDateString()}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

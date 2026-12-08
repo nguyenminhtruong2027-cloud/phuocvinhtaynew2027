@@ -352,6 +352,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       const metaMap = new Map<string, Worker>();
       const noIdRows: Worker[] = [];
       allRows.forEach(w => {
+        // Keep active residents consistent with SQL health audit & dashboard counts
+        if ((w.ngayRaKTX || '').trim() !== '') return;
         if (w.id) {
           if (isRecentlyDeleted(w.id) || isWorkerTombstoned(w.id, w.createdAt, authoritativeTombstones)) return;
           metaMap.set(w.id, w);
@@ -904,6 +906,37 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    // Pre-validate duplicate active CCCD (against current active residents & within uploaded batch)
+    // so the manager gets exact offending names/CCCDs instead of a generic 500-row batch failure.
+    const normalizeCccdDigits = (val?: string) => String(val || '').replace(/\D/g, '');
+    const existingByCccd = new Map<string, Worker>();
+    workers.forEach(w => {
+      const digits = normalizeCccdDigits(w.cccd);
+      if (digits.length >= 9) existingByCccd.set(digits, w);
+    });
+    const batchSeenCccd = new Map<string, string>();
+    const duplicateErrors: string[] = [];
+    for (const r of safeRows) {
+      const digits = normalizeCccdDigits(r.cccd);
+      if (digits.length < 9) continue;
+      const existing = existingByCccd.get(digits);
+      if (existing && existing.id !== r.id) {
+        duplicateErrors.push(`${r.hoVaTen || '(Không tên)'} (CCCD ${digits} trùng với ${existing.hoVaTen})`);
+        continue;
+      }
+      const prevInBatch = batchSeenCccd.get(digits);
+      if (prevInBatch) {
+        duplicateErrors.push(`${r.hoVaTen || '(Không tên)'} (CCCD ${digits} bị lặp trong file với ${prevInBatch})`);
+        continue;
+      }
+      batchSeenCccd.set(digits, r.hoVaTen || '(Không tên)');
+    }
+    if (duplicateErrors.length > 0) {
+      const sample = duplicateErrors.slice(0, 5).join('; ');
+      const extra = duplicateErrors.length > 5 ? ` và ${duplicateErrors.length - 5} dòng khác` : '';
+      throw new Error(`Phát hiện ${duplicateErrors.length} hồ sơ trùng số CCCD đang lưu trú: ${sample}${extra}. Vui lòng xử lý trước khi nhập.`);
+    }
+
     let nextStt = workers.length > 0 ? Math.max(...workers.map(w => w.stt || 0)) : 0;
     const rowsWithStt = safeRows.map(r => {
       if (r.stt && r.stt > 0) return r;
@@ -911,7 +944,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       return { ...r, stt: nextStt };
     });
 
-    // Ensure each row has a valid primary key so upsert can dedupe by id
+    // Track which IDs are brand-new so we also record them in worker_entry_log
+    const existingIds = new Set(workers.map(w => w.id));
     const dbRows = rowsWithStt.map(w => {
       const row = workerToDbRow(w);
       if (!row.id) row.id = generateWorkerId();
@@ -938,6 +972,30 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       if (error) throw new Error(error.message);
     }
 
+    // Best-effort persist entry logs for brand-new imported workers (same-day fluctuation accuracy)
+    const nowIso = new Date().toISOString();
+    const newEntryLogs = dbRows
+      .filter(r => r.id && !existingIds.has(String(r.id)))
+      .map(r => ({
+        worker_id: String(r.id),
+        ho_va_ten: String(r.ho_va_ten || ''),
+        ma_nv: r.ma_nv ? String(r.ma_nv) : null,
+        ktx: String(r.ktx || ''),
+        day: String(r.day || ''),
+        entered_at: nowIso,
+      }));
+    if (newEntryLogs.length > 0) {
+      for (let i = 0; i < newEntryLogs.length; i += 250) {
+        try {
+          await supabase
+            .from('worker_entry_log')
+            .upsert(newEntryLogs.slice(i, i + 250), { onConflict: 'worker_id', ignoreDuplicates: true });
+        } catch {
+          // non-blocking if table not created yet
+        }
+      }
+    }
+
     if (safeRows.some(r => (r.giuong || '').trim() !== '' || workers.some(existing => existing.id === r.id))) {
       try {
         await reconcileBedsWithWorkers(supabase, { isAdmin, canWriteBlock });
@@ -945,6 +1003,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         console.warn('[WorkerContext] Post-import bed reconcile warning:', syncErr);
       }
     }
+    invalidateDomainCaches('workers');
     await fetchWorkers(true);
   }, [workers, fetchWorkers, supabase, isAdmin, canWriteBlock]);
 
@@ -954,8 +1013,19 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       .update({ tam_tru_status: status })
       .eq('id', id);
     if (error) throw new Error(error.message);
-    setWorkers(prev => prev.map(w => w.id === id ? { ...w, tamTruStatus: status } : w));
-  }, [supabase]);
+    const nowIso = new Date().toISOString();
+    setWorkers(prev => {
+      const next = prev.map(w => {
+        if (w.id !== id) return w;
+        const updated = { ...w, tamTruStatus: status, updatedAt: nowIso };
+        workerMetaByIdRef.current.set(id, updated);
+        return updated;
+      });
+      persistWorkersSnapshot(next);
+      return next;
+    });
+    invalidateDomainCaches('workers');
+  }, [supabase, persistWorkersSnapshot]);
 
   const updateTamTruDetails = useCallback(async (
     id: string,
@@ -994,19 +1064,27 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (error) throw new Error(error.message);
-    setWorkers(prev => prev.map(w => (
-      w.id === id
-        ? {
-            ...w,
-            tamTruStatus: details.tamTruStatus,
-            ...(details.tamTruLoai !== undefined ? { tamTruLoai: details.tamTruLoai } : {}),
-            ...(details.tamTruNgayDK !== undefined ? { tamTruNgayDK: details.tamTruNgayDK } : {}),
-            ...(details.tamTruHetHan !== undefined ? { tamTruHetHan: details.tamTruHetHan } : {}),
-            ...(details.tamTruMaHoSo !== undefined ? { tamTruMaHoSo: details.tamTruMaHoSo } : {}),
-          }
-        : w
-    )));
-  }, [supabase]);
+    const nowIso = new Date().toISOString();
+    setWorkers(prev => {
+      const next = prev.map(w => {
+        if (w.id !== id) return w;
+        const updated: Worker = {
+          ...w,
+          tamTruStatus: details.tamTruStatus,
+          ...(details.tamTruLoai !== undefined ? { tamTruLoai: details.tamTruLoai } : {}),
+          ...(details.tamTruNgayDK !== undefined ? { tamTruNgayDK: details.tamTruNgayDK } : {}),
+          ...(details.tamTruHetHan !== undefined ? { tamTruHetHan: details.tamTruHetHan } : {}),
+          ...(details.tamTruMaHoSo !== undefined ? { tamTruMaHoSo: details.tamTruMaHoSo } : {}),
+          updatedAt: nowIso,
+        };
+        workerMetaByIdRef.current.set(id, updated);
+        return updated;
+      });
+      persistWorkersSnapshot(next);
+      return next;
+    });
+    invalidateDomainCaches('workers');
+  }, [supabase, persistWorkersSnapshot]);
 
   const bulkUpdateKtx = useCallback(async (ids: string[], ktxValue: string) => {
     if (ids.length === 0) return;
@@ -1021,19 +1099,25 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
     await releaseBedsForWorkers(supabase, ids);
     const idSet = new Set(ids);
-    setWorkers(prev =>
-      prev.map(w =>
-        idSet.has(w.id)
-          ? {
-              ...w,
-              ktx: ktxValue,
-              giuong: '',
-              khoaTraCuu: `${ktxValue}|${w.day}|${w.phongSo}`,
-            }
-          : w
-      )
-    );
-  }, [supabase]);
+    const nowIso = new Date().toISOString();
+    setWorkers(prev => {
+      const next = prev.map(w => {
+        if (!idSet.has(w.id)) return w;
+        const updated: Worker = {
+          ...w,
+          ktx: ktxValue,
+          giuong: '',
+          khoaTraCuu: `${ktxValue}|${w.day}|${w.phongSo}`,
+          updatedAt: nowIso,
+        };
+        workerMetaByIdRef.current.set(w.id, updated);
+        return updated;
+      });
+      persistWorkersSnapshot(next);
+      return next;
+    });
+    invalidateDomainCaches('workers');
+  }, [supabase, persistWorkersSnapshot]);
 
   const bulkUpdateWorkers = useCallback(async (
     ids: string[],
@@ -1103,13 +1187,14 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
 
     const idSet = new Set(ids);
-    setWorkers(prev =>
-      prev.map(w => {
+    const nowIso = new Date().toISOString();
+    setWorkers(prev => {
+      const next = prev.map(w => {
         if (!idSet.has(w.id)) return w;
         const nextKtx = patch.ktx !== undefined ? patch.ktx : w.ktx;
         const nextDay = patch.day !== undefined ? patch.day : w.day;
         const nextRoom = patch.phongSo !== undefined ? patch.phongSo : w.phongSo;
-        return {
+        const updated: Worker = {
           ...w,
           ...(patch.tamTruStatus !== undefined ? { tamTruStatus: patch.tamTruStatus } : {}),
           ...(patch.tamTruLoai !== undefined ? { tamTruLoai: patch.tamTruLoai } : {}),
@@ -1122,10 +1207,16 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
           ...(patch.tieuDoan !== undefined ? { tieuDoan: patch.tieuDoan } : {}),
           ...(isMovingRoom && patch.clearBedOnMove !== false ? { giuong: '' } : {}),
           khoaTraCuu: `${nextKtx}|${nextDay}|${nextRoom}`,
+          updatedAt: nowIso,
         };
-      })
-    );
-  }, [supabase]);
+        workerMetaByIdRef.current.set(w.id, updated);
+        return updated;
+      });
+      persistWorkersSnapshot(next);
+      return next;
+    });
+    invalidateDomainCaches('workers');
+  }, [supabase, persistWorkersSnapshot]);
 
   const contextValue = useMemo<WorkerContextValue>(() => ({
     workers,

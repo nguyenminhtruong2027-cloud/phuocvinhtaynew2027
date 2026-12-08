@@ -31,6 +31,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { exportToExcel } from '@/lib/exportExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { toast } from 'sonner';
@@ -320,50 +321,36 @@ export default function AuditLogClient() {
     };
   }, [isAdmin, hasActiveFilter, page, pageSize, logs.length, fetchLogsPage]);
 
-  // Realtime Live Feed subscription (when toggled on)
+  // Realtime Live Feed subscription (when toggled on) — shared via realtimeHub
   useEffect(() => {
     if (!isAdmin || !liveEnabled) {
       setLiveConnected(false);
       return;
     }
-    let channel: ReturnType<typeof supabase.channel> | null = null;
-    try {
-      channel = supabase
-        .channel('audit_logs_live_feed')
-        .on(
-          'postgres_changes',
-          { event: 'INSERT', schema: 'public', table: 'audit_logs' },
-          payload => {
-            const r = payload.new as Record<string, unknown> | null;
-            if (!r?.id) return;
-            const entry: AuditEntry = {
-              id: String(r.id),
-              timestamp: String(r.timestamp ?? new Date().toISOString()),
-              account: String(r.account ?? ''),
-              action: String(r.action ?? 'UPDATE') as AuditAction,
-              detail: String(r.detail ?? ''),
-            };
-            prependRealtimeEntry(entry);
-            setLiveNewCount(c => c + 1);
-          }
-        )
-        .subscribe(status => {
-          setLiveConnected(status === 'SUBSCRIBED');
-        });
-    } catch (err) {
-      console.warn('[AuditLogClient] realtime subscribe error:', err);
-      setLiveConnected(false);
-    }
+    const unsub = subscribeTableChanges(
+      'audit_logs',
+      payload => {
+        if (payload.eventType && payload.eventType !== 'INSERT') return;
+        const r = payload.new as Record<string, unknown> | undefined;
+        if (!r?.id) return;
+        const entry: AuditEntry = {
+          id: String(r.id),
+          timestamp: String(r.timestamp ?? new Date().toISOString()),
+          account: String(r.account ?? ''),
+          action: String(r.action ?? 'UPDATE') as AuditAction,
+          detail: String(r.detail ?? ''),
+        };
+        prependRealtimeEntry(entry);
+        setLiveNewCount(c => c + 1);
+      },
+      { onStatus: setLiveConnected }
+    );
 
     return () => {
       setLiveConnected(false);
-      if (channel) {
-        try {
-          supabase.removeChannel(channel);
-        } catch {}
-      }
+      unsub();
     };
-  }, [isAdmin, liveEnabled, supabase, prependRealtimeEntry]);
+  }, [isAdmin, liveEnabled, prependRealtimeEntry]);
 
   // Client-side exact refinement
   const filteredEntries = useMemo(() => {
