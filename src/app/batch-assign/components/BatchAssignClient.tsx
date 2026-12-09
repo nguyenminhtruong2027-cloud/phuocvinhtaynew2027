@@ -4,21 +4,20 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
-  ArrowRight,
-  BedDouble,
-  Building2,
   Check,
   CheckCircle2,
   Copy,
   Download,
   LayoutGrid,
   Loader2,
+  Lock,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
-  SlidersHorizontal,
   Table2,
+  Target,
+  Undo2,
   Users,
   Wand2,
   X,
@@ -46,14 +45,50 @@ import {
   planBatchSmartAssignments,
   toRoomGenderBucket,
 } from '@/lib/smartRoomAssign';
-import { syncBedForWorkerSave } from '@/lib/bedSync';
+import {
+  buildRoomLockKey,
+  extractLockedRoomKeySet,
+  fetchRoomLocks,
+  loadLocalRoomLocks,
+  RoomLockMap,
+} from '@/lib/roomLocks';
+import { releaseBedsForWorkers, syncBedForWorkerSave } from '@/lib/bedSync';
 import { createClient } from '@/lib/supabase/client';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import { exportToExcel } from '@/lib/exportExcel';
 
 type SourcePreset = 'unbedded' | 'by_unit' | 'recent_7d' | 'all';
-type PhaseStrategy = 'phase1_first' | 'phase1_only' | 'all';
 type PackingStrategy = 'cohesion' | 'empty_first';
+type TargetMode = 'auto' | 'direct_rooms';
+
+interface DirectRoomSelection {
+  key: string;
+  ktx: string;
+  day: string;
+  room: string;
+}
+
+interface CommittedUndoEntry {
+  workerId: string;
+  workerName: string;
+  maNV: string;
+  prevKtx: string;
+  prevDay: string;
+  prevRoom: string;
+  prevBed: string;
+}
+
+interface LastCommittedBatch {
+  committedAt: string;
+  roomCount: number;
+  entries: CommittedUndoEntry[];
+}
+
+export interface BatchAssignClientProps {
+  embedded?: boolean;
+  externalRoomLocks?: RoomLockMap;
+  onCommitted?: () => void;
+}
 
 function isWorkerActive(w: Worker): boolean {
   if (w.ngayRaKTX && w.ngayRaKTX.trim() !== '') return false;
@@ -65,7 +100,11 @@ function isWorkerUnbedded(w: Worker): boolean {
   return !(w.day || '').trim() || !(w.phongSo || '').trim() || !(w.giuong || '').trim();
 }
 
-export default function BatchAssignClient() {
+export default function BatchAssignClient({
+  embedded = false,
+  externalRoomLocks,
+  onCommitted,
+}: BatchAssignClientProps = {}) {
   const { workers, loading: workersLoading, refreshWorkers } = useWorkers();
   const { currentUser, isAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
@@ -74,7 +113,14 @@ export default function BatchAssignClient() {
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>(
     () => loadSavedRoomGenderMap()
   );
+  const [internalRoomLocks, setInternalRoomLocks] = useState<RoomLockMap>(() => loadLocalRoomLocks());
   const [metaLoading, setMetaLoading] = useState(true);
+
+  const effectiveRoomLocks = externalRoomLocks ?? internalRoomLocks;
+  const lockedRoomKeys = useMemo(
+    () => extractLockedRoomKeySet(effectiveRoomLocks),
+    [effectiveRoomLocks]
+  );
 
   // Step 1: Source & Selection state
   const [sourcePreset, setSourcePreset] = useState<SourcePreset>('unbedded');
@@ -84,45 +130,51 @@ export default function BatchAssignClient() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [initializedSelection, setInitializedSelection] = useState(false);
 
-  // Step 2: Allocation Strategy state
+  // Step 2: Simplified 2-Mode Target Selection (Auto Smart vs Direct Target Rooms)
+  const [targetMode, setTargetMode] = useState<TargetMode>('auto');
   const [targetKtx, setTargetKtx] = useState<string>('all');
-  const [phaseStrategy, setPhaseStrategy] = useState<PhaseStrategy>(
-    isAdmin ? 'phase1_first' : 'all'
-  );
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [packingStrategy, setPackingStrategy] = useState<PackingStrategy>('cohesion');
   const [strictAvoidIssues, setStrictAvoidIssues] = useState<boolean>(true);
+  const [directRooms, setDirectRooms] = useState<DirectRoomSelection[]>([]);
+  const [directDayFilter, setDirectDayFilter] = useState<string>('ALL');
   const [previewMode, setPreviewMode] = useState<'rooms' | 'table'>('rooms');
 
-  // Step 3: Manual per-worker overrides & commit state
+  // Step 3: Manual per-worker overrides, commit & 1-click Undo state
   const [manualOverrides, setManualOverrides] = useState<
     Record<string, { ktx: string; day: string; room: string }>
   >({});
   const [committing, setCommitting] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const [commitProgress, setCommitProgress] = useState('');
   const [copiedZalo, setCopiedZalo] = useState(false);
+  const [lastCommittedBatch, setLastCommittedBatch] = useState<LastCommittedBatch | null>(null);
 
   const loadMetadata = useCallback(async () => {
     setMetaLoading(true);
     try {
-      const [facList, genderMap] = await Promise.all([
+      const [facList, genderMap, locksMap] = await Promise.all([
         fetchFacilitiesList(),
         fetchRoomLabelsAuthoritative(),
+        externalRoomLocks ? Promise.resolve(externalRoomLocks) : fetchRoomLocks(),
       ]);
       setFacilities(facList);
       setRoomGenderMap(genderMap?.data || {});
+      if (!externalRoomLocks) {
+        setInternalRoomLocks(locksMap);
+      }
     } catch (err) {
       console.warn('[batch-assign] loadMetadata error:', err);
     } finally {
       setMetaLoading(false);
     }
-  }, []);
+  }, [externalRoomLocks]);
 
   useEffect(() => {
     void loadMetadata();
   }, [loadMetadata]);
 
-  // Writable facilities scoped to RBAC
+  // Writable accommodation facilities scoped to RBAC
   const writableFacilities = useMemo(() => {
     return facilities.filter(f => {
       if ((f.room_type || 'accommodation') !== 'accommodation') return false;
@@ -157,7 +209,7 @@ export default function BatchAssignClient() {
     });
   }, [workers, isAdmin, canWriteBlock]);
 
-  // Auto-select unbedded workers on first load for immediate value
+  // Auto-select unbedded workers on first load
   useEffect(() => {
     if (initializedSelection || workersLoading) return;
     const unbedded = activeWritableWorkers.filter(isWorkerUnbedded);
@@ -167,7 +219,6 @@ export default function BatchAssignClient() {
     setInitializedSelection(true);
   }, [activeWritableWorkers, initializedSelection, workersLoading]);
 
-  // Preset counts
   const presetCounts = useMemo(() => {
     let unbedded = 0;
     let recent7d = 0;
@@ -183,7 +234,6 @@ export default function BatchAssignClient() {
     };
   }, [activeWritableWorkers]);
 
-  // Unit options with counts
   const unitOptions = useMemo(() => {
     const map = new Map<string, { total: number; unbedded: number }>();
     activeWritableWorkers.forEach(w => {
@@ -198,7 +248,6 @@ export default function BatchAssignClient() {
       .sort((a, b) => b.total - a.total);
   }, [activeWritableWorkers]);
 
-  // Filtered candidate worker list (Left Panel)
   const filteredCandidates = useMemo(() => {
     const q = removeAccents(searchQuery.trim()).toLowerCase();
     return activeWritableWorkers
@@ -239,76 +288,22 @@ export default function BatchAssignClient() {
     [activeWritableWorkers, selectedIds]
   );
 
-  // Compute Smart Batch Plan live
-  const plan: BatchAssignmentPlanItem[] = useMemo(() => {
-    if (selectedWorkers.length === 0 || writableFacilities.length === 0) return [];
-    const allowedDays =
-      selectedDays.length > 0
-        ? selectedDays
-        : phaseStrategy === 'phase1_only'
-          ? dayOptions.filter(d => {
-              const m = d.match(/(\d+)/);
-              return m ? parseInt(m[1], 10) >= 1 && parseInt(m[1], 10) <= 3 : false;
-            })
-          : undefined;
-
-    return planBatchSmartAssignments(
-      selectedWorkers.map(w => ({
-        id: w.id,
-        hoVaTen: w.hoVaTen,
-        maNV: w.maNV,
-        gioiTinh: w.gioiTinh,
-        donVi: w.donVi,
-        tieuDoan: w.tieuDoan,
-        toTruong: w.toTruong,
-        ktx: w.ktx,
-        day: w.day,
-        phongSo: w.phongSo,
-        giuong: w.giuong,
-      })),
-      workers,
-      writableFacilities,
-      roomGenderMap,
-      {
-        targetKtx: targetKtx !== 'all' ? targetKtx : undefined,
-        preferPhase1: selectedDays.length === 0 && isAdmin && phaseStrategy !== 'all',
-        allowedDays,
-        preferEmptyRooms: packingStrategy === 'empty_first',
-        strictAvoidIssues,
-        manualRoomOverrides: manualOverrides,
-      }
-    );
-  }, [
-    selectedWorkers,
-    workers,
-    writableFacilities,
-    roomGenderMap,
-    targetKtx,
-    phaseStrategy,
-    selectedDays,
-    dayOptions,
-    packingStrategy,
-    strictAvoidIssues,
-    manualOverrides,
-    isAdmin,
-  ]);
-
-  const assignedItems = useMemo(() => plan.filter(p => p.assigned !== null), [plan]);
-  const unassignedItems = useMemo(() => plan.filter(p => p.assigned === null), [plan]);
-
-  // Baseline existing counts per room (excluding workers being re-assigned in this batch)
+  // Baseline room availability (excluding selected workers currently being reassigned)
   const roomBaselineMap = useMemo(() => {
     const selectedSet = new Set(selectedWorkers.map(w => w.id));
     const map = new Map<
       string,
       {
+        key: string;
         ktx: string;
         day: string;
         room: string;
         capacity: number;
         existingCount: number;
+        freeSlots: number;
         gender: 'male' | 'female' | 'empty' | 'mixed';
         hasIssue: boolean;
+        isLocked: boolean;
       }
     >();
 
@@ -338,21 +333,100 @@ export default function BatchAssignClient() {
         existing,
         adminG === 'male' ? 'Nam' : adminG === 'female' ? 'Nữ' : null
       );
+      const cap = Math.max(0, Math.floor(Number(f.giuong || 0)));
+      const isLocked = lockedRoomKeys.has(buildRoomLockKey(k, d, r)) || lockedRoomKeys.has(rawKey);
       map.set(key, {
+        key,
         ktx: k,
         day: d,
         room: r,
-        capacity: Math.max(0, Math.floor(Number(f.giuong || 0))),
+        capacity: cap,
         existingCount: existing.length,
+        freeSlots: Math.max(0, cap - existing.length),
         gender: gInfo.gender,
         hasIssue: hasFacilityIssueNote(f.ghi_chu),
+        isLocked,
       });
     });
 
     return map;
-  }, [workers, selectedWorkers, writableFacilities, roomGenderMap]);
+  }, [workers, selectedWorkers, writableFacilities, roomGenderMap, lockedRoomKeys]);
 
-  // Group planned assignments by Dãy -> Phòng for visual Room Cards
+  // Direct room picker list
+  const directRoomPickerList = useMemo(() => {
+    return Array.from(roomBaselineMap.values())
+      .filter(r => {
+        if (targetKtx !== 'all' && r.ktx !== targetKtx) return false;
+        if (directDayFilter !== 'ALL' && r.day !== directDayFilter) return false;
+        return r.freeSlots > 0 && !r.isLocked;
+      })
+      .sort((a, b) => {
+        const dCmp = naturalSortCompare(a.day, b.day);
+        if (dCmp !== 0) return dCmp;
+        return naturalSortCompare(a.room, b.room);
+      });
+  }, [roomBaselineMap, targetKtx, directDayFilter]);
+
+  const directRoomsTotalSlots = useMemo(() => {
+    return directRooms.reduce((sum, sel) => sum + (roomBaselineMap.get(sel.key)?.freeSlots || 0), 0);
+  }, [directRooms, roomBaselineMap]);
+
+  // Live Smart / Direct Batch Plan
+  const plan: BatchAssignmentPlanItem[] = useMemo(() => {
+    if (selectedWorkers.length === 0 || writableFacilities.length === 0) return [];
+    const allowedDays = selectedDays.length > 0 ? selectedDays : undefined;
+
+    return planBatchSmartAssignments(
+      selectedWorkers.map(w => ({
+        id: w.id,
+        hoVaTen: w.hoVaTen,
+        maNV: w.maNV,
+        gioiTinh: w.gioiTinh,
+        donVi: w.donVi,
+        tieuDoan: w.tieuDoan,
+        toTruong: w.toTruong,
+        ktx: w.ktx,
+        day: w.day,
+        phongSo: w.phongSo,
+        giuong: w.giuong,
+      })),
+      workers,
+      writableFacilities,
+      roomGenderMap,
+      {
+        targetKtx: targetKtx !== 'all' ? targetKtx : undefined,
+        preferPhase1: selectedDays.length === 0 && isAdmin,
+        allowedDays,
+        preferEmptyRooms: packingStrategy === 'empty_first',
+        strictAvoidIssues,
+        manualRoomOverrides: manualOverrides,
+        lockedRoomKeys,
+        directTargetRooms:
+          targetMode === 'direct_rooms' && directRooms.length > 0
+            ? directRooms.map(r => ({ ktx: r.ktx, day: r.day, room: r.room }))
+            : undefined,
+        strictDirectTargetOnly: targetMode === 'direct_rooms' && directRooms.length > 0,
+      }
+    );
+  }, [
+    selectedWorkers,
+    workers,
+    writableFacilities,
+    roomGenderMap,
+    targetKtx,
+    selectedDays,
+    packingStrategy,
+    strictAvoidIssues,
+    manualOverrides,
+    lockedRoomKeys,
+    targetMode,
+    directRooms,
+    isAdmin,
+  ]);
+
+  const assignedItems = useMemo(() => plan.filter(p => p.assigned !== null), [plan]);
+  const unassignedItems = useMemo(() => plan.filter(p => p.assigned === null), [plan]);
+
   const roomGroups = useMemo(() => {
     const byRoom = new Map<
       string,
@@ -380,7 +454,7 @@ export default function BatchAssignClient() {
           ktx: a.ktx,
           day: a.day,
           room: a.room,
-          capacity: base?.capacity || 8,
+          capacity: base?.capacity || 20,
           existingCount: base?.existingCount || 0,
           gender: base?.gender || 'empty',
           hasIssue: base?.hasIssue || false,
@@ -400,13 +474,13 @@ export default function BatchAssignClient() {
     });
   }, [assignedItems, roomBaselineMap]);
 
-  // Helper: list gender-safe alternative rooms for manual per-worker override dropdown
   const getOverrideRoomOptions = useCallback(
     (workerGenderRaw: string) => {
       const g = toRoomGenderBucket(workerGenderRaw);
       return Array.from(roomBaselineMap.values())
         .filter(r => {
           if (targetKtx !== 'all' && r.ktx !== targetKtx) return false;
+          if (r.isLocked) return false;
           if (r.existingCount >= r.capacity) return false;
           if (g === 'male' && (r.gender === 'female' || r.gender === 'mixed')) return false;
           if (g === 'female' && (r.gender === 'male' || r.gender === 'mixed')) return false;
@@ -444,9 +518,15 @@ export default function BatchAssignClient() {
   };
 
   const handleToggleDayChip = (day: string) => {
-    setSelectedDays(prev =>
-      prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
-    );
+    setSelectedDays(prev => (prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]));
+  };
+
+  const handleToggleDirectRoom = (room: DirectRoomSelection) => {
+    setDirectRooms(prev => {
+      const exists = prev.some(r => r.key === room.key);
+      if (exists) return prev.filter(r => r.key !== room.key);
+      return [...prev, room];
+    });
   };
 
   const handleCopyZalo = async () => {
@@ -501,11 +581,25 @@ export default function BatchAssignClient() {
     const supabase = createClient();
     const workerById = new Map(workers.map(w => [w.id, w]));
 
+    // Snapshot previous positions for 1-click Undo
+    const undoEntries: CommittedUndoEntry[] = assignedItems.map(item => {
+      const prev = workerById.get(item.workerId);
+      return {
+        workerId: item.workerId,
+        workerName: item.workerName,
+        maNV: prev?.maNV || item.maNV || '',
+        prevKtx: prev?.ktx || '',
+        prevDay: prev?.day || '',
+        prevRoom: prev?.phongSo || '',
+        prevBed: prev?.giuong || '',
+      };
+    });
+
     let successCount = 0;
     let failCount = 0;
 
     try {
-      setCommitProgress(`Đang đồng bộ nguyên tử ${assignedItems.length} công nhân...`);
+      setCommitProgress(`Đang đồng bộ ${assignedItems.length} công nhân...`);
       const rpcPayload = assignedItems.map(item => ({
         worker_id: item.workerId,
         ktx: item.assigned!.ktx,
@@ -530,7 +624,6 @@ export default function BatchAssignClient() {
         toast.error(rpcErr.message || 'Xếp phòng hàng loạt bị hủy để bảo toàn dữ liệu.');
         return;
       } else {
-        // Fallback when atomic RPC migration hasn't been executed yet
         for (let i = 0; i < assignedItems.length; i++) {
           const item = assignedItems[i];
           const a = item.assigned!;
@@ -565,7 +658,6 @@ export default function BatchAssignClient() {
             giuong: a.bed,
           };
           await syncBedForWorkerSave(supabase, prevWorker, nextWorkerPayload);
-
           successCount++;
         }
       }
@@ -575,15 +667,22 @@ export default function BatchAssignClient() {
         addLog(
           actor,
           'BED_REASSIGN',
-          `Xếp phòng hàng loạt thông minh cho ${successCount} công nhân vào ${roomGroups.length} phòng (${roomGroups
+          `Xếp phòng hàng loạt (${targetMode === 'direct_rooms' ? 'Chỉ định phòng' : 'Tự động'}) cho ${successCount} công nhân vào ${roomGroups.length} phòng (${roomGroups
             .slice(0, 4)
             .map(g => `${g.day} ${formatRoomDisplay(g.room)}`)
             .join(', ')}${roomGroups.length > 4 ? '...' : ''})`
         );
+        setLastCommittedBatch({
+          committedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+          roomCount: roomGroups.length,
+          entries: undoEntries,
+        });
         await refreshWorkers();
         await loadMetadata();
+        onCommitted?.();
         setSelectedIds(new Set());
         setManualOverrides({});
+        setDirectRooms([]);
       }
 
       if (failCount === 0) {
@@ -597,29 +696,83 @@ export default function BatchAssignClient() {
     }
   };
 
+  const handleUndoLastBatch = async () => {
+    if (!lastCommittedBatch || undoing) return;
+    setUndoing(true);
+    const supabase = createClient();
+    const entries = lastCommittedBatch.entries;
+    try {
+      setCommitProgress(`Đang hoàn tác ${entries.length} công nhân...`);
+      const ids = entries.map(e => e.workerId);
+      await releaseBedsForWorkers(supabase, ids);
+
+      let restored = 0;
+      for (const e of entries) {
+        const hasPrevLocation = Boolean(e.prevKtx && e.prevDay && e.prevRoom && e.prevBed);
+        const { error } = await supabase
+          .from('workers')
+          .update({
+            ktx: e.prevKtx || '',
+            day: e.prevDay || '',
+            phong_so: e.prevRoom || '',
+            giuong: e.prevBed || '',
+            khoa_tra_cuu: hasPrevLocation ? `${e.prevKtx}|${e.prevDay}|${e.prevRoom}` : '',
+          })
+          .eq('id', e.workerId);
+        if (!error) {
+          restored++;
+          if (hasPrevLocation) {
+            await syncBedForWorkerSave(supabase, undefined, {
+              id: e.workerId,
+              hoVaTen: e.workerName,
+              maNV: e.maNV,
+              ktx: e.prevKtx,
+              day: e.prevDay,
+              phongSo: e.prevRoom,
+              giuong: e.prevBed,
+            } as Worker);
+          }
+        }
+      }
+
+      const actor = currentUser?.name || currentUser?.email || 'Quản trị viên';
+      addLog(actor, 'BED_REASSIGN', `Hoàn tác đợt xếp phòng hàng loạt (${restored} công nhân)`);
+      setLastCommittedBatch(null);
+      await refreshWorkers();
+      await loadMetadata();
+      onCommitted?.();
+      setSelectedIds(new Set(entries.map(e => e.workerId)));
+      toast.success(`Đã hoàn tác đợt xếp phòng cho ${restored} công nhân`);
+    } catch (err) {
+      toast.error(`Không thể hoàn tác: ${err instanceof Error ? err.message : 'Lỗi kết nối'}`);
+    } finally {
+      setUndoing(false);
+      setCommitProgress('');
+    }
+  };
+
   const isLoading = workersLoading || metaLoading;
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5">
-      {/* Page Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1 min-w-0">
-          <div className="flex items-center gap-2 text-xs text-mu">
-            <Link href="/bed-management" className="hover:text-tx transition-colors">
-              Quản Lý Giường
-            </Link>
-            <span aria-hidden="true">/</span>
-            <span className="text-tx font-medium">Xếp Phòng Hàng Loạt</span>
+    <div className={embedded ? 'space-y-4 pb-20' : 'max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5 pb-24'}>
+      {/* Standalone Header (hidden when embedded in BedManagementClient) */}
+      {!embedded && (
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2 text-xs text-mu">
+              <Link href="/bed-management" className="hover:text-tx transition-colors">
+                Quản Lý Phòng &amp; Giường
+              </Link>
+              <span aria-hidden="true">/</span>
+              <span className="text-tx font-medium">Xếp Phòng Hàng Loạt</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-tx">
+              Xếp Phòng Hàng Loạt
+            </h1>
+            <p className="text-xs sm:text-sm text-mu max-w-2xl">
+              Gom tự động theo Đơn vị &amp; Giới tính hoặc chỉ định thẳng phòng muốn xếp vào, hỗ trợ hoàn tác 1 chạm.
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-tx">
-            Xếp Phòng Hàng Loạt Thông Minh
-          </h1>
-          <p className="text-xs sm:text-sm text-mu max-w-2xl">
-            Tự động gom công nhân cùng Đơn vị &amp; Tổ đội vào các phòng liền kề cùng dãy, tách tuyệt đối Nam/Nữ và tránh phòng bảo trì trước khi áp dụng đồng loạt.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
             type="button"
             onClick={() => void loadMetadata()}
@@ -628,33 +781,47 @@ export default function BatchAssignClient() {
             <RefreshCw size={14} className={metaLoading ? 'animate-spin' : ''} />
             <span>Đồng bộ phòng</span>
           </button>
-          <button
-            type="button"
-            disabled={assignedItems.length === 0}
-            onClick={() => void handleCopyZalo()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-bdr bg-surf hover:bg-act text-xs font-semibold text-tx transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap"
-          >
-            {copiedZalo ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
-            <span>{copiedZalo ? 'Đã copy Zalo' : 'Copy Zalo Tổ trưởng'}</span>
-          </button>
-          <button
-            type="button"
-            disabled={assignedItems.length === 0}
-            onClick={handleExportPlanExcel}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-bdr bg-surf hover:bg-act text-xs font-semibold text-tx transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap"
-          >
-            <Download size={14} />
-            <span>Xuất Excel</span>
-          </button>
         </div>
-      </div>
+      )}
 
-      {/* Crisp Single-Elevation Summary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border border-bdr rounded-2xl bg-surf divide-y lg:divide-y-0 lg:divide-x divide-bdr overflow-hidden">
-        <div className="px-4 py-3.5">
-          <div className="text-xs text-mu">Công nhân đang chọn</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-mono tabular-nums text-tx">
+      {/* 1-Click Undo Banner right after a batch commit */}
+      {lastCommittedBatch && (
+        <div className="rounded-xl border border-ok2/50 bg-okbg/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-tx min-w-0">
+            <CheckCircle2 size={16} className="text-ok shrink-0" />
+            <span>
+              Vừa xếp xong <strong>{lastCommittedBatch.entries.length} công nhân</strong> vào{' '}
+              <strong>{lastCommittedBatch.roomCount} phòng</strong> lúc {lastCommittedBatch.committedAt}. Nếu nhầm dãy/phòng, bạn có thể hoàn tác ngay.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={undoing}
+              onClick={() => void handleUndoLastBatch()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-wn/60 bg-surf hover:bg-act text-xs font-bold text-wn transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {undoing ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />}
+              <span>{undoing ? 'Đang hoàn tác...' : 'Hoàn tác đợt xếp vừa rồi'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastCommittedBatch(null)}
+              className="p-1 rounded-md text-mu hover:text-tx cursor-pointer"
+              aria-label="Đóng thông báo hoàn tác"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 border border-bdr rounded-xl bg-surf divide-y lg:divide-y-0 lg:divide-x divide-bdr overflow-hidden">
+        <div className="px-4 py-3">
+          <div className="text-xs text-mu">Đang chọn xếp phòng</div>
+          <div className="mt-0.5 flex items-baseline gap-2">
+            <span className="text-xl font-bold font-mono tabular-nums text-tx">
               {selectedWorkers.length}
             </span>
             <span className="text-xs text-mu tabular-nums">
@@ -662,55 +829,57 @@ export default function BatchAssignClient() {
             </span>
           </div>
         </div>
-        <div className="px-4 py-3.5">
-          <div className="text-xs text-mu">Xếp được phòng phù hợp</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-mono tabular-nums text-ok">
+        <div className="px-4 py-3">
+          <div className="text-xs text-mu">Xếp được chỗ phù hợp</div>
+          <div className="mt-0.5 flex items-baseline gap-2">
+            <span className="text-xl font-bold font-mono tabular-nums text-ok">
               {assignedItems.length}
             </span>
-            <span className="text-xs text-mu">tách chuẩn Nam/Nữ</span>
+            <span className="text-xs text-mu">chuẩn Nam/Nữ</span>
           </div>
         </div>
-        <div className="px-4 py-3.5">
-          <div className="text-xs text-mu">Số phòng được phân bổ</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-mono tabular-nums text-lnk">
+        <div className="px-4 py-3">
+          <div className="text-xs text-mu">Số phòng phân bổ</div>
+          <div className="mt-0.5 flex items-baseline gap-2">
+            <span className="text-xl font-bold font-mono tabular-nums text-lnk">
               {roomGroups.length}
             </span>
-            <span className="text-xs text-mu">phòng liền kề</span>
+            <span className="text-xs text-mu">
+              {targetMode === 'direct_rooms' ? 'phòng chỉ định' : 'phòng tự động'}
+            </span>
           </div>
         </div>
-        <div className="px-4 py-3.5">
-          <div className="text-xs text-mu">Chưa đủ chỗ phù hợp</div>
-          <div className="mt-1 flex items-baseline gap-2">
+        <div className="px-4 py-3">
+          <div className="text-xs text-mu">Chưa đủ chỗ</div>
+          <div className="mt-0.5 flex items-baseline gap-2">
             <span
-              className={`text-2xl font-bold font-mono tabular-nums ${
+              className={`text-xl font-bold font-mono tabular-nums ${
                 unassignedItems.length > 0 ? 'text-dgr' : 'text-mu'
               }`}
             >
               {unassignedItems.length}
             </span>
             <span className="text-xs text-mu">
-              {unassignedItems.length > 0 ? 'cần mở thêm dãy' : 'đủ công suất'}
+              {unassignedItems.length > 0 ? 'cần chọn thêm phòng' : 'đủ công suất'}
             </span>
           </div>
         </div>
       </div>
 
       {isLoading ? (
-        <div className="rounded-2xl border border-bdr bg-surf p-12 flex flex-col items-center justify-center gap-3 text-mu">
+        <div className="rounded-xl border border-bdr bg-surf p-12 flex flex-col items-center justify-center gap-3 text-mu">
           <Loader2 size={24} className="animate-spin text-pri2" />
           <p className="text-sm font-medium">Đang tải danh sách công nhân và công suất phòng...</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           {/* LEFT PANEL: Step 1 — Select Workers */}
-          <section className="xl:col-span-5 rounded-2xl border border-bdr bg-surf overflow-hidden flex flex-col">
-            <div className="px-4 py-3.5 border-b border-bdr bg-side flex items-center justify-between gap-2">
+          <section className="xl:col-span-5 rounded-xl border border-bdr bg-surf overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-bdr bg-side flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-tx">01. Chọn công nhân cần xếp phòng</h2>
+                <h2 className="text-sm font-bold text-tx">01. Chọn công nhân</h2>
                 <p className="text-xs text-mu mt-0.5">
-                  Lọc theo chưa có giường, theo nhà thầu/tổ đội hoặc đợt vào mới
+                  Lọc theo chưa có giường, đơn vị hoặc đợt mới vào
                 </p>
               </div>
               {selectedIds.size > 0 && (
@@ -724,9 +893,8 @@ export default function BatchAssignClient() {
               )}
             </div>
 
-            {/* Source Preset Tabs */}
             <div className="p-3.5 border-b border-bdr space-y-2.5">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-act border border-bdr text-[11px]">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-lg bg-act border border-bdr text-[11px]">
                 {(
                   [
                     { id: 'unbedded', label: `Chưa giường (${presetCounts.unbedded})` },
@@ -739,10 +907,8 @@ export default function BatchAssignClient() {
                     key={tab.id}
                     type="button"
                     onClick={() => setSourcePreset(tab.id)}
-                    className={`px-2 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
-                      sourcePreset === tab.id
-                        ? 'bg-surf text-tx shadow-sm'
-                        : 'text-mu hover:text-tx'
+                    className={`px-2 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      sourcePreset === tab.id ? 'bg-surf text-tx shadow-xs' : 'text-mu hover:text-tx'
                     }`}
                   >
                     {tab.label}
@@ -750,7 +916,6 @@ export default function BatchAssignClient() {
                 ))}
               </div>
 
-              {/* Search + Unit + Gender Filters */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                 <div className="sm:col-span-5 relative">
                   <Search
@@ -761,7 +926,7 @@ export default function BatchAssignClient() {
                     type="text"
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Tìm tên, Mã NV, Tổ trưởng..."
+                    placeholder="Tìm tên, Mã NV..."
                     className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-bdr bg-page text-xs text-tx placeholder:text-mu focus:outline-none focus:border-pri2"
                   />
                   {searchQuery && (
@@ -783,7 +948,7 @@ export default function BatchAssignClient() {
                   <option value="all">Tất cả Đơn vị ({unitOptions.length})</option>
                   {unitOptions.map(u => (
                     <option key={u.name} value={u.name}>
-                      {u.name} ({u.total} · {u.unbedded} chưa giường)
+                      {u.name} ({u.total} · {u.unbedded} trống)
                     </option>
                   ))}
                 </select>
@@ -799,35 +964,32 @@ export default function BatchAssignClient() {
                 </select>
               </div>
 
-              <div className="flex items-center justify-between text-xs text-mu pt-0.5">
+              <div className="flex items-center justify-between text-xs text-mu">
                 <span className="tabular-nums">
                   Hiển thị <strong className="text-tx">{filteredCandidates.length}</strong> công nhân
                 </span>
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handleSelectAllFiltered}
-                    disabled={filteredCandidates.length === 0}
-                    className="font-semibold text-lnk hover:underline disabled:opacity-40 cursor-pointer"
-                  >
-                    Chọn tất cả đang lọc
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleSelectAllFiltered}
+                  disabled={filteredCandidates.length === 0}
+                  className="font-semibold text-lnk hover:underline disabled:opacity-40 cursor-pointer"
+                >
+                  Chọn tất cả đang lọc
+                </button>
               </div>
             </div>
 
-            {/* Candidate Scroll List */}
-            <div className="max-h-[540px] overflow-y-auto divide-y divide-bdr">
+            <div className="max-h-[520px] overflow-y-auto divide-y divide-bdr">
               {filteredCandidates.length === 0 ? (
                 <div className="p-8 text-center space-y-2">
                   <Users size={24} className="mx-auto text-mu opacity-60" />
                   <p className="text-xs font-semibold text-tx">
                     {sourcePreset === 'unbedded'
-                      ? 'Toàn bộ công nhân trong phạm vi đã được xếp giường!'
+                      ? 'Toàn bộ công nhân đang ở đều đã có giường!'
                       : 'Không tìm thấy công nhân khớp bộ lọc'}
                   </p>
                   <p className="text-xs text-mu">
-                    Chuyển sang tab “Theo Đơn vị” hoặc “Tất cả” nếu anh muốn điều chuyển phòng hàng loạt cho một tổ đội.
+                    Chuyển sang “Theo Đơn vị” hoặc “Tất cả” nếu muốn chuyển phòng hàng loạt cho một nhóm.
                   </p>
                 </div>
               ) : (
@@ -846,18 +1008,14 @@ export default function BatchAssignClient() {
                     >
                       <span
                         className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
-                          checked
-                            ? 'bg-pri border-pri text-white'
-                            : 'border-bdr2 bg-page'
+                          checked ? 'bg-pri border-pri text-white' : 'border-bdr2 bg-page'
                         }`}
                       >
                         {checked && <Check size={11} strokeWidth={3} />}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-tx truncate">
-                            {w.hoVaTen}
-                          </span>
+                          <span className="text-xs font-semibold text-tx truncate">{w.hoVaTen}</span>
                           <span
                             className={`text-[11px] font-mono tabular-nums shrink-0 ${
                               unbedded ? 'text-wn font-semibold' : 'text-mu'
@@ -869,7 +1027,15 @@ export default function BatchAssignClient() {
                           </span>
                         </div>
                         <div className="text-[11px] text-mu truncate mt-0.5 flex items-center gap-1.5">
-                          <span className={g === 'female' ? 'text-pink-400 font-medium' : g === 'male' ? 'text-sky-400 font-medium' : ''}>
+                          <span
+                            className={
+                              g === 'female'
+                                ? 'text-pink-tone font-medium'
+                                : g === 'male'
+                                  ? 'text-lnk font-medium'
+                                  : ''
+                            }
+                          >
                             {g === 'female' ? 'Nữ' : g === 'male' ? 'Nam' : 'Chưa rõ GT'}
                           </span>
                           <span aria-hidden="true">·</span>
@@ -889,23 +1055,22 @@ export default function BatchAssignClient() {
             </div>
           </section>
 
-          {/* RIGHT PANEL: Step 2 & 3 — Strategy + Live Preview + Commit */}
-          <section className="xl:col-span-7 rounded-2xl border border-bdr bg-surf overflow-hidden flex flex-col">
-            <div className="px-4 py-3.5 border-b border-bdr bg-side flex flex-wrap items-center justify-between gap-2">
+          {/* RIGHT PANEL: Step 2 — Choose Target (Auto vs Direct Room) & Live Preview */}
+          <section className="xl:col-span-7 rounded-xl border border-bdr bg-surf overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-bdr bg-side flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-tx">
-                  02. Thiết lập chiến lược &amp; Xem trước phân phòng
-                </h2>
+                <h2 className="text-sm font-bold text-tx">02. Chọn cách xếp &amp; Xem trước</h2>
                 <p className="text-xs text-mu mt-0.5">
-                  Kiểm tra phương án theo từng phòng, tinh chỉnh thủ công nếu cần rồi xác nhận 1 lần
+                  Để máy tự gom thông minh hoặc chọn thẳng phòng bạn muốn xếp vào
                 </p>
               </div>
+
               <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-act border border-bdr text-xs">
                 <button
                   type="button"
                   onClick={() => setPreviewMode('rooms')}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                    previewMode === 'rooms' ? 'bg-surf text-tx shadow-sm' : 'text-mu hover:text-tx'
+                    previewMode === 'rooms' ? 'bg-surf text-tx shadow-xs' : 'text-mu hover:text-tx'
                   }`}
                 >
                   <LayoutGrid size={13} />
@@ -915,7 +1080,7 @@ export default function BatchAssignClient() {
                   type="button"
                   onClick={() => setPreviewMode('table')}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                    previewMode === 'table' ? 'bg-surf text-tx shadow-sm' : 'text-mu hover:text-tx'
+                    previewMode === 'table' ? 'bg-surf text-tx shadow-xs' : 'text-mu hover:text-tx'
                   }`}
                 >
                   <Table2 size={13} />
@@ -924,20 +1089,45 @@ export default function BatchAssignClient() {
               </div>
             </div>
 
-            {/* Strategy Bar */}
+            {/* Simplified 2-Mode Target Bar */}
             <div className="p-4 border-b border-bdr bg-page/40 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                <div>
-                  <label className="text-[11px] font-semibold text-mu block mb-1">
-                    Khu KTX đích
-                  </label>
+              {/* Mode Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-act border border-bdr text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode('auto')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      targetMode === 'auto' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                    }`}
+                  >
+                    <Wand2 size={13} />
+                    <span>Tự động gom thông minh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode('direct_rooms')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      targetMode === 'direct_rooms' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                    }`}
+                  >
+                    <Target size={13} />
+                    <span>Chỉ định thẳng phòng đích</span>
+                    {directRooms.length > 0 && (
+                      <span className="font-mono font-tabular">({directRooms.length})</span>
+                    )}
+                  </button>
+                </div>
+
+                {ktxOptions.length > 1 && (
                   <select
                     value={targetKtx}
                     onChange={e => {
                       setTargetKtx(e.target.value);
                       setSelectedDays([]);
+                      setDirectRooms([]);
                     }}
-                    className="w-full rounded-lg border border-bdr bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none focus:border-pri2"
+                    className="rounded-lg border border-bdr bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none"
                   >
                     <option value="all">Tất cả KTX ({ktxOptions.length})</option>
                     {ktxOptions.map(k => (
@@ -946,126 +1136,203 @@ export default function BatchAssignClient() {
                       </option>
                     ))}
                   </select>
-                </div>
+                )}
+              </div>
 
-                <div>
-                  <label className="text-[11px] font-semibold text-mu block mb-1">
-                    Phạm vi Giai đoạn / Dãy
-                  </label>
-                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-act border border-bdr text-[11px]">
-                    {(
-                      [
-                        { id: 'phase1_first', label: 'Ưu tiên GĐ1' },
-                        { id: 'phase1_only', label: 'Chỉ GĐ1' },
-                        { id: 'all', label: 'Toàn khu' },
-                      ] as const
-                    ).map(opt => (
+              {targetMode === 'auto' ? (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    {/* Day quick filter */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-mu">Dãy ưu tiên:</span>
                       <button
-                        key={opt.id}
                         type="button"
-                        onClick={() => {
-                          setPhaseStrategy(opt.id);
-                          setSelectedDays([]);
-                        }}
-                        className={`py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
-                          selectedDays.length === 0 && phaseStrategy === opt.id
-                            ? 'bg-surf text-tx shadow-sm'
+                        onClick={() => setSelectedDays([])}
+                        className={`px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+                          selectedDays.length === 0
+                            ? 'bg-surf border-pri2 text-lnk'
+                            : 'bg-page border-bdr text-mu hover:text-tx'
+                        }`}
+                      >
+                        Tất cả dãy
+                      </button>
+                      {dayOptions.map(day => {
+                        const active = selectedDays.includes(day);
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onClick={() => handleToggleDayChip(day)}
+                            className={`px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-pri border-pri text-white'
+                                : 'bg-surf border-bdr text-mu hover:text-tx'
+                            }`}
+                          >
+                            {day}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Packing Mode */}
+                    <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-act border border-bdr text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setPackingStrategy('cohesion')}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                          packingStrategy === 'cohesion' ? 'bg-surf text-tx shadow-xs' : 'text-mu hover:text-tx'
+                        }`}
+                      >
+                        Lấp phòng cũ trước
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPackingStrategy('empty_first')}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                          packingStrategy === 'empty_first' ? 'bg-surf text-tx shadow-xs' : 'text-mu hover:text-tx'
+                        }`}
+                      >
+                        Mở phòng trống mới
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-mu">
+                    <label className="inline-flex items-center gap-2 text-tx cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={strictAvoidIssues}
+                        onChange={e => setStrictAvoidIssues(e.target.checked)}
+                        className="rounded border-bdr accent-pri cursor-pointer"
+                      />
+                      <span>Tránh phòng đang có ghi chú bảo trì</span>
+                    </label>
+                    {lockedRoomKeys.size > 0 && (
+                      <span className="inline-flex items-center gap-1 text-wn font-medium">
+                        <Lock size={12} /> Tự bỏ qua {lockedRoomKeys.size} phòng đang khóa
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                /* Direct Target Room Picker */
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 overflow-x-auto">
+                      <button
+                        type="button"
+                        onClick={() => setDirectDayFilter('ALL')}
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                          directDayFilter === 'ALL'
+                            ? 'bg-act text-tx border border-bdr2'
                             : 'text-mu hover:text-tx'
                         }`}
                       >
-                        {opt.label}
+                        Tất cả dãy
                       </button>
-                    ))}
+                      {dayOptions.map(day => (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => setDirectDayFilter(day)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                            directDayFilter === day
+                              ? 'bg-act text-tx border border-bdr2'
+                              : 'text-mu hover:text-tx'
+                          }`}
+                        >
+                          {day}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-mu font-tabular">
+                        Đã chọn <strong className="text-tx">{directRooms.length} phòng</strong> ({directRoomsTotalSlots} chỗ trống / cần {selectedWorkers.length})
+                      </span>
+                      {directRooms.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setDirectRooms([])}
+                          className="text-dgr font-semibold hover:underline cursor-pointer"
+                        >
+                          Xóa chọn
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                    {directRoomPickerList.map(r => {
+                      const orderIdx = directRooms.findIndex(d => d.key === r.key);
+                      const isPicked = orderIdx >= 0;
+                      return (
+                        <button
+                          key={r.key}
+                          type="button"
+                          onClick={() =>
+                            handleToggleDirectRoom({
+                              key: r.key,
+                              ktx: r.ktx,
+                              day: r.day,
+                              room: r.room,
+                            })
+                          }
+                          className={`px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                            isPicked
+                              ? 'border-pri bg-bdg/55 text-tx'
+                              : 'border-bdr bg-surf hover:bg-act/60 text-tx'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-xs font-bold">
+                            <span className="truncate">
+                              {r.day} · {formatRoomDisplay(r.room)}
+                            </span>
+                            {isPicked && (
+                              <span className="font-mono text-[10px] text-lnk shrink-0">
+                                #{orderIdx + 1}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-mu font-tabular">
+                            <span className="text-ok font-semibold">{r.freeSlots} trống</span>
+                            <span>
+                              {r.gender === 'female'
+                                ? 'Nữ'
+                                : r.gender === 'male'
+                                  ? 'Nam'
+                                  : 'Trống'}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-
-                <div>
-                  <label className="text-[11px] font-semibold text-mu block mb-1">
-                    Cách gom phòng
-                  </label>
-                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-act border border-bdr text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setPackingStrategy('cohesion')}
-                      className={`py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
-                        packingStrategy === 'cohesion'
-                          ? 'bg-surf text-tx shadow-sm'
-                          : 'text-mu hover:text-tx'
-                      }`}
-                    >
-                      Gom cùng ĐV
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPackingStrategy('empty_first')}
-                      className={`py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
-                        packingStrategy === 'empty_first'
-                          ? 'bg-surf text-tx shadow-sm'
-                          : 'text-mu hover:text-tx'
-                      }`}
-                    >
-                      Phòng trống mới
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Optional Specific Dãy Picker + Maintenance Safety Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semibold text-mu mr-0.5">
-                    Chọn đích danh dãy:
-                  </span>
-                  {dayOptions.map(day => {
-                    const active = selectedDays.includes(day);
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() => handleToggleDayChip(day)}
-                        className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-pri border-pri text-white'
-                            : 'bg-surf border-bdr text-mu hover:text-tx'
-                        }`}
-                      >
-                        {day}
-                      </button>
-                    );
-                  })}
-                  {selectedDays.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedDays([])}
-                      className="text-[11px] text-mu hover:text-tx underline ml-1 cursor-pointer"
-                    >
-                      Bỏ lọc dãy
-                    </button>
-                  )}
-                </div>
-
-                <label className="inline-flex items-center gap-2 text-xs text-tx cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={strictAvoidIssues}
-                    onChange={e => setStrictAvoidIssues(e.target.checked)}
-                    className="rounded border-bdr accent-pri cursor-pointer"
-                  />
-                  <span>Tránh phòng đang có ghi chú bảo trì</span>
-                </label>
-              </div>
+              )}
             </div>
 
             {/* Preview Content */}
-            <div className="flex-1 max-h-[500px] overflow-y-auto p-4">
+            <div className="flex-1 max-h-[520px] overflow-y-auto p-4">
               {selectedWorkers.length === 0 ? (
-                <div className="py-12 text-center space-y-2.5">
-                  <Wand2 size={28} className="mx-auto text-mu opacity-60" />
+                <div className="py-12 text-center space-y-2">
+                  <Wand2 size={26} className="mx-auto text-mu opacity-60" />
                   <p className="text-sm font-semibold text-tx">
                     Chọn công nhân ở cột bên trái để tạo phương án xếp phòng
                   </p>
                   <p className="text-xs text-mu max-w-md mx-auto">
-                    Hệ thống sẽ tự tính giường trống chuẩn nhất theo Giới tính, Đơn vị và dãy ưu tiên mà chưa lưu cho tới khi anh bấm xác nhận.
+                    Hệ thống sẽ tự tính giường trống chuẩn Nam/Nữ trước khi bạn bấm xác nhận lưu.
+                  </p>
+                </div>
+              ) : targetMode === 'direct_rooms' && directRooms.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <Target size={26} className="mx-auto text-lnk opacity-75" />
+                  <p className="text-sm font-semibold text-tx">
+                    Chọn 1 hoặc nhiều phòng đích ở bảng trên
+                  </p>
+                  <p className="text-xs text-mu max-w-md mx-auto">
+                    {selectedWorkers.length} công nhân đang chọn sẽ được xếp lần lượt đúng vào các phòng bạn chỉ định.
                   </p>
                 </div>
               ) : previewMode === 'rooms' ? (
@@ -1075,7 +1342,7 @@ export default function BatchAssignClient() {
                       <AlertTriangle size={16} className="text-dgr shrink-0 mt-0.5" />
                       <div className="space-y-1">
                         <p className="font-bold text-dgr">
-                          Có {unassignedItems.length} công nhân chưa tìm thấy phòng phù hợp
+                          Có {unassignedItems.length} công nhân chưa đủ chỗ trong phạm vi đang chọn
                         </p>
                         <p className="text-mu">
                           {unassignedItems
@@ -1083,7 +1350,9 @@ export default function BatchAssignClient() {
                             .map(u => `${u.workerName} (${u.gioiTinh || 'Chưa rõ GT'})`)
                             .join(', ')}
                           {unassignedItems.length > 5 ? ` và ${unassignedItems.length - 5} người khác` : ''}.
-                          Hãy mở rộng phạm vi sang Toàn khu (Dãy 1–6) hoặc kiểm tra sức chứa phòng.
+                          {targetMode === 'direct_rooms'
+                            ? ' Hãy chọn thêm phòng đích phía trên.'
+                            : ' Hãy bỏ lọc dãy hoặc kiểm tra phòng đang khóa.'}
                         </p>
                       </div>
                     </div>
@@ -1113,9 +1382,9 @@ export default function BatchAssignClient() {
                                 <span
                                   className={
                                     inferredGender === 'female'
-                                      ? 'text-pink-400 font-semibold'
+                                      ? 'text-pink-tone font-semibold'
                                       : inferredGender === 'male'
-                                        ? 'text-sky-400 font-semibold'
+                                        ? 'text-lnk font-semibold'
                                         : ''
                                   }
                                 >
@@ -1137,12 +1406,8 @@ export default function BatchAssignClient() {
                             </div>
                           </div>
 
-                          {/* Capacity bar */}
                           <div className="h-1 bg-act w-full">
-                            <div
-                              className="h-full bg-pri2 transition-all"
-                              style={{ width: `${pct}%` }}
-                            />
+                            <div className="h-full bg-pri2 transition-all" style={{ width: `${pct}%` }} />
                           </div>
 
                           <div className="divide-y divide-bdr px-3 py-1">
@@ -1152,12 +1417,10 @@ export default function BatchAssignClient() {
                                 className="py-1.5 flex items-center justify-between gap-2 text-xs"
                               >
                                 <div className="min-w-0">
-                                  <div className="font-semibold text-tx truncate">
-                                    {w.workerName}
-                                  </div>
+                                  <div className="font-semibold text-tx truncate">{w.workerName}</div>
                                   <div className="text-[11px] text-mu truncate">
                                     {w.donVi || 'Chưa rõ ĐV'}
-                                    {w.assigned?.isManualOverride ? ' · Chỉ định tay' : ''}
+                                    {w.assigned?.isManualOverride ? ' · Chỉ định' : ''}
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
@@ -1182,15 +1445,14 @@ export default function BatchAssignClient() {
                   </div>
                 </div>
               ) : (
-                /* Table View with Manual Per-Worker Room Override */
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="border-b border-bdr text-mu">
                       <tr>
                         <th className="py-2 pr-2 text-left font-semibold">Công nhân</th>
                         <th className="py-2 pr-2 text-left font-semibold">GT / Đơn vị</th>
-                        <th className="py-2 pr-2 text-left font-semibold">Phòng &amp; Giường phân bổ</th>
-                        <th className="py-2 text-right font-semibold">Chỉnh phòng đích</th>
+                        <th className="py-2 pr-2 text-left font-semibold">Phòng &amp; Giường</th>
+                        <th className="py-2 text-right font-semibold">Đổi phòng đích</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-bdr">
@@ -1250,7 +1512,7 @@ export default function BatchAssignClient() {
                                   }}
                                   className="rounded-lg border border-bdr bg-page px-2 py-1 text-[11px] text-tx max-w-[160px] focus:outline-none focus:border-pri2"
                                 >
-                                  <option value="">Tự động tối ưu</option>
+                                  <option value="">Theo phương án</option>
                                   {options.map(opt => (
                                     <option
                                       key={`${opt.ktx}||${opt.day}||${opt.room}`}
@@ -1270,7 +1532,7 @@ export default function BatchAssignClient() {
                                         return next;
                                       })
                                     }
-                                    title="Đặt lại tự động"
+                                    title="Đặt lại"
                                     className="p-1 rounded text-mu hover:text-tx cursor-pointer"
                                   >
                                     <RotateCcw size={12} />
@@ -1286,40 +1548,57 @@ export default function BatchAssignClient() {
                 </div>
               )}
             </div>
-
-            {/* Footer Commit Bar */}
-            <div className="px-4 py-3.5 border-t border-bdr bg-side flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-mu flex items-center gap-2">
-                <ShieldCheck size={15} className="text-ok shrink-0" />
-                <span>
-                  {commitProgress
-                    ? commitProgress
-                    : assignedItems.length > 0
-                      ? `Sẵn sàng xếp ${assignedItems.length} công nhân vào ${roomGroups.length} phòng và đồng bộ bảng Giường + Bản đồ 3D.`
-                      : 'Chọn ít nhất 1 công nhân để bắt đầu xếp phòng.'}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={committing || assignedItems.length === 0}
-                onClick={() => void handleCommitBatch()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity disabled:opacity-45 cursor-pointer whitespace-nowrap"
-              >
-                {committing ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <CheckCircle2 size={14} />
-                )}
-                <span>
-                  {committing
-                    ? 'Đang áp dụng...'
-                    : `Áp dụng đồng loạt (${assignedItems.length} công nhân)`}
-                </span>
-              </button>
-            </div>
           </section>
         </div>
       )}
+
+      {/* Always-Visible Sticky Bottom Action Bar */}
+      <div className="sticky bottom-3 z-20 rounded-xl border border-bdr2 bg-surf shadow-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs text-tx min-w-0">
+          <ShieldCheck size={16} className="text-ok shrink-0" />
+          <span className="truncate">
+            {commitProgress
+              ? commitProgress
+              : assignedItems.length > 0
+                ? `Sẵn sàng xếp ${assignedItems.length} công nhân vào ${roomGroups.length} phòng (tự đồng bộ Giường & 3D)`
+                : 'Chọn công nhân để xem phương án và xác nhận xếp phòng'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            type="button"
+            disabled={assignedItems.length === 0}
+            onClick={() => void handleCopyZalo()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-bdr2 bg-page hover:bg-act text-xs font-semibold text-tx transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap"
+          >
+            {copiedZalo ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
+            <span>{copiedZalo ? 'Đã copy Zalo' : 'Copy Zalo'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={assignedItems.length === 0}
+            onClick={handleExportPlanExcel}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-bdr2 bg-page hover:bg-act text-xs font-semibold text-tx transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap"
+          >
+            <Download size={14} />
+            <span>Xuất Excel</span>
+          </button>
+          <button
+            type="button"
+            disabled={committing || assignedItems.length === 0}
+            onClick={() => void handleCommitBatch()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity disabled:opacity-45 cursor-pointer whitespace-nowrap"
+          >
+            {committing ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+            <span>
+              {committing
+                ? 'Đang áp dụng...'
+                : `Xác nhận xếp phòng (${assignedItems.length})`}
+            </span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

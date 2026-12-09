@@ -9,7 +9,7 @@ import {
   AlertCircle, LayoutGrid, Table2, BarChart3, Wrench, DoorOpen, Calendar,
   ExternalLink, UserPlus, CheckCircle2, Printer, Lock, Download, Minimize2,
   BookmarkCheck, ArrowLeftRight, GripVertical, Move, Trash2, CalendarClock,
-  MoreHorizontal, SlidersHorizontal, Users, ClipboardCheck,
+  MoreHorizontal, SlidersHorizontal, Users, ClipboardCheck, Wand2,
 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
@@ -28,7 +28,9 @@ import { exportToExcel } from '@/lib/exportExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import { subscribeTableChanges, subscribeTableChangesDebounced } from '@/lib/realtimeHub';
-import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative } from '@/lib/roomGender';
+import { loadSavedRoomGenderMap, saveRoomGenderMap, syncRoomGenderToSupabase, fetchRoomLabelsAuthoritative } from '@/lib/roomGender';
+import { fetchRoomLocks, loadLocalRoomLocks, setRoomLockState, getRoomLockEntry, RoomLockMap } from '@/lib/roomLocks';
+import { printDoorRosterSheets, DoorRosterRoomPayload } from '@/lib/doorRosterPrint';
 import { compareRoomsInBuilding, fetchRoomOrderMap, loadLocalRoomOrderMap, RoomOrderMap } from '@/lib/roomOrder';
 import {
   BedReservation,
@@ -42,6 +44,8 @@ import {
 } from '@/lib/bedReservations';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
+import RoomOverviewBoard, { OverviewBedRow, OverviewRoomGroup } from './RoomOverviewBoard';
+import UnassignedWorkersDock, { UnassignedWorkerItem } from './UnassignedWorkersDock';
 
 const BedQrPrintModal = dynamic(() => import('./BedQrPrintModal'), { ssr: false });
 const BedTransferModal = dynamic(() => import('./BedTransferModal'), { ssr: false });
@@ -50,10 +54,12 @@ const BedSwapModal = dynamic(() => import('./BedSwapModal'), { ssr: false });
 const BedReserveModal = dynamic(() => import('./BedReserveModal'), { ssr: false });
 const GroupIntakeModal = dynamic(() => import('./GroupIntakeModal'), { ssr: false });
 const HallwayInspectorModal = dynamic(() => import('@/components/HallwayInspectorModal'), { ssr: false });
+const BatchAssignClient = dynamic(() => import('@/app/batch-assign/components/BatchAssignClient'), { ssr: false });
 
 type BedStatus = 'empty' | 'occupied' | 'maintenance';
 type BedFilterStatus = 'all' | BedStatus | 'reserved';
-type ViewMode = 'grid' | 'table' | 'analytics';
+type ViewMode = 'rooms' | 'grid' | 'table' | 'analytics';
+type WorkspaceTab = 'map' | 'batch' | 'dispatch';
 
 interface BedRow {
   id: string;
@@ -240,15 +246,20 @@ export default function BedManagementClient() {
     };
   }, []);
 
+  const initialWorkspaceTab = ((): WorkspaceTab => {
+    const t = searchParams?.get('tab');
+    return t === 'batch' || t === 'dispatch' || t === 'map' ? t : 'map';
+  })();
   const initialView = ((): ViewMode => {
     const v = searchParams?.get('view');
-    return v === 'table' || v === 'analytics' || v === 'grid' ? v : 'grid';
+    return v === 'table' || v === 'analytics' || v === 'grid' || v === 'rooms' ? v : 'rooms';
   })();
   const initialStatus = ((): BedFilterStatus => {
     const s = searchParams?.get('status');
     return s === 'occupied' || s === 'empty' || s === 'maintenance' || s === 'reserved' ? s : 'all';
   })();
 
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(initialWorkspaceTab);
   const [view, setView] = useState<ViewMode>(initialView);
   const [searchQuery, setSearchQuery] = useState(() => searchParams?.get('q') || '');
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -257,12 +268,16 @@ export default function BedManagementClient() {
   const [filterDay, setFilterDay] = useState(() => searchParams?.get('day') || '');
   const [filterRoom, setFilterRoom] = useState(() => searchParams?.get('room') || '');
   const [filterStatus, setFilterStatus] = useState<BedFilterStatus>(initialStatus);
+  const [roomLocks, setRoomLocks] = useState<RoomLockMap>(() => loadLocalRoomLocks());
+  const [showUnassignedDock, setShowUnassignedDock] = useState<boolean>(false);
+  const [pickedWorker, setPickedWorker] = useState<UnassignedWorkerItem | null>(null);
 
-  // Sync active filters back into URL cleanly without re-navigation
+  // Sync active filters & workspace tab back into URL cleanly without re-navigation
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams();
-    if (view !== 'grid') params.set('view', view);
+    if (workspaceTab !== 'map') params.set('tab', workspaceTab);
+    if (view !== 'rooms') params.set('view', view);
     if (filterKtx) params.set('ktx', filterKtx);
     if (filterDay) params.set('day', filterDay);
     if (filterRoom) params.set('room', filterRoom);
@@ -273,7 +288,7 @@ export default function BedManagementClient() {
     if (nextUrl !== `${window.location.pathname}${window.location.search}`) {
       window.history.replaceState(null, '', nextUrl);
     }
-  }, [view, filterKtx, filterDay, filterRoom, filterStatus, searchQuery]);
+  }, [workspaceTab, view, filterKtx, filterDay, filterRoom, filterStatus, searchQuery]);
 
   const [assignTarget, setAssignTarget] = useState<BedRow | null>(null);
   const [candidateSearch, setCandidateSearch] = useState('');
@@ -331,6 +346,11 @@ export default function BedManagementClient() {
     fetchRoomLabelsAuthoritative()
       .then(res => {
         if (active && res.ok) setRoomGenderMap(prev => ({ ...prev, ...res.data }));
+      })
+      .catch(() => {});
+    fetchRoomLocks()
+      .then(locks => {
+        if (active) setRoomLocks(locks);
       })
       .catch(() => {});
     return () => { active = false; };
@@ -589,15 +609,35 @@ export default function BedManagementClient() {
     [reservationBySlotKey]
   );
 
+  // Exclude beds belonging to functional, hidden, or 0-bed rooms so counts match operational CSVC capacity (e.g. 638)
+  const nonOperationalRoomKeys = useMemo(() => {
+    const set = new Set<string>();
+    (facilitiesList || []).forEach(f => {
+      const k = (f.ktx || '').trim();
+      const d = (f.day || '').trim();
+      const r = normalizeRoomLabel(f.phong_khu_vuc || '');
+      if (!k || !d || !r) return;
+      const isFunctional = (f.room_type || 'accommodation') === 'functional';
+      const isHidden = f.is_visible === false;
+      const hasZeroCap = Number(f.giuong || 0) <= 0;
+      if (isFunctional || isHidden || hasZeroCap) {
+        set.add(`${k}||${d}||${r}`);
+      }
+    });
+    return set;
+  }, [facilitiesList]);
+
   const bedsFiltered = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return (beds || []).filter(b => {
-      // Only real KTX/Dãy/Phòng/Giường rows — no placeholder placeholders ever.
+      // Only real KTX/Dãy/Phòng/Giường rows — no placeholder rows ever.
       const ktx = String(b?.ktx ?? '').trim();
       const day = String(b?.day ?? '').trim();
       const room = String(b?.phong_so ?? '').trim();
       const bedNo = String(b?.giuong ?? '').trim();
       if (!ktx || !day || !room || !bedNo) return false;
+      const roomNormKey = `${ktx}||${day}||${normalizeRoomLabel(room)}`;
+      if (nonOperationalRoomKeys.has(roomNormKey) && b?.status !== 'occupied') return false;
       if (filterKtx && ktx !== filterKtx.trim()) return false;
       if (filterDay && day !== filterDay.trim()) return false;
       if (filterRoom && room !== filterRoom.trim()) return false;
@@ -617,7 +657,7 @@ export default function BedManagementClient() {
       ].map(v => String(v ?? '').toLowerCase());
       return haystack.some(v => v.includes(q)) || `g${bedNo.toLowerCase().replace(/[^0-9a-z]/g, '')}`.includes(q);
     });
-  }, [beds, filterKtx, filterDay, filterRoom, filterStatus, deferredSearchQuery, workerById, getReservationForBed]);
+  }, [beds, nonOperationalRoomKeys, filterKtx, filterDay, filterRoom, filterStatus, deferredSearchQuery, workerById, getReservationForBed]);
 
   const ktxList = useMemo(
     () =>
@@ -894,6 +934,233 @@ export default function BedManagementClient() {
       }
     },
     [assignTarget, canWriteBed, isAdmin, canWriteBlock, applyWorkerBed, supabase, currentUser, addLog, loadBeds, loadReservations, refreshWorkers]
+  );
+
+  // Unassigned active workers list for Dock & Tab 2 Badge
+  const unassignedWorkersList = useMemo(
+    () => (workers || []).filter(w => w?.id && !occupiedIds.has(w.id)),
+    [workers, occupiedIds]
+  );
+
+  const sparseRoomsCount = useMemo(
+    () => roomGroups.filter(r => r.occupied > 0 && r.occupied <= 5).length,
+    [roomGroups]
+  );
+
+  // 1-Tap & Drag-Drop direct assignment from Unassigned Dock into a specific bed or room
+  const handleQuickAssignWorkerToBed = useCallback(
+    async (worker: UnassignedWorkerItem, targetBed: OverviewBedRow) => {
+      if (!worker?.id || !targetBed?.id) return;
+      if (!canWriteBed(targetBed)) {
+        toast.error(`Bạn không có quyền xếp giường tại ${targetBed.ktx} · ${targetBed.day}.`);
+        return;
+      }
+      if (targetBed.status !== 'empty') {
+        toast.error('Giường này đã có người ở hoặc đang bảo trì.');
+        return;
+      }
+      const ok = await applyWorkerBed(worker.id, {
+        ktx: targetBed.ktx,
+        day: targetBed.day,
+        phong_so: targetBed.phong_so,
+        giuong: targetBed.giuong,
+      });
+      if (!ok) return;
+      setBeds(prev =>
+        prev.map(b => {
+          if (b.id === targetBed.id) {
+            return {
+              ...b,
+              status: 'occupied',
+              worker_id: worker.id,
+              ma_nv: worker.maNV || null,
+              ho_va_ten: worker.hoVaTen || null,
+            };
+          }
+          if (b.worker_id === worker.id) {
+            return { ...b, status: 'empty', worker_id: null, ma_nv: null, ho_va_ten: null };
+          }
+          return b;
+        })
+      );
+      try {
+        await releaseBedsForWorkers(supabase, [worker.id]);
+        await supabase
+          .from('beds')
+          .update({
+            status: 'occupied',
+            worker_id: worker.id,
+            ma_nv: worker.maNV || null,
+            ho_va_ten: worker.hoVaTen || null,
+          })
+          .eq('id', targetBed.id);
+        await fulfillReservationForBed(
+          { ktx: targetBed.ktx, day: targetBed.day, phong_so: targetBed.phong_so, giuong: targetBed.giuong },
+          worker.id,
+          supabase
+        );
+      } catch (err) {
+        console.warn('[bed-management] quick assign sync warning:', err);
+      }
+      const actor = currentUser?.name || currentUser?.email || 'Admin';
+      addLog(
+        actor,
+        'BED_REASSIGN',
+        `Xếp nhanh: ${worker.hoVaTen} (${worker.maNV || '—'}) → ${targetBed.ktx} · ${targetBed.day} · P${targetBed.phong_so} · G${targetBed.giuong}`
+      );
+      toast.success(`Đã xếp ${worker.hoVaTen} vào ${targetBed.day} · ${formatRoomDisplay(targetBed.phong_so)} · G${targetBed.giuong}`);
+      setPickedWorker(null);
+      loadReservations();
+      refreshWorkers();
+    },
+    [canWriteBed, applyWorkerBed, supabase, currentUser, addLog, loadReservations, refreshWorkers]
+  );
+
+  const handleQuickAssignWorkerToRoom = useCallback(
+    async (worker: UnassignedWorkerItem, room: OverviewRoomGroup) => {
+      const firstFree = room.beds.find(b => b.status === 'empty' && !getReservationForBed(b))
+        || room.beds.find(b => b.status === 'empty');
+      if (!firstFree) {
+        toast.warning(`${formatRoomDisplay(room.room)} hiện đã hết giường trống.`);
+        return;
+      }
+      await handleQuickAssignWorkerToBed(worker, firstFree);
+    },
+    [getReservationForBed, handleQuickAssignWorkerToBed]
+  );
+
+  const handleDropWorkerIdOnRoom = useCallback(
+    (workerId: string, room: OverviewRoomGroup) => {
+      const w = workerById.get(workerId);
+      if (!w) return;
+      void handleQuickAssignWorkerToRoom(w, room);
+    },
+    [workerById, handleQuickAssignWorkerToRoom]
+  );
+
+  const handleDropWorkerIdOnBed = useCallback(
+    (workerId: string, bed: OverviewBedRow) => {
+      const w = workerById.get(workerId);
+      if (!w) return;
+      void handleQuickAssignWorkerToBed(w, bed);
+    },
+    [workerById, handleQuickAssignWorkerToBed]
+  );
+
+  const handleSetRoomGender = useCallback(
+    async (ktx: string, day: string, room: string, gender: 'male' | 'female' | 'auto') => {
+      const key = `${ktx}||${day}||${room}`;
+      setRoomGenderMap(prev => {
+        const next = { ...prev, [key]: gender };
+        saveRoomGenderMap(next);
+        return next;
+      });
+      await syncRoomGenderToSupabase(ktx, day, room, gender);
+      const label = gender === 'male' ? 'Phòng Nam' : gender === 'female' ? 'Phòng Nữ' : 'Tự động theo người ở';
+      toast.success(`Đã đặt ${day} · ${formatRoomDisplay(room)} → ${label}`);
+    },
+    []
+  );
+
+  const handleToggleRoomLock = useCallback(
+    async (ktx: string, day: string, room: string, locked: boolean, reason?: string) => {
+      const actor = currentUser?.name || currentUser?.email || 'Admin';
+      const next = await setRoomLockState(roomLocks, ktx, day, room, locked, {
+        reason,
+        updatedBy: actor,
+      });
+      setRoomLocks(next);
+      addLog(
+        actor,
+        'Sửa',
+        locked
+          ? `Khóa phòng tạm thời: ${ktx} · ${day} · ${formatRoomDisplay(room)} (${reason || 'Bảo trì / vệ sinh'})`
+          : `Mở khóa phòng: ${ktx} · ${day} · ${formatRoomDisplay(room)}`
+      );
+      toast.success(
+        locked
+          ? `Đã khóa tạm ${day} · ${formatRoomDisplay(room)} (xếp tự động sẽ bỏ qua)`
+          : `Đã mở khóa ${day} · ${formatRoomDisplay(room)}`
+      );
+    },
+    [roomLocks, currentUser, addLog]
+  );
+
+  const buildDoorRosterPayload = useCallback(
+    (room: OverviewRoomGroup): DoorRosterRoomPayload => {
+      const sortedBeds = [...room.beds].sort((a, b) => {
+        const na = parseInt(String(a.giuong || '999').replace(/\D/g, ''), 10) || 999;
+        const nb = parseInt(String(b.giuong || '999').replace(/\D/g, ''), 10) || 999;
+        return na - nb;
+      });
+      const unitCounts = new Map<string, number>();
+      let teamLeader = '';
+      const bedItems = sortedBeds.map((b, idx) => {
+        const w = b.status === 'occupied' ? getWorkerForBed(b) : null;
+        if (w?.donVi) unitCounts.set(w.donVi, (unitCounts.get(w.donVi) || 0) + 1);
+        const fullWorker = w?.id ? contextWorkers.find(cw => cw.id === w.id) : null;
+        if (!teamLeader && fullWorker?.toTruong) teamLeader = fullWorker.toTruong;
+        const resv = getReservationForBed(b);
+        return {
+          bedNumber: b.giuong,
+          bunkSet: Math.floor(idx / 2) + 1,
+          tierLabel: (idx % 2 === 0 ? 'Tầng dưới' : 'Tầng trên') as 'Tầng dưới' | 'Tầng trên',
+          status: b.status,
+          hoVaTen: b.ho_va_ten || w?.hoVaTen || '',
+          maNV: b.ma_nv || w?.maNV || '',
+          donVi: w?.donVi || '',
+          soDienThoai: w?.soDienThoai || '',
+          ghiChu: resv ? `Giữ chỗ: ${resv.group_name}` : '',
+        };
+      });
+      const primaryUnit = Array.from(unitCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+      const key = `${room.ktx}||${room.day}||${room.room}`;
+      const manualG = roomGenderMap[key];
+      const genderLabel =
+        manualG === 'male'
+          ? 'Phòng Nam'
+          : manualG === 'female'
+            ? 'Phòng Nữ'
+            : room.occupied === 0
+              ? 'Phòng Trống'
+              : room.femaleCount > 0 && room.maleCount === 0
+                ? 'Phòng Nữ'
+                : room.maleCount > 0 && room.femaleCount === 0
+                  ? 'Phòng Nam'
+                  : 'Hỗn hợp';
+      const lockEntry = getRoomLockEntry(roomLocks, room.ktx, room.day, room.room);
+      return {
+        ktx: room.ktx,
+        day: room.day,
+        room: room.room,
+        genderLabel,
+        capacity: room.beds.length,
+        occupiedCount: room.occupied,
+        primaryUnit,
+        teamLeader,
+        lockedReason: lockEntry?.reason,
+        beds: bedItems,
+      };
+    },
+    [getWorkerForBed, getReservationForBed, contextWorkers, roomGenderMap, roomLocks]
+  );
+
+  const handlePrintRoomRoster = useCallback(
+    async (room: OverviewRoomGroup) => {
+      const ok = await printDoorRosterSheets([buildDoorRosterPayload(room)]);
+      if (!ok) toast.error('Không thể mở hộp thoại in — hãy kiểm tra quyền in của trình duyệt.');
+    },
+    [buildDoorRosterPayload]
+  );
+
+  const handlePrintDayRosters = useCallback(
+    async (dayLabel: string, rooms: OverviewRoomGroup[]) => {
+      if (rooms.length === 0) return;
+      toast.info(`Đang chuẩn bị ${rooms.length} trang danh sách dán cửa cho ${dayLabel}...`);
+      const ok = await printDoorRosterSheets(rooms.map(buildDoorRosterPayload));
+      if (!ok) toast.error('Không thể mở hộp thoại in — hãy kiểm tra quyền in của trình duyệt.');
+    },
+    [buildDoorRosterPayload]
   );
 
   // Drag & Drop execution helper (move worker from unassigned or another bed into an empty bed)
@@ -1704,104 +1971,87 @@ export default function BedManagementClient() {
 
   return (
     <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-4 sm:py-5 max-w-screen-2xl mx-auto space-y-5 bg-transparent min-h-screen">
-      {/* Header */}
+      {/* Unified Header — 3 Clear Workspace Tabs + Single Tools Menu */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pb-3.5 border-b border-bdr">
         <div className="flex items-center gap-3 min-w-0">
           <CraftIconBadge icon={BedDouble} tone="blue" size="md" />
           <div className="min-w-0">
             <h1 className="text-base sm:text-xl font-extrabold text-tx tracking-tight truncate">
-              Quản Lý Giường &amp; Mặt Bằng
+              Quản Lý Phòng &amp; Giường
             </h1>
             <p className="text-[11px] sm:text-xs text-mu mt-0.5 truncate">
-              Đồng bộ thời gian thực trạng thái giường, công nhân và cơ sở vật chất
+              Mặt bằng phòng, xếp phòng hàng loạt và điều phối giữ chỗ tập trung tại một màn hình
             </p>
           </div>
         </div>
 
-        {/* Clean Action Bar: View Switcher + Key Actions + Consolidated Tools Menu */}
+        {/* 3 Primary Workspace Tabs + Tools Dropdown */}
         <div className="flex flex-wrap items-center gap-2">
-          <SlidingTabs
-            layoutId="bed-management-view"
-            compact
-            value={view}
-            onChange={setView}
-            tabs={[
-              { id: 'grid', label: 'Sơ Đồ', icon: LayoutGrid },
-              { id: 'table', label: 'Danh Sách', icon: Table2 },
-              { id: 'analytics', label: 'Lấp Đầy', icon: BarChart3 },
-            ]}
-          />
-
-          <button
-            type="button"
-            onClick={() => setGlobalSwapState({ open: true })}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl btn-glow-primary text-xs font-bold disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            title="Hoán đổi trực tiếp giường của 2 công nhân bất kỳ (A ⇄ B)"
-          >
-            <ArrowLeftRight size={14} />
-            <span>Hoán đổi</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowGroupIntakeModal(true)}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl border border-ok2/45 bg-okbg/40 text-ok hover:bg-okbg/70 text-xs font-bold transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            title="Dự báo sức chứa đón đoàn, giữ chỗ liền phòng & tự động xếp giường hàng loạt"
-          >
-            <Users size={14} />
-            <span>Đón đoàn</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setReserveModalState({ open: true, mode: reservations.length > 0 ? 'manage' : 'create', preselected: [] })}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl border border-purple-500/40 bg-purple-500/10 text-purple-400 hover:bg-purple-500/20 text-xs font-bold transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            title="Đặt giữ chỗ giường trống cho đoàn công nhân sắp vào KTX"
-          >
-            <BookmarkCheck size={14} />
-            <span>Giữ chỗ</span>
-            {reservations.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-md bg-purple-600 text-white text-[10px] font-mono font-bold">
-                {reservations.length}
-              </span>
-            )}
-          </button>
-
-          {view === 'grid' && (
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto">
             <button
               type="button"
-              onClick={() => {
-                setDragMode(prev => {
-                  const next = !prev;
-                  if (next) toast.info('Đã bật chế độ Kéo–Thả: kéo công nhân vào giường trống để chuyển, hoặc thả lên người khác để hoán đổi!');
-                  return next;
-                });
-              }}
-              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                dragMode
-                  ? 'bg-pri text-white border-pri shadow-sm'
-                  : 'border-bdr2 bg-surf text-tx hover:bg-act'
+              onClick={() => setWorkspaceTab('map')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                workspaceTab === 'map' ? 'bg-pri text-white' : 'text-mu hover:text-tx hover:bg-act/60'
               }`}
-              title="Bật chế độ kéo–thả trực quan trên sơ đồ giường"
             >
-              <Move size={14} />
-              <span>{dragMode ? 'Đang Kéo–Thả' : 'Kéo–Thả'}</span>
+              <LayoutGrid size={14} />
+              <span>Mặt Bằng Phòng</span>
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('batch')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                workspaceTab === 'batch' ? 'bg-pri text-white' : 'text-mu hover:text-tx hover:bg-act/60'
+              }`}
+            >
+              <Wand2 size={14} />
+              <span>Xếp Hàng Loạt</span>
+              {unassignedWorkersList.length > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-md text-[10.5px] font-mono font-tabular font-bold ${
+                    workspaceTab === 'batch'
+                      ? 'bg-white/20 text-white'
+                      : 'tint-wn text-wn border border-wn/35'
+                  }`}
+                >
+                  {unassignedWorkersList.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('dispatch')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                workspaceTab === 'dispatch' ? 'bg-pri text-white' : 'text-mu hover:text-tx hover:bg-act/60'
+              }`}
+            >
+              <ArrowLeftRight size={14} />
+              <span>Điều Phối &amp; Giữ Chỗ</span>
+              {reservations.length > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-md text-[10.5px] font-mono font-tabular font-bold ${
+                    workspaceTab === 'dispatch'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-purple-500/15 text-purple-400'
+                  }`}
+                >
+                  {reservations.length}
+                </span>
+              )}
+            </button>
+          </div>
 
           {/* Consolidated Tools Dropdown */}
           <div ref={toolsMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setShowToolsMenu(prev => !prev)}
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 showToolsMenu ? 'bg-act border-pri2/50 text-tx' : 'bg-surf border-bdr2 text-tx hover:bg-act'
               }`}
               aria-expanded={showToolsMenu}
-              aria-label="Công cụ quản lý giường"
+              aria-label="Công cụ quản lý phòng và giường"
             >
               <MoreHorizontal size={15} className="text-mu" />
               <span className="hidden sm:inline">Công cụ</span>
@@ -1818,15 +2068,6 @@ export default function BedManagementClient() {
                   <ClipboardCheck size={14} className="text-ok shrink-0" />
                   <span>Kiểm phòng hành lang (Mobile)</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => { setShowToolsMenu(false); setShowConsolidationModal(true); }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act transition-colors text-left disabled:opacity-50 cursor-pointer"
-                >
-                  <Minimize2 size={14} className="text-pri2 shrink-0" />
-                  <span>Dồn phòng thông minh</span>
-                </button>
                 {isAdmin && (
                   <button
                     type="button"
@@ -1835,7 +2076,7 @@ export default function BedManagementClient() {
                     className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act transition-colors text-left disabled:opacity-50 cursor-pointer"
                   >
                     <ArrowRightLeft size={14} className={`text-lnk shrink-0 ${syncingBeds ? 'animate-spin' : ''}`} />
-                    <span>{syncingBeds ? 'Đang đồng bộ giường...' : 'Đồng bộ giường'}</span>
+                    <span>{syncingBeds ? 'Đang đồng bộ giường...' : 'Đồng bộ giường với CSVC'}</span>
                   </button>
                 )}
                 <div className="my-1 border-t border-bdr" />
@@ -1895,8 +2136,185 @@ export default function BedManagementClient() {
         </div>
       )}
 
-      {/* ─── Top Bar Controls (Mobile Collapsible Filters + Clean Stats) ─── */}
-      <div className="surface-elevated rounded-2xl p-3.5 sm:p-5 space-y-3.5">
+      {/* ─── TAB 2: Xếp Phòng Hàng Loạt (Embedded) ─── */}
+      {workspaceTab === 'batch' && (
+        <BatchAssignClient
+          embedded
+          externalRoomLocks={roomLocks}
+          onCommitted={() => {
+            void loadBeds(true);
+            void loadCapacities();
+          }}
+        />
+      )}
+
+      {/* ─── TAB 3: Điều Phối & Giữ Chỗ (Reservations, Group Intake, Swap, Consolidate) ─── */}
+      {workspaceTab === 'dispatch' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Card 1: Giữ chỗ & Đón đoàn */}
+            <div className="rounded-xl border border-bdr bg-surf p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-bold text-tx">
+                    <BookmarkCheck size={16} className="text-purple-400" />
+                    Giữ chỗ &amp; Đón đoàn
+                  </span>
+                  <span className="text-xs font-mono font-tabular font-bold text-purple-400">
+                    {reservations.length} suất đang giữ
+                  </span>
+                </div>
+                <p className="text-xs text-mu leading-relaxed">
+                  Đặt trước phòng/giường liền kề cho đoàn công nhân sắp nhận việc, tránh bị người khác xếp đè trước ngày đến.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReserveModalState({ open: true, mode: 'create', preselected: [] })}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-pri text-white text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap"
+                >
+                  <BookmarkCheck size={13} />
+                  <span>Đặt giữ chỗ mới</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGroupIntakeModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-bdr2 bg-page hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
+                >
+                  <Users size={13} className="text-ok" />
+                  <span>Dự báo đón đoàn</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Card 2: Hoán đổi giường A ⇄ B */}
+            <div className="rounded-xl border border-bdr bg-surf p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-bold text-tx">
+                    <ArrowLeftRight size={16} className="text-lnk" />
+                    Hoán đổi giường (A ⇄ B)
+                  </span>
+                  <span className="text-xs font-mono font-tabular text-mu">
+                    {occupiedCount} đang ở
+                  </span>
+                </div>
+                <p className="text-xs text-mu leading-relaxed">
+                  Đổi chỗ trực tiếp giữa 2 công nhân bất kỳ trong 1 giao dịch nguyên tử, tự động kiểm tra an toàn giới tính phòng.
+                </p>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setGlobalSwapState({ open: true })}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-bdr2 bg-page hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
+                >
+                  <ArrowLeftRight size={13} className="text-lnk" />
+                  <span>Mở công cụ Hoán đổi</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Card 3: Dồn phòng tiết kiệm */}
+            <div className="rounded-xl border border-bdr bg-surf p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-bold text-tx">
+                    <Minimize2 size={16} className="text-ok" />
+                    Dồn phòng tiết kiệm điện nước
+                  </span>
+                  <span className="text-xs font-mono font-tabular text-wn font-semibold">
+                    {sparseRoomsCount} phòng ở lẻ
+                  </span>
+                </div>
+                <p className="text-xs text-mu leading-relaxed">
+                  Gợi ý gom các phòng đang ở lẻ tẻ (1–5 người) về chung phòng cùng giới tính/đơn vị để trả lại phòng trống hoàn chỉnh.
+                </p>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowConsolidationModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-bdr2 bg-page hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
+                >
+                  <Minimize2 size={13} className="text-ok" />
+                  <span>Phân tích &amp; Dồn phòng</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Active Reservations Table */}
+          <div className="rounded-xl border border-bdr bg-surf overflow-hidden">
+            <div className="px-4 py-3 border-b border-bdr flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-tx">Danh sách giường đang giữ chỗ ({reservations.length})</h2>
+                <p className="text-xs text-mu mt-0.5">Tự động giải phóng nếu quá ngày nhận phòng dự kiến quá 1 ngày</p>
+              </div>
+              {reservations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setReserveModalState({ open: true, mode: 'manage', preselected: [] })}
+                  className="px-3 py-1.5 rounded-lg border border-bdr2 bg-page hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
+                >
+                  Quản lý chi tiết
+                </button>
+              )}
+            </div>
+            {reservations.length === 0 ? (
+              <div className="p-8 text-center text-xs text-mu">
+                Hiện chưa có suất giữ chỗ nào. Bấm “Đặt giữ chỗ mới” ở trên khi chuẩn bị đón đoàn công nhân.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="border-b border-bdr text-mu bg-page/50">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left font-semibold">Tên đoàn / Ghi chú</th>
+                      <th className="px-4 py-2.5 text-left font-semibold">Vị trí giữ</th>
+                      <th className="px-4 py-2.5 text-left font-semibold">Ngày đến dự kiến</th>
+                      <th className="px-4 py-2.5 text-right font-semibold">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-bdr">
+                    {reservations.slice(0, 30).map(r => (
+                      <tr key={r.id} className="hover:bg-act/40">
+                        <td className="px-4 py-2.5 font-semibold text-tx">{r.group_name}</td>
+                        <td className="px-4 py-2.5 font-mono font-tabular text-lnk">
+                          {r.day} · {formatRoomDisplay(r.phong_so)} · G{r.giuong}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono font-tabular text-mu">{r.expected_date || '—'}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await cancelBedReservation(r.id, supabase);
+                              if (ok) {
+                                toast.success(`Đã hủy giữ chỗ G${r.giuong} (${formatRoomDisplay(r.phong_so)})`);
+                                void loadReservations();
+                              }
+                            }}
+                            className="text-dgr hover:underline font-semibold cursor-pointer"
+                          >
+                            Hủy giữ chỗ
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ─── TAB 1: Mặt Bằng Phòng (Room Cards Default + Sub-Views + Unassigned Dock) ─── */}
+      {workspaceTab === 'map' && (
+        <>
+          {/* Top Bar Controls (Mobile Collapsible Filters + Clean Stats + Sub-View Switcher) */}
+          <div className="surface-elevated rounded-2xl p-3.5 sm:p-5 space-y-3.5">
         {/* Always-visible Search + Mobile Filter Toggle */}
         <div className="flex items-center gap-2 md:hidden">
           <div className="relative flex-1 min-w-0">
@@ -2030,42 +2448,70 @@ export default function BedManagementClient() {
           ))}
         </div>
 
-        {/* Legend — Sơ Đồ Giường Tầng Trực Quan */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2.5 border-t border-bdr text-[11px] sm:text-xs">
-          <span className="font-semibold text-mu">Chú thích:</span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-tx">
-            <span className="w-3.5 h-3 rounded border border-pri2/60 bg-surf relative overflow-hidden inline-block">
-              <span className="absolute inset-x-0 top-0 h-1 bg-pri2" />
-            </span>
-            Nam
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-tx">
-            <span className="w-3.5 h-3 rounded border border-pink-tint bg-surf relative overflow-hidden inline-block">
-              <span className="absolute inset-x-0 top-0 h-1 bg-[var(--pink-fg)]" />
-            </span>
-            Nữ
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-tx">
-            <span className="w-3.5 h-3 rounded border border-dashed border-ok/60 bg-page relative overflow-hidden inline-block">
-              <span className="absolute inset-x-0 top-0 h-1 bg-ok2/50" />
-            </span>
-            Trống
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-tx">
-            <span className="w-3.5 h-3 rounded border border-purple-500/70 bg-purple-500/15 relative overflow-hidden inline-block">
-              <span className="absolute inset-x-0 top-0 h-1 bg-purple-500" />
-            </span>
-            Giữ chỗ
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-tx">
-            <span className="w-3.5 h-3 rounded border border-wn/70 tint-wn relative overflow-hidden inline-block">
-              <span className="absolute inset-x-0 top-0 h-1 bg-wn" />
-            </span>
-            Bảo trì
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-dgr">
-            <span className="w-3 h-3 rounded tint-dgr border border-dgr" /> Quá tải
-          </span>
+        {/* Sub-View Switcher + Unassigned Queue Toggle + Compact Legend */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-bdr">
+          <div className="flex flex-wrap items-center gap-2">
+            <SlidingTabs
+              layoutId="bed-management-subview"
+              compact
+              value={view}
+              onChange={setView}
+              tabs={[
+                { id: 'rooms', label: 'Thẻ Phòng', icon: Building2 },
+                { id: 'grid', label: 'Sơ Đồ Giường', icon: LayoutGrid },
+                { id: 'table', label: 'Danh Sách', icon: Table2 },
+                { id: 'analytics', label: 'Lấp Đầy', icon: BarChart3 },
+              ]}
+            />
+
+            <button
+              type="button"
+              onClick={() => setShowUnassignedDock(prev => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                showUnassignedDock
+                  ? 'bg-pri text-white border-pri'
+                  : unassignedWorkersList.length > 0
+                    ? 'tint-wn border-wn/45 text-wn hover:opacity-90'
+                    : 'bg-page border-bdr2 text-tx hover:bg-act'
+              }`}
+            >
+              <UserPlus size={13} />
+              <span>Chờ xếp giường ({unassignedWorkersList.length})</span>
+            </button>
+
+            {view === 'grid' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDragMode(prev => {
+                    const next = !prev;
+                    if (next) toast.info('Đã bật chế độ Kéo–Thả trên sơ đồ chi tiết giường.');
+                    return next;
+                  });
+                }}
+                className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  dragMode
+                    ? 'bg-pri text-white border-pri'
+                    : 'border-bdr2 bg-page text-tx hover:bg-act'
+                }`}
+              >
+                <Move size={13} />
+                <span>{dragMode ? 'Đang Kéo–Thả' : 'Kéo–Thả'}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] sm:text-xs text-mu">
+            <span className="inline-flex items-center gap-1 font-medium text-lnk">Nam</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 font-medium text-pink-tone">Nữ</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 font-medium text-ok">Trống</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 font-medium text-purple-400">Giữ chỗ</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 font-medium text-wn">Bảo trì / Khóa</span>
+          </div>
         </div>
       </div>
 
@@ -2152,9 +2598,56 @@ export default function BedManagementClient() {
           <p className="text-sm text-wn/80">Chạy <code className="font-mono">supabase/bootstrap.sql</code> trong SQL Editor, hoặc thêm phòng ở Cơ Sở Vật Chất — giường sẽ tự sinh.</p>
         </div>
       ) : (
-        <>
-          {/* ─── GRID VIEW — Floor Plan Matrix ─── */}
-          {view === 'grid' && (
+        <div className={showUnassignedDock ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start' : ''}>
+          {showUnassignedDock && (
+            <div className="lg:col-span-3">
+              <UnassignedWorkersDock
+                workers={unassignedWorkersList}
+                pickedWorkerId={pickedWorker?.id || null}
+                onPickWorker={setPickedWorker}
+                onOpenBatchTab={() => {
+                  setShowUnassignedDock(false);
+                  setPickedWorker(null);
+                  setWorkspaceTab('batch');
+                }}
+                onClose={() => {
+                  setShowUnassignedDock(false);
+                  setPickedWorker(null);
+                }}
+              />
+            </div>
+          )}
+
+          <div className={showUnassignedDock ? 'lg:col-span-9 min-w-0' : 'min-w-0'}>
+            {/* ─── COMPACT ROOM OVERVIEW (Default View) ─── */}
+            {view === 'rooms' && (
+              <RoomOverviewBoard
+                roomGroups={roomGroups}
+                roomGenderMap={roomGenderMap}
+                roomLocks={roomLocks}
+                getWorkerForBed={getWorkerForBed}
+                getReservationForBed={getReservationForBed}
+                pickedWorker={pickedWorker}
+                canWriteRoom={(ktx, day) => isAdmin || canWriteBlock(day, ktx)}
+                onQuickAssignWorkerToRoom={handleQuickAssignWorkerToRoom}
+                onQuickAssignWorkerToBed={handleQuickAssignWorkerToBed}
+                onDropWorkerIdOnRoom={handleDropWorkerIdOnRoom}
+                onDropWorkerIdOnBed={handleDropWorkerIdOnBed}
+                onOpenEmptyBedAssign={bed => {
+                  setAssignTarget(bed);
+                  setCandidateSearch('');
+                }}
+                onOpenBedDrawer={bed => setDrawerBed(bed)}
+                onSetRoomGender={handleSetRoomGender}
+                onToggleRoomLock={handleToggleRoomLock}
+                onPrintRoomRoster={handlePrintRoomRoster}
+                onPrintDayRosters={handlePrintDayRosters}
+                busy={busy}
+              />
+            )}
+
+            {/* ─── DETAILED BED MATRIX VIEW ─── */}
+            {view === 'grid' && (
             <div className="space-y-5">
               {roomGroups.length === 0 && (
                 <p className="text-sm text-muted-foreground py-10 text-center">Không có giường nào khớp bộ lọc/tìm kiếm.</p>
@@ -2688,6 +3181,9 @@ export default function BedManagementClient() {
               </div>
             </div>
           )}
+          </div>
+        </div>
+      )}
         </>
       )}
 

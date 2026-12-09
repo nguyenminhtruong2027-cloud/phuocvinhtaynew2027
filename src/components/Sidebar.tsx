@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard, Users, Users2, ChevronLeft, ChevronRight, LogOut, BarChart2,
-  ClipboardList, ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, ShieldAlert, Search, Box, Wrench, Wand2, Database
+  ClipboardList, ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, ShieldAlert, Search, Box, Wrench, Database
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
@@ -41,9 +41,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'nav-report', label: 'Báo Cáo Biến Động', href: '/report-dashboard', icon: BarChart2, group: 'executive' },
   { id: 'nav-shift-handover', label: 'Sổ Giao Ca 24/7', href: '/shift-handover', icon: ClipboardCheck, group: 'executive' },
   { id: 'nav-workers', label: 'Quản Lý Công Nhân', href: '/worker-management', icon: Users, dynamicBadge: true, group: 'residents' },
-  { id: 'nav-batch-assign', label: 'Xếp Phòng Hàng Loạt', href: '/batch-assign', icon: Wand2, group: 'residents' },
+  { id: 'nav-beds', label: 'Phòng & Giường', href: '/bed-management', icon: BedDouble, group: 'residents' },
   { id: 'nav-teams', label: 'Quản Lý Tổ Đội', href: '/teams', icon: Users2, group: 'residents' },
-  { id: 'nav-beds', label: 'Quản Lý Giường', href: '/bed-management', icon: BedDouble, group: 'residents' },
   { id: 'nav-qr', label: 'QR Portal', href: '/qr-portal', icon: QrCode, group: 'residents' },
   { id: 'nav-facilities', label: 'Cơ Sở Vật Chất', href: '/facilities', icon: Building2, group: 'operations' },
   { id: 'nav-ktx-3d', label: 'Bản Đồ 3D KTX', href: '/ktx-3d', icon: Box, group: 'operations' },
@@ -61,6 +60,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   pathname,
   collapsed,
   workerCount,
+  unbeddedCount = 0,
   pendingQrCount = 0,
   pendingMaintenanceCount = 0,
   pendingHandoverCount = 0,
@@ -71,6 +71,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   pathname: string | null;
   collapsed: boolean;
   workerCount: number;
+  unbeddedCount?: number;
   pendingQrCount?: number;
   pendingMaintenanceCount?: number;
   pendingHandoverCount?: number;
@@ -79,11 +80,14 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
 }) {
   const IconComponent = item.icon;
   const isActive = pathname === item.href;
+  const isBedsPending = item.id === 'nav-beds' && unbeddedCount > 0;
   const isQrPending = item.id === 'nav-qr' && pendingQrCount > 0;
   const isMaintPending = item.id === 'nav-maintenance' && pendingMaintenanceCount > 0;
   const isHandoverPending = item.id === 'nav-shift-handover' && pendingHandoverCount > 0;
   const badge = item.dynamicBadge
     ? workerCount
+    : isBedsPending
+    ? unbeddedCount
     : isQrPending
     ? pendingQrCount
     : isMaintPending
@@ -112,7 +116,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
         {badge !== undefined && badge > 0 && (
           <span
             className={`text-[11px] rounded-md px-1.5 py-0.5 font-bold font-mono font-tabular ${
-              isQrPending || isHandoverPending
+              isBedsPending || isQrPending || isHandoverPending
                 ? 'tint-wn text-wn border border-wn/35'
                 : isMaintPending
                 ? 'tint-dgr text-dgr border border-dgr/35'
@@ -174,14 +178,16 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
       {!collapsed && badge !== undefined && badge > 0 && (
         <span
           className={`relative z-10 text-[10.5px] rounded-md px-1.5 py-0.5 font-mono font-tabular font-bold ${
-            isQrPending || isHandoverPending
+            isBedsPending || isQrPending || isHandoverPending
               ? 'tint-wn text-wn border border-wn/35'
               : isMaintPending
               ? 'tint-dgr text-dgr border border-dgr/35'
               : 'bg-bdg/90 text-lnk border border-bdr2'
           }`}
           title={
-            isQrPending
+            isBedsPending
+              ? `${badge} công nhân chưa được xếp giường`
+              : isQrPending
               ? `${badge} hồ sơ QR chờ duyệt`
               : isMaintPending
               ? `${badge} phiếu báo hỏng đang mở`
@@ -196,7 +202,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
       {collapsed && badge !== undefined && badge > 0 && (
         <span
           className={`absolute top-1.5 right-1.5 z-10 w-1.5 h-1.5 rounded-full ${
-            isQrPending || isHandoverPending ? 'bg-wn' : isMaintPending ? 'bg-dgr' : 'bg-pri2'
+            isBedsPending || isQrPending || isHandoverPending ? 'bg-wn' : isMaintPending ? 'bg-dgr' : 'bg-pri2'
           }`}
         />
       )}
@@ -210,7 +216,14 @@ export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const { currentUser, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, signOut } = useAuth();
-  const { workerCount, refreshWorkers, refreshing } = useWorkers();
+  const { workers: allWorkers, workerCount, refreshWorkers, refreshing } = useWorkers();
+  const unbeddedCount = React.useMemo(
+    () =>
+      (allWorkers || []).filter(
+        w => !w.ngayRaKTX && (!(w.day || '').trim() || !(w.phongSo || '').trim() || !(w.giuong || '').trim())
+      ).length,
+    [allWorkers]
+  );
   const [pendingQrCount, setPendingQrCount] = useState(0);
   const [pendingMaintenanceCount, setPendingMaintenanceCount] = useState(0);
   const [pendingHandoverCount, setPendingHandoverCount] = useState(0);
@@ -447,6 +460,7 @@ export default function Sidebar() {
                     pathname={pathname}
                     collapsed={collapsed}
                     workerCount={workerCount}
+                    unbeddedCount={unbeddedCount}
                     pendingQrCount={pendingQrCount}
                     pendingMaintenanceCount={pendingMaintenanceCount}
                     pendingHandoverCount={pendingHandoverCount}
@@ -628,6 +642,7 @@ export default function Sidebar() {
                         pathname={pathname}
                         collapsed={false}
                         workerCount={workerCount}
+                        unbeddedCount={unbeddedCount}
                         pendingQrCount={pendingQrCount}
                         pendingMaintenanceCount={pendingMaintenanceCount}
                         pendingHandoverCount={pendingHandoverCount}

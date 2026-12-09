@@ -44,6 +44,7 @@ export interface SmartAssignOptions {
   extraOccupiedByRoom?: Map<string, number>;
   extraOccupiedBeds?: Map<string, Set<string>>;
   extraAssignedGender?: Map<string, 'male' | 'female'>;
+  lockedRoomKeys?: Set<string>;
 }
 
 function normalizeText(v?: string | null): string {
@@ -107,6 +108,7 @@ export function suggestOptimalRooms(
     extraOccupiedByRoom,
     extraOccupiedBeds,
     extraAssignedGender,
+    lockedRoomKeys,
   } = options;
 
   const targetGender = toRoomGenderBucket(target.gioiTinh);
@@ -166,6 +168,10 @@ export function suggestOptimalRooms(
 
     const normKey = `${ktx}||${day}||${normRoom}`;
     const rawKey = `${ktx}||${day}||${rawRoom}`;
+
+    if (lockedRoomKeys && (lockedRoomKeys.has(normKey) || lockedRoomKeys.has(rawKey))) {
+      continue;
+    }
 
     const rawCap = Number(fac.giuong);
     const capacity = Number.isFinite(rawCap) && rawCap >= 0 ? Math.floor(rawCap) : 0;
@@ -324,6 +330,11 @@ export interface BatchSmartAssignOptions {
   preferEmptyRooms?: boolean;
   strictAvoidIssues?: boolean;
   manualRoomOverrides?: Record<string, { ktx: string; day: string; room: string }>;
+  lockedRoomKeys?: Set<string>;
+  /** Explicit pinned target rooms (filled in listed order before/instead of auto-search). */
+  directTargetRooms?: Array<{ ktx: string; day: string; room: string }>;
+  /** When true and directTargetRooms is non-empty, never spill into non-pinned rooms. */
+  strictDirectTargetOnly?: boolean;
 }
 
 /**
@@ -414,7 +425,48 @@ export function planBatchSmartAssignments(
       }
     }
 
-    if (!chosen) {
+    if (!chosen && options.directTargetRooms && options.directTargetRooms.length > 0) {
+      for (const pinned of options.directTargetRooms) {
+        const pinnedFac = facilities.filter(
+          f =>
+            f.ktx.trim() === pinned.ktx.trim() &&
+            f.day.trim() === pinned.day.trim() &&
+            normalizeRoomLabel(f.phong_khu_vuc) === normalizeRoomLabel(pinned.room)
+        );
+        if (pinnedFac.length === 0) continue;
+        const pinnedCandidates = suggestOptimalRooms(
+          {
+            id: item.id,
+            gioiTinh: item.gioiTinh,
+            donVi: item.donVi,
+            tieuDoan: item.tieuDoan,
+            ktx: pinned.ktx,
+          },
+          virtualWorkers,
+          pinnedFac,
+          roomGenderMap,
+          {
+            preferPhase1: false,
+            limit: 1,
+            strictAvoidIssues: false,
+            extraOccupiedByRoom,
+            extraOccupiedBeds,
+            extraAssignedGender,
+            lockedRoomKeys: options.lockedRoomKeys,
+          }
+        );
+        if (pinnedCandidates[0]) {
+          chosen = {
+            ...pinnedCandidates[0],
+            reasons: ['Phòng chỉ định trực tiếp', ...pinnedCandidates[0].reasons.filter(r => r !== 'Ưu tiên GĐ 1 (Dãy 1–3)')],
+          };
+          isManual = true;
+          break;
+        }
+      }
+    }
+
+    if (!chosen && !(options.strictDirectTargetOnly && options.directTargetRooms && options.directTargetRooms.length > 0)) {
       const suggestions = suggestOptimalRooms(
         {
           id: item.id,
@@ -436,6 +488,7 @@ export function planBatchSmartAssignments(
           extraOccupiedByRoom,
           extraOccupiedBeds,
           extraAssignedGender,
+          lockedRoomKeys: options.lockedRoomKeys,
         }
       );
       chosen = suggestions[0] || null;
