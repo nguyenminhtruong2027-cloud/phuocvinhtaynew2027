@@ -23,6 +23,9 @@ import {
   ExternalLink,
   AlertTriangle,
   ShieldAlert,
+  Plus,
+  Image as ImageIcon,
+  MessageSquare,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
@@ -34,8 +37,11 @@ import { getVNDateString } from '@/lib/vnDate';
 import {
   DISCIPLINE_SEVERITY_META,
   type DisciplineRecord,
+  countPriorViolationsForRecord,
   extractDisciplineMeta,
   fetchWorkerDisciplines,
+  formatDisciplineZaloMessage,
+  getDefenseDeadlineInfo,
 } from '@/lib/disciplineService';
 import { printDisciplineReportA4 } from '@/lib/disciplinePrint';
 import {
@@ -1199,17 +1205,35 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    router.push('/shift-handover?tab=security');
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg hover:bg-act border border-bdr2 text-[11px] font-semibold text-tx transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <ExternalLink size={11} />
-                  <span>Mở An Ninh &amp; Kỷ Luật</span>
-                </button>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      router.push(`/shift-handover?tab=security&recordWorker=${encodeURIComponent(w.id)}`);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pri text-white text-[11px] font-bold hover:opacity-95 transition-opacity whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus size={12} />
+                    <span>Lập biên bản</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = (w.cccd || w.soCCCD || w.hoVaTen || '').trim();
+                      onClose();
+                      router.push(
+                        q
+                          ? `/shift-handover?tab=security&search=${encodeURIComponent(q)}`
+                          : '/shift-handover?tab=security'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg hover:bg-act border border-bdr2 text-[11px] font-semibold text-tx transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <ExternalLink size={11} />
+                    <span>Xem tất cả</span>
+                  </button>
+                </div>
               </div>
 
               {loadingDisciplines ? (
@@ -1225,6 +1249,9 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                 <div className="divide-y divide-bdr border border-bdr rounded-xl overflow-hidden">
                   {workerDisciplines.slice(0, 6).map(rec => {
                     const meta = extractDisciplineMeta(rec);
+                    const priorCount = countPriorViolationsForRecord(workerDisciplines, rec);
+                    const deadline = getDefenseDeadlineInfo(rec);
+                    const photoCount = meta.evidencePhotos.length;
                     const sev = DISCIPLINE_SEVERITY_META[rec.severity];
                     const sevTextClass =
                       sev?.tone === 'rose'
@@ -1247,29 +1274,57 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                                 {meta.ruleCode}
                               </span>
                             )}
-                            {meta.repeatCount > 0 && (
+                            {priorCount > 0 && (
                               <span className="font-bold text-dgr">
-                                · Tái phạm (lần {meta.repeatCount + 1})
+                                · Tái phạm (lần {priorCount + 1})
+                              </span>
+                            )}
+                            {photoCount > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-lnk font-semibold">
+                                · <ImageIcon size={10} /> {photoCount} ảnh
                               </span>
                             )}
                             <span className="text-mu">
                               · {rec.status === 'resolved' ? 'Đã xử lý' : 'Đang theo dõi'}
                             </span>
+                            {deadline?.isOverdue && (
+                              <span className="font-bold text-dgr">· {deadline.label}</span>
+                            )}
                           </div>
                           <p className="font-semibold text-tx leading-snug">{rec.title}</p>
                           {rec.action_taken && (
                             <p className="text-[11px] text-mu line-clamp-1">Xử lý: {rec.action_taken}</p>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => printDisciplineReportA4(rec, meta.repeatCount)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-semibold text-tx hover:bg-act transition-colors cursor-pointer shrink-0 self-end sm:self-center whitespace-nowrap"
-                          title="In Biên bản vi phạm A4"
-                        >
-                          <Printer size={12} />
-                          <span>In A4</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(
+                                  formatDisciplineZaloMessage(rec, priorCount)
+                                );
+                                toast.success('Đã sao chép mẫu báo cáo Zalo');
+                              } catch {
+                                toast.error('Không thể sao chép vào bộ nhớ tạm');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-semibold text-lnk hover:bg-act transition-colors cursor-pointer whitespace-nowrap"
+                            title="Sao chép báo cáo nhanh gửi Zalo"
+                          >
+                            <MessageSquare size={11} />
+                            <span>Zalo</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => printDisciplineReportA4(rec, priorCount)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-semibold text-tx hover:bg-act transition-colors cursor-pointer whitespace-nowrap"
+                            title="In Biên bản vi phạm A4"
+                          >
+                            <Printer size={12} />
+                            <span>In A4</span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })}

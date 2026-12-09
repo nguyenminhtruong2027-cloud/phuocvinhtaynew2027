@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   ShieldAlert,
   Ban,
@@ -24,6 +25,10 @@ import {
   Printer,
   AlertCircle,
   Scale,
+  Pencil,
+  Camera,
+  MessageSquare,
+  Clock,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -53,6 +58,8 @@ import RegulationLookupTab from './RegulationLookupTab';
 import {
   analyzeRepeatOffense,
   BlacklistRecord,
+  compressDisciplinePhoto,
+  countPriorViolationsForRecord,
   createDisciplineRecord,
   deleteDisciplineRecord,
   detectGhostWorkers,
@@ -64,10 +71,13 @@ import {
   extractDisciplineMeta,
   fetchBlacklist,
   fetchDisciplines,
+  formatDisciplineZaloMessage,
+  getDefenseDeadlineInfo,
   GhostWorkerCandidate,
   isBlacklistRecordEffective,
   addToBlacklist,
   revokeBlacklistRecord,
+  updateDisciplineRecord,
   updateDisciplineStatus,
 } from '@/lib/disciplineService';
 
@@ -97,12 +107,14 @@ const EMPTY_DISC_FORM = () => ({
   rule_title: '',
   witness_name: '',
   refused_to_sign: false,
+  evidence_photos: [] as string[],
   alsoBlacklist: false,
   blacklistSeverity: 'permanent' as 'permanent' | 'temporary',
   banned_until: '',
 });
 
 export default function SecurityDisciplineClient() {
+  const searchParams = useSearchParams();
   const { currentUser, isAdmin, isTechnician } = useAuth();
   const { addLog } = useAudit();
   const { workers } = useWorkers();
@@ -124,7 +136,7 @@ export default function SecurityDisciplineClient() {
   const [searchQuery, setSearchQuery] = useState('');
   const [severityFilter, setSeverityFilter] = useState<'all' | DisciplineSeverity>('all');
   const [ruleGroupFilter, setRuleGroupFilter] = useState<'all' | RegulationGroup>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved' | 'overdue'>('all');
   const [blacklistView, setBlacklistView] = useState<'active' | 'all'>('active');
 
   // Ghost worker detector state
@@ -137,18 +149,23 @@ export default function SecurityDisciplineClient() {
     latestSessionDate: null,
   });
 
-  // Modals
+  // Modals & Lightbox
   const [showDisciplineModal, setShowDisciplineModal] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<DisciplineRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DisciplineRecord | null>(null);
+  const [photoLightbox, setPhotoLightbox] = useState<{ photos: string[]; index: number; title: string } | null>(null);
   const [showBlacklistModal, setShowBlacklistModal] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<BlacklistRecord | null>(null);
   const [revokeNote, setRevokeNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Discipline form state
   const [workerPickerQuery, setWorkerPickerQuery] = useState('');
   const [rulePickerQuery, setRulePickerQuery] = useState('');
   const [rulePickerKtxOnly, setRulePickerKtxOnly] = useState(true);
   const [discForm, setDiscForm] = useState(EMPTY_DISC_FORM);
+  const handledDeepLinkRef = useRef<string>('');
 
   const {
     hasDraft: hasDiscDraft,
@@ -156,10 +173,12 @@ export default function SecurityDisciplineClient() {
     saveDraft: saveDiscDraft,
     consumeDraft: consumeDiscDraft,
     clearDraft: clearDiscDraft,
-  } = useFormDraft<typeof discForm>('security_discipline_create', { enabled: showDisciplineModal });
+  } = useFormDraft<typeof discForm>('security_discipline_create', {
+    enabled: showDisciplineModal && !editingRecord,
+  });
 
   useEffect(() => {
-    if (!showDisciplineModal) return;
+    if (!showDisciplineModal || editingRecord) return;
     const hasContent = Boolean(
       discForm.ho_va_ten.trim() ||
         discForm.cccd.trim() ||
@@ -170,7 +189,18 @@ export default function SecurityDisciplineClient() {
     );
     if (!hasContent) return;
     saveDiscDraft(discForm);
-  }, [showDisciplineModal, discForm, saveDiscDraft]);
+  }, [showDisciplineModal, editingRecord, discForm, saveDiscDraft]);
+
+  const syncSecurityCache = useCallback(
+    (nextDisciplines: DisciplineRecord[], nextBlacklist: BlacklistRecord[], nextMissing = tableMissing) => {
+      setCachedData(CACHE_KEYS.SECURITY_BUNDLE, {
+        disciplines: nextDisciplines,
+        blacklist: nextBlacklist,
+        tableMissing: nextMissing,
+      });
+    },
+    [tableMissing]
+  );
 
   // Blacklist form state
   const [blForm, setBlForm] = useState({
@@ -216,6 +246,53 @@ export default function SecurityDisciplineClient() {
     const hasWarm = Boolean(getCachedData(CACHE_KEYS.SECURITY_BUNDLE));
     void loadData(hasWarm);
   }, [loadData]);
+
+  // Handle deep links from WorkerDetailModal: ?search=... or ?recordWorker={id}
+  useEffect(() => {
+    const qSearch = (searchParams?.get('search') || '').trim();
+    const recordWorkerId = (searchParams?.get('recordWorker') || '').trim();
+    const linkKey = `${qSearch}|${recordWorkerId}`;
+    if (!qSearch && !recordWorkerId) return;
+
+    if (qSearch && handledDeepLinkRef.current !== linkKey) {
+      setActiveTab('disciplines');
+      setSearchQuery(qSearch);
+      if (!recordWorkerId) {
+        handledDeepLinkRef.current = linkKey;
+      }
+    }
+
+    if (recordWorkerId && workers.length > 0 && handledDeepLinkRef.current !== linkKey) {
+      const targetWorker = workers.find(w => w.id === recordWorkerId);
+      if (targetWorker) {
+        handledDeepLinkRef.current = linkKey;
+        setActiveTab('disciplines');
+        setEditingRecord(null);
+        setWorkerPickerQuery('');
+        setRulePickerQuery('');
+        setDiscForm({
+          ...EMPTY_DISC_FORM(),
+          worker_id: targetWorker.id,
+          ho_va_ten: targetWorker.hoVaTen,
+          ma_nv: targetWorker.maNV || '',
+          cccd: targetWorker.cccd || targetWorker.soCCCD || '',
+          so_dien_thoai: targetWorker.soDienThoai || '',
+          don_vi: targetWorker.donVi || '',
+          ktx: targetWorker.ktx || '',
+          day: targetWorker.day || '',
+          phong_so: targetWorker.phongSo || '',
+        });
+        setShowDisciplineModal(true);
+        if (typeof window !== 'undefined') {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('recordWorker');
+            window.history.replaceState(null, '', url.toString());
+          } catch {}
+        }
+      }
+    }
+  }, [searchParams, workers]);
 
   const runGhostScan = useCallback(
     async (threshold = ghostThreshold) => {
@@ -290,42 +367,160 @@ export default function SecurityDisciplineClient() {
     [selectedRegulationSit, discForm.rule_article_id]
   );
 
+  const openCreateDisciplineModal = () => {
+    setEditingRecord(null);
+    setWorkerPickerQuery('');
+    setRulePickerQuery('');
+    setDiscForm(EMPTY_DISC_FORM());
+    setShowDisciplineModal(true);
+  };
+
+  const openEditDisciplineModal = (rec: DisciplineRecord) => {
+    const meta = extractDisciplineMeta(rec);
+    setEditingRecord(rec);
+    setWorkerPickerQuery('');
+    setRulePickerQuery('');
+    setDiscForm({
+      worker_id: rec.worker_id || '',
+      ho_va_ten: rec.ho_va_ten || '',
+      ma_nv: rec.ma_nv || '',
+      cccd: rec.cccd || '',
+      so_dien_thoai: rec.so_dien_thoai || '',
+      don_vi: rec.don_vi || '',
+      ktx: rec.ktx || '',
+      day: rec.day || '',
+      phong_so: rec.phong_so || '',
+      category: rec.category,
+      severity: rec.severity,
+      title: rec.title || '',
+      description: meta.cleanDescription || '',
+      action_taken: rec.action_taken || '',
+      incident_date: rec.incident_date || getVNDateString(),
+      rule_code: meta.ruleCode || '',
+      rule_group: meta.ruleGroup,
+      rule_article_id: meta.ruleArticleId || '',
+      rule_title: meta.ruleTitle || '',
+      witness_name: meta.witnessName || '',
+      refused_to_sign: meta.refusedToSign,
+      evidence_photos: meta.evidencePhotos || [],
+      alsoBlacklist: false,
+      blacklistSeverity: 'permanent',
+      banned_until: '',
+    });
+    setShowDisciplineModal(true);
+  };
+
+  const closeDisciplineModal = () => {
+    setShowDisciplineModal(false);
+    setEditingRecord(null);
+    setWorkerPickerQuery('');
+    setRulePickerQuery('');
+  };
+
+  const handleUploadEvidencePhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    const remainingSlots = Math.max(0, 3 - discForm.evidence_photos.length);
+    if (remainingSlots === 0) {
+      toast.warning('Mỗi biên bản đính kèm tối đa 3 ảnh hiện trường.');
+      return;
+    }
+    const chosen = files.slice(0, remainingSlots);
+    setUploadingPhoto(true);
+    try {
+      const compressed: string[] = [];
+      for (const file of chosen) {
+        if (!file.type.startsWith('image/')) continue;
+        const dataUrl = await compressDisciplinePhoto(file);
+        compressed.push(dataUrl);
+      }
+      if (compressed.length > 0) {
+        setDiscForm(prev => ({
+          ...prev,
+          evidence_photos: [...prev.evidence_photos, ...compressed].slice(0, 3),
+        }));
+        toast.success(`Đã đính kèm ${compressed.length} ảnh hiện trường (đã nén nhẹ).`);
+      }
+    } catch {
+      toast.error('Không thể xử lý ảnh đính kèm. Vui lòng thử ảnh khác.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleCopyZaloReport = async (rec: DisciplineRecord) => {
+    const prior = countPriorViolationsForRecord(disciplines, rec);
+    const text = formatDisciplineZaloMessage(rec, prior);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Đã chép mẫu biên bản Zalo sẵn sàng gửi Ban chỉ huy / Tổ trưởng.');
+    } catch {
+      toast.error('Không thể sao chép tự động vào bộ nhớ tạm.');
+    }
+  };
+
   const applyRegulationSituation = useCallback(
     (sit: FlattenedRegulationSituation, openModal = false) => {
       const compactSummary =
         sit.situation.text.length > 96
           ? `${sit.situation.text.slice(0, 93).trim()}...`
           : sit.situation.text;
-      setDiscForm(prev => ({
-        ...prev,
-        rule_code: sit.code,
-        rule_group: sit.article.group,
-        rule_article_id: sit.article.id,
-        rule_title: sit.article.title,
-        category: sit.article.defaultCategory,
-        severity: sit.article.defaultSeverity,
-        title: `[#${sit.situation.num}] ${compactSummary}`,
-        description: prev.description.trim() ? prev.description : sit.situation.text,
-        action_taken: sit.article.firstOffensePenalty,
-        alsoBlacklist: sit.article.suggestBlacklist ? true : prev.alsoBlacklist,
-      }));
-      setRulePickerQuery('');
+
       if (openModal) {
+        // Fresh form when starting from Regulation Lookup tab so previous unsaved worker info never leaks in
+        setEditingRecord(null);
+        setWorkerPickerQuery('');
+        setRulePickerQuery('');
+        setDiscForm({
+          ...EMPTY_DISC_FORM(),
+          rule_code: sit.code,
+          rule_group: sit.article.group,
+          rule_article_id: sit.article.id,
+          rule_title: sit.article.title,
+          category: sit.article.defaultCategory,
+          severity: sit.article.defaultSeverity,
+          title: `[#${sit.situation.num}] ${compactSummary}`,
+          description: sit.situation.text,
+          action_taken: sit.article.firstOffensePenalty,
+          alsoBlacklist: Boolean(sit.article.suggestBlacklist),
+        });
         setShowDisciplineModal(true);
+        return;
       }
+
+      setDiscForm(prev => {
+        const prevSit = findSituationByCode(prev.rule_code);
+        const shouldReplaceDesc =
+          !prev.description.trim() ||
+          Boolean(prevSit && prev.description.trim() === prevSit.situation.text.trim());
+        return {
+          ...prev,
+          rule_code: sit.code,
+          rule_group: sit.article.group,
+          rule_article_id: sit.article.id,
+          rule_title: sit.article.title,
+          category: sit.article.defaultCategory,
+          severity: sit.article.defaultSeverity,
+          title: `[#${sit.situation.num}] ${compactSummary}`,
+          description: shouldReplaceDesc ? sit.situation.text : prev.description,
+          action_taken: sit.article.firstOffensePenalty,
+          alsoBlacklist: sit.article.suggestBlacklist ? true : prev.alsoBlacklist,
+        };
+      });
+      setRulePickerQuery('');
     },
     []
   );
 
-  const liveRepeatAnalysis = useMemo(
-    () =>
-      analyzeRepeatOffense(disciplines, discForm, {
-        articleId: discForm.rule_article_id || discForm.rule_code,
-        ruleGroup: discForm.rule_group,
-        repeatOffensePenalty: selectedRegulationArticle?.repeatOffensePenalty,
-      }),
-    [disciplines, discForm, selectedRegulationArticle]
-  );
+  const liveRepeatAnalysis = useMemo(() => {
+    const pool = editingRecord ? disciplines.filter(d => d.id !== editingRecord.id) : disciplines;
+    return analyzeRepeatOffense(pool, discForm, {
+      articleId: discForm.rule_article_id || discForm.rule_code,
+      ruleGroup: discForm.rule_group,
+      repeatOffensePenalty: selectedRegulationArticle?.repeatOffensePenalty,
+    });
+  }, [disciplines, editingRecord, discForm, selectedRegulationArticle]);
 
   const handleApplyEscalation = () => {
     if (!liveRepeatAnalysis.isRepeat) return;
@@ -343,31 +538,48 @@ export default function SecurityDisciplineClient() {
     [blacklist]
   );
 
-  // KPI metrics
+  // KPI metrics + Group 1/2/3 & 10-day defense deadline stats
   const kpis = useMemo(() => {
-    const openCount = disciplines.filter(d => d.status === 'open').length;
-    const expulsionCount = disciplines.filter(d => d.severity === 'expulsion').length;
+    let openCount = 0;
+    let expulsionCount = 0;
+    let overdueDefenseCount = 0;
+    let g1 = 0;
+    let g2 = 0;
+    let g3 = 0;
     const contractorCounts = new Map<string, number>();
+
     disciplines.forEach(d => {
-      const u = (d.don_vi || '').trim();
-      if (!u) return;
-      contractorCounts.set(u, (contractorCounts.get(u) || 0) + 1);
-    });
-    let topContractor = 'Chưa có';
-    let topCount = 0;
-    contractorCounts.forEach((c, name) => {
-      if (c > topCount) {
-        topCount = c;
-        topContractor = name;
+      if (d.status === 'open') {
+        openCount++;
+        const dl = getDefenseDeadlineInfo(d);
+        if (dl?.isOverdue) overdueDefenseCount++;
       }
+      if (d.severity === 'expulsion') expulsionCount++;
+      const meta = extractDisciplineMeta(d);
+      if (meta.ruleGroup === 1) g1++;
+      else if (meta.ruleGroup === 2) g2++;
+      else if (meta.ruleGroup === 3) g3++;
+
+      const u = (d.don_vi || '').trim();
+      if (u) contractorCounts.set(u, (contractorCounts.get(u) || 0) + 1);
     });
+
+    const topContractors = Array.from(contractorCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3);
+
     return {
       totalDisciplines: disciplines.length,
       openCount,
       expulsionCount,
+      overdueDefenseCount,
+      g1,
+      g2,
+      g3,
       activeBlacklist: activeBlacklistList.length,
-      topContractor,
-      topCount,
+      topContractor: topContractors[0]?.[0] || 'Chưa có',
+      topCount: topContractors[0]?.[1] || 0,
+      topContractors,
     };
   }, [disciplines, activeBlacklistList]);
 
@@ -377,7 +589,11 @@ export default function SecurityDisciplineClient() {
       const meta = extractDisciplineMeta(d);
       if (severityFilter !== 'all' && d.severity !== severityFilter) return false;
       if (ruleGroupFilter !== 'all' && meta.ruleGroup !== ruleGroupFilter) return false;
-      if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+      if (statusFilter === 'overdue') {
+        if (d.status !== 'open' || !getDefenseDeadlineInfo(d)?.isOverdue) return false;
+      } else if (statusFilter !== 'all' && d.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         d.ho_va_ten.toLowerCase().includes(q) ||
@@ -414,7 +630,7 @@ export default function SecurityDisciplineClient() {
       toast.error('Vui lòng nhập Họ tên công nhân và Tóm tắt vụ việc.');
       return;
     }
-    if (discForm.alsoBlacklist && !discForm.cccd.trim()) {
+    if (!editingRecord && discForm.alsoBlacklist && !discForm.cccd.trim()) {
       toast.error('Cần có số CCCD để đưa công nhân vào Danh sách Đen.');
       return;
     }
@@ -423,6 +639,55 @@ export default function SecurityDisciplineClient() {
     try {
       const actorName = currentUser?.name || currentUser?.email || 'Ban Quản Lý';
       const actorEmail = currentUser?.email || '';
+
+      if (editingRecord) {
+        const res = await updateDisciplineRecord(editingRecord.id, {
+          worker_id: discForm.worker_id || null,
+          ho_va_ten: discForm.ho_va_ten,
+          ma_nv: discForm.ma_nv,
+          cccd: discForm.cccd,
+          so_dien_thoai: discForm.so_dien_thoai,
+          don_vi: discForm.don_vi,
+          ktx: discForm.ktx,
+          day: discForm.day,
+          phong_so: discForm.phong_so,
+          category: discForm.category,
+          severity: discForm.severity,
+          title: discForm.title,
+          description: discForm.description,
+          action_taken: discForm.action_taken,
+          incident_date: discForm.incident_date,
+          rule_code: discForm.rule_code || null,
+          rule_group: discForm.rule_group,
+          rule_article_id: discForm.rule_article_id || null,
+          rule_title: discForm.rule_title || null,
+          repeat_count: editingRecord.repeat_count ?? liveRepeatAnalysis.totalPriorCount,
+          witness_name: discForm.witness_name || null,
+          refused_to_sign: discForm.refused_to_sign,
+          evidence_photos: discForm.evidence_photos,
+        });
+
+        if (!res.record) {
+          toast.error(res.error || 'Không thể cập nhật biên bản vi phạm.');
+          return;
+        }
+
+        const nextDisciplines = disciplines.map(d => (d.id === editingRecord.id ? res.record! : d));
+        setDisciplines(nextDisciplines);
+        syncSecurityCache(nextDisciplines, blacklist);
+        addLog(
+          actorEmail || actorName,
+          'DISCIPLINE_UPDATE',
+          `Cập nhật biên bản vi phạm (${DISCIPLINE_SEVERITY_META[discForm.severity].label}${
+            discForm.rule_code ? ` · ${discForm.rule_code}` : ''
+          }): ${discForm.ho_va_ten} — ${discForm.title}`
+        );
+        toast.success('Đã cập nhật biên bản vi phạm.');
+        closeDisciplineModal();
+        setDiscForm(EMPTY_DISC_FORM());
+        return;
+      }
+
       const res = await createDisciplineRecord({
         worker_id: discForm.worker_id || null,
         ho_va_ten: discForm.ho_va_ten,
@@ -448,6 +713,7 @@ export default function SecurityDisciplineClient() {
         repeat_count: liveRepeatAnalysis.totalPriorCount,
         witness_name: discForm.witness_name || null,
         refused_to_sign: discForm.refused_to_sign,
+        evidence_photos: discForm.evidence_photos,
       });
 
       if (!res.record) {
@@ -455,7 +721,9 @@ export default function SecurityDisciplineClient() {
         return;
       }
 
-      setDisciplines(prev => [res.record!, ...prev]);
+      const nextDisciplines = [res.record!, ...disciplines];
+      let nextBlacklist = blacklist;
+      setDisciplines(nextDisciplines);
       addLog(
         actorEmail || actorName,
         'DISCIPLINE_CREATE',
@@ -479,7 +747,8 @@ export default function SecurityDisciplineClient() {
           banned_by_email: actorEmail,
         });
         if (blRes.record) {
-          setBlacklist(prev => [blRes.record!, ...prev]);
+          nextBlacklist = [blRes.record!, ...blacklist];
+          setBlacklist(nextBlacklist);
           addLog(
             actorEmail || actorName,
             'BLACKLIST_ADD',
@@ -488,14 +757,15 @@ export default function SecurityDisciplineClient() {
         }
       }
 
+      syncSecurityCache(nextDisciplines, nextBlacklist);
+
       toast.success(
         discForm.alsoBlacklist
           ? 'Đã lưu biên bản vi phạm và kích hoạt chốt chặn Danh sách Đen.'
           : 'Đã ghi nhận biên bản vi phạm nội quy.'
       );
       clearDiscDraft();
-      setShowDisciplineModal(false);
-      setRulePickerQuery('');
+      closeDisciplineModal();
       setDiscForm(EMPTY_DISC_FORM());
     } finally {
       setSubmitting(false);
@@ -527,7 +797,9 @@ export default function SecurityDisciplineClient() {
         toast.error(res.error || 'Không thể thêm vào Danh sách Đen.');
         return;
       }
-      setBlacklist(prev => [res.record!, ...prev]);
+      const nextBlacklist = [res.record!, ...blacklist];
+      setBlacklist(nextBlacklist);
+      syncSecurityCache(disciplines, nextBlacklist);
       addLog(
         actorEmail || actorName,
         'BLACKLIST_ADD',
@@ -563,19 +835,19 @@ export default function SecurityDisciplineClient() {
         toast.error(res.error || 'Không thể gỡ lệnh cấm.');
         return;
       }
-      setBlacklist(prev =>
-        prev.map(b =>
-          b.id === revokeTarget.id
-            ? {
-                ...b,
-                is_active: false,
-                revoked_by: actorName,
-                revoked_at: new Date().toISOString(),
-                revoke_note: revokeNote || 'Gỡ lệnh hạn chế',
-              }
-            : b
-        )
+      const nextBlacklist = blacklist.map(b =>
+        b.id === revokeTarget.id
+          ? {
+              ...b,
+              is_active: false,
+              revoked_by: actorName,
+              revoked_at: new Date().toISOString(),
+              revoke_note: revokeNote || 'Gỡ lệnh hạn chế',
+            }
+          : b
       );
+      setBlacklist(nextBlacklist);
+      syncSecurityCache(disciplines, nextBlacklist);
       addLog(
         currentUser?.email || actorName,
         'BLACKLIST_REVOKE',
@@ -590,25 +862,40 @@ export default function SecurityDisciplineClient() {
   };
 
   const handleToggleDisciplineStatus = async (rec: DisciplineRecord) => {
-    const nextStatus = rec.status === 'open' ? 'resolved' : 'open';
+    const nextStatus: DisciplineRecord['status'] = rec.status === 'open' ? 'resolved' : 'open';
     const res = await updateDisciplineStatus(rec.id, nextStatus);
     if (!res.ok) {
       toast.error(res.error || 'Không thể cập nhật trạng thái.');
       return;
     }
-    setDisciplines(prev => prev.map(d => (d.id === rec.id ? { ...d, status: nextStatus } : d)));
+    const nextDisciplines = disciplines.map(d => (d.id === rec.id ? { ...d, status: nextStatus } : d));
+    setDisciplines(nextDisciplines);
+    syncSecurityCache(nextDisciplines, blacklist);
     toast.success(nextStatus === 'resolved' ? 'Đã đánh dấu xử lý xong.' : 'Đã mở lại theo dõi.');
   };
 
-  const handleDeleteDiscipline = async (rec: DisciplineRecord) => {
-    if (!isAdmin) return;
-    const res = await deleteDisciplineRecord(rec.id);
-    if (!res.ok) {
-      toast.error(res.error || 'Không thể xóa biên bản.');
-      return;
+  const handleConfirmDeleteDiscipline = async () => {
+    if (!isAdmin || !deleteTarget) return;
+    setSubmitting(true);
+    try {
+      const res = await deleteDisciplineRecord(deleteTarget.id);
+      if (!res.ok) {
+        toast.error(res.error || 'Không thể xóa biên bản.');
+        return;
+      }
+      const nextDisciplines = disciplines.filter(d => d.id !== deleteTarget.id);
+      setDisciplines(nextDisciplines);
+      syncSecurityCache(nextDisciplines, blacklist);
+      addLog(
+        currentUser?.email || currentUser?.name || 'Admin',
+        'DISCIPLINE_DELETE',
+        `Xóa biên bản vi phạm (${deleteTarget.incident_date}): ${deleteTarget.ho_va_ten} — ${deleteTarget.title}`
+      );
+      toast.success('Đã xóa bản ghi vi phạm.');
+      setDeleteTarget(null);
+    } finally {
+      setSubmitting(false);
     }
-    setDisciplines(prev => prev.filter(d => d.id !== rec.id));
-    toast.success('Đã xóa bản ghi vi phạm.');
   };
 
   const handleExportCurrentTab = () => {
@@ -738,7 +1025,7 @@ export default function SecurityDisciplineClient() {
           </button>
           <button
             type="button"
-            onClick={() => setShowDisciplineModal(true)}
+            onClick={openCreateDisciplineModal}
             className="btn-glow-primary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Plus size={14} />
@@ -774,15 +1061,36 @@ export default function SecurityDisciplineClient() {
         </div>
       )}
 
-      {/* KPI Summary Strip */}
+      {/* KPI Summary Strip + Group 1/2/3 & 10-Day Defense Tracking */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="surface-elevated rounded-2xl p-4">
           <p className="text-[11px] font-semibold text-mu uppercase tracking-wider">Tổng hồ sơ vi phạm</p>
           <p className="text-2xl font-extrabold text-tx font-tabular mt-1">{kpis.totalDisciplines}</p>
-          <p className="text-xs text-mu mt-1">
-            Đang theo dõi: <span className="font-semibold text-wn font-tabular">{kpis.openCount}</span> · Buộc rời:{' '}
-            <span className="font-semibold text-dgr font-tabular">{kpis.expulsionCount}</span>
+          <p className="text-xs text-mu mt-1 font-tabular">
+            <span className="font-semibold text-dgr">N1: {kpis.g1}</span> ·{' '}
+            <span className="font-semibold text-wn">N2: {kpis.g2}</span> ·{' '}
+            <span className="font-semibold text-lnk">N3: {kpis.g3}</span>
           </p>
+        </div>
+        <div className="surface-elevated rounded-2xl p-4">
+          <p className="text-[11px] font-semibold text-mu uppercase tracking-wider">Theo dõi & Hạn 10 ngày</p>
+          <p className="text-2xl font-extrabold text-wn font-tabular mt-1">{kpis.openCount}</p>
+          <div className="text-xs text-mu mt-1 font-tabular flex flex-wrap items-center gap-x-1.5">
+            {kpis.overdueDefenseCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('disciplines');
+                  setStatusFilter('overdue');
+                }}
+                className="font-bold text-dgr hover:underline cursor-pointer text-left"
+              >
+                Quá 10 ngày: {kpis.overdueDefenseCount} hồ sơ →
+              </button>
+            ) : (
+              <span>Chưa quá hạn bào chữa · Buộc rời: {kpis.expulsionCount}</span>
+            )}
+          </div>
         </div>
         <div className="surface-elevated rounded-2xl p-4">
           <p className="text-[11px] font-semibold text-mu uppercase tracking-wider">Danh sách Đen hiệu lực</p>
@@ -790,24 +1098,30 @@ export default function SecurityDisciplineClient() {
           <p className="text-xs text-mu mt-1">Tự động chặn tại QR · Duyệt hồ sơ · Excel</p>
         </div>
         <div className="surface-elevated rounded-2xl p-4">
-          <p className="text-[11px] font-semibold text-mu uppercase tracking-wider">Nhà thầu vi phạm nhiều</p>
-          <p className="text-base font-extrabold text-tx truncate mt-1.5" title={kpis.topContractor}>
-            {kpis.topContractor}
-          </p>
-          <p className="text-xs text-mu mt-1">
-            {kpis.topCount > 0 ? `${kpis.topCount} biên bản ghi nhận` : 'Chưa có thống kê'}
-          </p>
-        </div>
-        <div className="surface-elevated rounded-2xl p-4">
-          <p className="text-[11px] font-semibold text-mu uppercase tracking-wider">Rà soát công nhân ảo</p>
-          <p className="text-2xl font-extrabold text-tx font-tabular mt-1">
-            {ghostLoaded ? ghostCandidates.length : '—'}
-          </p>
-          <p className="text-xs text-mu mt-1">
-            {ghostLoaded
-              ? `Quét từ ${ghostMeta.sessionsAnalyzed} phiên điểm danh`
-              : 'Mở tab Quét công nhân ảo để rà soát'}
-          </p>
+          <p className="text-[11px] font-semibold text-mu uppercase tracking-wider">Top nhà thầu vi phạm</p>
+          {kpis.topContractors.length > 0 ? (
+            <div className="mt-1.5 space-y-0.5 text-xs">
+              {kpis.topContractors.map(([name, cnt], idx) => (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('disciplines');
+                    setSearchQuery(name);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 text-left hover:text-lnk transition-colors cursor-pointer"
+                  title={`Lọc biên bản của ${name}`}
+                >
+                  <span className={`truncate ${idx === 0 ? 'font-bold text-tx' : 'text-mu'}`}>
+                    {idx + 1}. {name}
+                  </span>
+                  <span className="font-mono font-bold font-tabular text-tx shrink-0">{cnt}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-mu mt-2">Chưa có thống kê nhà thầu</p>
+          )}
         </div>
       </div>
 
@@ -869,11 +1183,12 @@ export default function SecurityDisciplineClient() {
                 </select>
                 <select
                   value={statusFilter}
-                  onChange={e => setStatusFilter(e.target.value as 'all' | 'open' | 'resolved')}
+                  onChange={e => setStatusFilter(e.target.value as 'all' | 'open' | 'resolved' | 'overdue')}
                   className="px-2.5 py-1.5 text-xs bg-bg border border-bdr2 rounded-lg text-tx"
                 >
                   <option value="all">Mọi trạng thái</option>
                   <option value="open">Đang theo dõi</option>
+                  <option value="overdue">Quá hạn bào chữa (&gt;10 ngày)</option>
                   <option value="resolved">Đã xử lý</option>
                 </select>
               </>
@@ -958,6 +1273,8 @@ export default function SecurityDisciplineClient() {
                     const sev = DISCIPLINE_SEVERITY_META[rec.severity];
                     const cat = DISCIPLINE_CATEGORY_META[rec.category];
                     const meta = extractDisciplineMeta(rec);
+                    const effectiveRepeats = countPriorViolationsForRecord(disciplines, rec);
+                    const deadline = getDefenseDeadlineInfo(rec);
                     const groupTone =
                       meta.ruleGroup === 1 ? 'text-dgr' : meta.ruleGroup === 2 ? 'text-wn' : 'text-lnk';
                     return (
@@ -986,7 +1303,7 @@ export default function SecurityDisciplineClient() {
                         </div>
 
                         <div className="rounded-xl bg-act/50 p-2.5 space-y-1 text-xs">
-                          {(meta.ruleCode || meta.repeatCount > 0) && (
+                          {(meta.ruleCode || effectiveRepeats > 0) && (
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-tabular">
                               {meta.ruleGroup && (
                                 <span className={`font-bold ${groupTone}`}>Nhóm {meta.ruleGroup}</span>
@@ -994,9 +1311,9 @@ export default function SecurityDisciplineClient() {
                               {meta.ruleCode && (
                                 <span className="font-mono font-semibold text-mu">{meta.ruleCode}</span>
                               )}
-                              {meta.repeatCount > 0 && (
+                              {effectiveRepeats > 0 && (
                                 <span className="font-bold text-dgr">
-                                  · Tái phạm (lần {meta.repeatCount + 1})
+                                  · Tái phạm (lần {effectiveRepeats + 1})
                                 </span>
                               )}
                             </div>
@@ -1012,36 +1329,75 @@ export default function SecurityDisciplineClient() {
                               {meta.witnessName ? ` · Làm chứng: ${meta.witnessName}` : ''}
                             </p>
                           )}
+                          {deadline && (deadline.isOverdue || deadline.isDueSoon) && (
+                            <p className={`text-[11px] font-semibold flex items-center gap-1 ${deadline.isOverdue ? 'text-dgr' : 'text-wn'}`}>
+                              <Clock size={11} className="shrink-0" />
+                              <span>{deadline.label}</span>
+                            </p>
+                          )}
+                          {meta.evidencePhotos.length > 0 && (
+                            <div className="flex items-center gap-1.5 pt-1">
+                              {meta.evidencePhotos.map((src, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => setPhotoLightbox({ photos: meta.evidencePhotos, index: idx, title: `${rec.ho_va_ten} — ${rec.title}` })}
+                                  className="w-11 h-11 rounded-lg overflow-hidden border border-bdr2 shrink-0 cursor-pointer"
+                                  title={`Xem ảnh chứng cứ #${idx + 1}`}
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img src={src} alt={`Chứng cứ ${idx + 1}`} className="w-full h-full object-cover" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-bdr">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-bdr">
                           <span className="text-[10px] text-mu truncate">Ghi nhận: {rec.recorded_by}</span>
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => printDisciplineReportA4(rec, meta.repeatCount)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-tx text-xs font-semibold cursor-pointer"
+                              onClick={() => handleCopyZaloReport(rec)}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-bdr bg-surf text-lnk text-xs font-semibold cursor-pointer"
+                              title="Chép mẫu báo cáo Zalo"
+                            >
+                              <MessageSquare size={12} />
+                              <span>Zalo</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => printDisciplineReportA4(rec, effectiveRepeats)}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-bdr bg-surf text-tx text-xs font-semibold cursor-pointer"
                               title="In Biên bản A4"
                             >
-                              <Printer size={13} />
-                              <span>In A4</span>
+                              <Printer size={12} />
+                              <span>A4</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditDisciplineModal(rec)}
+                              className="p-1.5 rounded-lg border border-bdr bg-surf text-mu hover:text-tx cursor-pointer"
+                              title="Chỉnh sửa biên bản"
+                            >
+                              <Pencil size={12} />
                             </button>
                             <button
                               type="button"
                               onClick={() => handleToggleDisciplineStatus(rec)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-ok text-xs font-semibold cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-bdr bg-surf text-ok text-xs font-semibold cursor-pointer"
                             >
-                              <CheckCircle2 size={13} />
+                              <CheckCircle2 size={12} />
                               <span>{rec.status === 'open' ? 'Xong' : 'Mở lại'}</span>
                             </button>
                             {isAdmin && (
                               <button
                                 type="button"
-                                onClick={() => handleDeleteDiscipline(rec)}
+                                onClick={() => setDeleteTarget(rec)}
                                 className="p-1.5 rounded-lg border border-bdr text-dgr hover:bg-dgrbg cursor-pointer"
                                 title="Xóa bản ghi"
                               >
-                                <Trash2 size={13} />
+                                <Trash2 size={12} />
                               </button>
                             )}
                           </div>
@@ -1068,6 +1424,8 @@ export default function SecurityDisciplineClient() {
                     const sev = DISCIPLINE_SEVERITY_META[rec.severity];
                     const cat = DISCIPLINE_CATEGORY_META[rec.category];
                     const meta = extractDisciplineMeta(rec);
+                    const effectiveRepeats = countPriorViolationsForRecord(disciplines, rec);
+                    const deadline = getDefenseDeadlineInfo(rec);
                     const groupTone =
                       meta.ruleGroup === 1 ? 'text-dgr' : meta.ruleGroup === 2 ? 'text-wn' : 'text-lnk';
                     return (
@@ -1101,9 +1459,9 @@ export default function SecurityDisciplineClient() {
                                 <span className="font-mono text-mu">{meta.ruleCode}</span>
                               </div>
                             )}
-                            {meta.repeatCount > 0 && (
+                            {effectiveRepeats > 0 && (
                               <div className="text-[11px] font-bold text-dgr font-tabular">
-                                Tái phạm (lần {meta.repeatCount + 1})
+                                Tái phạm (lần {effectiveRepeats + 1})
                               </div>
                             )}
                           </div>
@@ -1120,24 +1478,76 @@ export default function SecurityDisciplineClient() {
                               {meta.witnessName ? `: ${meta.witnessName}` : ''}
                             </p>
                           )}
+                          {meta.evidencePhotos.length > 0 && (
+                            <div className="flex items-center gap-1.5 mt-1.5">
+                              {meta.evidencePhotos.map((src, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => setPhotoLightbox({ photos: meta.evidencePhotos, index: idx, title: `${rec.ho_va_ten} — ${rec.title}` })}
+                                  className="w-9 h-9 rounded-md overflow-hidden border border-bdr2 hover:opacity-90 cursor-pointer shrink-0"
+                                  title={`Xem ảnh hiện trường #${idx + 1}`}
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img src={src} alt={`Chứng cứ ${idx + 1}`} className="w-full h-full object-cover" />
+                                </button>
+                              ))}
+                              <span className="text-[10.5px] text-mu font-tabular">
+                                {meta.evidencePhotos.length} ảnh chứng cứ
+                              </span>
+                            </div>
+                          )}
                           <p className="text-[10px] text-mu mt-1">Ghi nhận bởi: {rec.recorded_by}</p>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          {rec.status === 'resolved' ? (
-                            <StatusTag tone="teal" size="sm">Đã xử lý</StatusTag>
-                          ) : (
-                            <StatusTag tone="amber" size="sm">Đang theo dõi</StatusTag>
-                          )}
+                          <div className="space-y-1">
+                            {rec.status === 'resolved' ? (
+                              <StatusTag tone="teal" size="sm">Đã xử lý</StatusTag>
+                            ) : (
+                              <StatusTag tone="amber" size="sm">Đang theo dõi</StatusTag>
+                            )}
+                            {deadline && (
+                              <div
+                                className={`text-[10.5px] font-tabular ${
+                                  deadline.isOverdue
+                                    ? 'text-dgr font-bold'
+                                    : deadline.isDueSoon
+                                    ? 'text-wn font-semibold'
+                                    : 'text-mu'
+                                }`}
+                              >
+                                {deadline.isOverdue
+                                  ? `Quá hạn 10 ngày (+${deadline.daysElapsed - 10}d)`
+                                  : `Hạn bào chữa: ${deadline.daysRemaining}d`}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => printDisciplineReportA4(rec, meta.repeatCount)}
-                              title="In Biên bản vi phạm A4"
+                              onClick={() => handleCopyZaloReport(rec)}
+                              title="Chép mẫu báo cáo Zalo"
                               className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-lnk transition-colors cursor-pointer"
                             >
+                              <MessageSquare size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => printDisciplineReportA4(rec, effectiveRepeats)}
+                              title="In Biên bản vi phạm A4"
+                              className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-tx transition-colors cursor-pointer"
+                            >
                               <Printer size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditDisciplineModal(rec)}
+                              title="Chỉnh sửa biên bản"
+                              className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-lnk transition-colors cursor-pointer"
+                            >
+                              <Pencil size={14} />
                             </button>
                             <button
                               type="button"
@@ -1150,7 +1560,7 @@ export default function SecurityDisciplineClient() {
                             {isAdmin && (
                               <button
                                 type="button"
-                                onClick={() => handleDeleteDiscipline(rec)}
+                                onClick={() => setDeleteTarget(rec)}
                                 title="Xóa bản ghi"
                                 className="p-1.5 rounded-lg hover:bg-dgrbg text-mu hover:text-dgr transition-colors cursor-pointer"
                               >
@@ -1470,15 +1880,21 @@ export default function SecurityDisciplineClient() {
             </div>
             <div className="px-5 py-3.5 sm:py-4 border-b border-bdr flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-tx">Lập biên bản Vi phạm & Kỷ luật KTX</h2>
-                <p className="text-xs text-mu mt-0.5">Chọn nhanh công nhân đang ở hoặc nhập trực tiếp thông tin</p>
+                <h2 className="text-base font-bold text-tx">
+                  {editingRecord ? 'Chỉnh sửa biên bản Vi phạm & Kỷ luật' : 'Lập biên bản Vi phạm & Kỷ luật KTX'}
+                </h2>
+                <p className="text-xs text-mu mt-0.5">
+                  {editingRecord
+                    ? 'Bổ sung diễn biến, người làm chứng, ảnh hiện trường hoặc quyết định xử lý cuối cùng'
+                    : 'Chọn nhanh công nhân đang ở hoặc nhập trực tiếp thông tin'}
+                </p>
               </div>
-              <button type="button" onClick={() => setShowDisciplineModal(false)} className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act">
+              <button type="button" onClick={closeDisciplineModal} className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act cursor-pointer">
                 <X size={16} />
               </button>
             </div>
             <form onSubmit={handleSaveDiscipline} className="p-5 space-y-3.5 overflow-y-auto flex-1">
-              {hasDiscDraft && (
+              {!editingRecord && hasDiscDraft && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
                   <div className="flex items-center gap-2 text-amber-500 font-semibold min-w-0">
                     <Undo2 size={14} className="shrink-0" />
@@ -1844,45 +2260,98 @@ export default function SecurityDisciplineClient() {
                 </div>
               </div>
 
-              {/* Direct Blacklist escalation option */}
-              <div className="p-3 rounded-xl tint-dgr border border-dgr/35 space-y-2">
-                <label className="flex items-center gap-2 text-xs font-bold text-dgr cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={discForm.alsoBlacklist}
-                    onChange={e => setDiscForm(f => ({ ...f, alsoBlacklist: e.target.checked }))}
-                    className="rounded"
-                  />
-                  <span>Đồng thời đưa CCCD này vào Danh sách Đen (cấm tái nhập KTX)</span>
-                </label>
-                {discForm.alsoBlacklist && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <select
-                      value={discForm.blacklistSeverity}
-                      onChange={e => setDiscForm(f => ({ ...f, blacklistSeverity: e.target.value as 'permanent' | 'temporary' }))}
-                      className="px-2.5 py-1.5 text-xs bg-surf border border-dgr/40 rounded-lg text-tx"
-                    >
-                      <option value="permanent">Cấm vĩnh viễn</option>
-                      <option value="temporary">Cấm có thời hạn</option>
-                    </select>
-                    {discForm.blacklistSeverity === 'temporary' && (
+              {/* Evidence Photos Upload (max 3 compressed photos, printed on A4) */}
+              <div className="rounded-xl bg-bg/70 border border-bdr p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-tx flex items-center gap-1.5">
+                    <Camera size={13} className="text-lnk" />
+                    <span>Ảnh hiện trường / Bằng chứng ({discForm.evidence_photos.length}/3)</span>
+                  </label>
+                  {discForm.evidence_photos.length < 3 && (
+                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-semibold text-tx hover:bg-act cursor-pointer">
+                      <Plus size={12} />
+                      <span>{uploadingPhoto ? 'Đang nén ảnh...' : 'Thêm ảnh'}</span>
                       <input
-                        type="date"
-                        value={discForm.banned_until}
-                        onChange={e => setDiscForm(f => ({ ...f, banned_until: e.target.value }))}
-                        className="px-2.5 py-1.5 text-xs bg-surf border border-dgr/40 rounded-lg text-tx"
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        disabled={uploadingPhoto}
+                        onChange={handleUploadEvidencePhotos}
+                        className="hidden"
                       />
-                    )}
+                    </label>
+                  )}
+                </div>
+                {discForm.evidence_photos.length > 0 ? (
+                  <div className="grid grid-cols-3 gap-2">
+                    {discForm.evidence_photos.map((src, idx) => (
+                      <div key={idx} className="relative rounded-lg overflow-hidden border border-bdr2 bg-surf aspect-[4/3]">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={src} alt={`Ảnh chứng cứ ${idx + 1}`} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDiscForm(prev => ({
+                              ...prev,
+                              evidence_photos: prev.evidence_photos.filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className="absolute top-1 right-1 p-1 rounded-md bg-black/70 text-white hover:bg-dgr cursor-pointer"
+                          title="Gỡ ảnh"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
                   </div>
+                ) : (
+                  <p className="text-[11px] text-mu">
+                    Đính kèm ảnh chụp hiện trường (bếp nấu ăn, rượu bia, tài sản hư hỏng…) để lưu hồ sơ và in kèm trên biên bản A4.
+                  </p>
                 )}
               </div>
 
+              {/* Direct Blacklist escalation option (only when creating new record) */}
+              {!editingRecord && (
+                <div className="p-3 rounded-xl tint-dgr border border-dgr/35 space-y-2">
+                  <label className="flex items-center gap-2 text-xs font-bold text-dgr cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={discForm.alsoBlacklist}
+                      onChange={e => setDiscForm(f => ({ ...f, alsoBlacklist: e.target.checked }))}
+                      className="rounded"
+                    />
+                    <span>Đồng thời đưa CCCD này vào Danh sách Đen (cấm tái nhập KTX)</span>
+                  </label>
+                  {discForm.alsoBlacklist && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <select
+                        value={discForm.blacklistSeverity}
+                        onChange={e => setDiscForm(f => ({ ...f, blacklistSeverity: e.target.value as 'permanent' | 'temporary' }))}
+                        className="px-2.5 py-1.5 text-xs bg-surf border border-dgr/40 rounded-lg text-tx"
+                      >
+                        <option value="permanent">Cấm vĩnh viễn</option>
+                        <option value="temporary">Cấm có thời hạn</option>
+                      </select>
+                      {discForm.blacklistSeverity === 'temporary' && (
+                        <input
+                          type="date"
+                          value={discForm.banned_until}
+                          onChange={e => setDiscForm(f => ({ ...f, banned_until: e.target.value }))}
+                          className="px-2.5 py-1.5 text-xs bg-surf border border-dgr/40 rounded-lg text-tx"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-bdr">
-                <button type="button" onClick={() => setShowDisciplineModal(false)} className="btn-secondary text-xs">
+                <button type="button" onClick={closeDisciplineModal} className="btn-secondary text-xs">
                   Hủy
                 </button>
-                <button type="submit" disabled={submitting} className="btn-primary text-xs">
-                  {submitting ? 'Đang lưu...' : 'Lưu biên bản'}
+                <button type="submit" disabled={submitting || uploadingPhoto} className="btn-primary text-xs">
+                  {submitting ? 'Đang lưu...' : editingRecord ? 'Lưu thay đổi' : 'Lưu biên bản'}
                 </button>
               </div>
             </form>
@@ -2010,6 +2479,88 @@ export default function SecurityDisciplineClient() {
                 {submitting ? 'Đang xử lý...' : 'Xác nhận gỡ lệnh'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Delete Discipline Record */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65">
+          <div className="surface-elevated rounded-2xl shadow-2xl border border-bdr3 w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center gap-2 text-dgr">
+              <AlertTriangle size={18} />
+              <h3 className="text-base font-bold">Xác nhận xóa biên bản vi phạm</h3>
+            </div>
+            <p className="text-xs text-mu leading-relaxed">
+              Bạn chắc chắn muốn xóa vĩnh viễn biên bản ngày <strong className="text-tx font-tabular">{deleteTarget.incident_date}</strong> của{' '}
+              <strong className="text-tx">{deleteTarget.ho_va_ten}</strong>?
+            </p>
+            <div className="rounded-xl bg-bg border border-bdr p-3 text-xs text-tx">
+              <p className="font-semibold">{deleteTarget.title}</p>
+              {deleteTarget.don_vi && <p className="text-[11px] text-mu mt-0.5">Đơn vị: {deleteTarget.don_vi}</p>}
+            </div>
+            <p className="text-[11px] text-wn">
+              Thao tác này sẽ được ghi nhận vào Nhật ký hệ thống (Audit Log) và không thể hoàn tác.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteTarget(null)} className="btn-secondary text-xs">
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteDiscipline}
+                disabled={submitting}
+                className="px-4 py-2 rounded-xl bg-dgr text-white text-xs font-bold hover:opacity-90 cursor-pointer"
+              >
+                {submitting ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Evidence Photo Lightbox */}
+      {photoLightbox && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setPhotoLightbox(null)}
+        >
+          <div className="max-w-2xl w-full space-y-3" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between gap-2 text-white">
+              <p className="text-xs font-semibold truncate">{photoLightbox.title}</p>
+              <button
+                type="button"
+                onClick={() => setPhotoLightbox(null)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="rounded-2xl overflow-hidden bg-black border border-white/15">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={photoLightbox.photos[photoLightbox.index]}
+                alt="Ảnh hiện trường"
+                className="w-full max-h-[72vh] object-contain mx-auto"
+              />
+            </div>
+            {photoLightbox.photos.length > 1 && (
+              <div className="flex items-center justify-center gap-2">
+                {photoLightbox.photos.map((src, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setPhotoLightbox(prev => (prev ? { ...prev, index: idx } : null))}
+                    className={`w-14 h-14 rounded-lg overflow-hidden border-2 cursor-pointer ${
+                      idx === photoLightbox.index ? 'border-white' : 'border-transparent opacity-60 hover:opacity-100'
+                    }`}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={src} alt={`Thumb ${idx + 1}`} className="w-full h-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -150,6 +150,30 @@ export function printDisciplineReportA4(
     margin: 8px 0;
     font-size: 12px;
   }
+  .evidence-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin: 8px 0 10px;
+    page-break-inside: avoid;
+  }
+  .evidence-card {
+    border: 1px solid #d1d5db;
+    padding: 4px;
+    text-align: center;
+    background: #ffffff;
+  }
+  .evidence-card img {
+    width: 100%;
+    height: 115px;
+    object-fit: cover;
+    display: block;
+  }
+  .evidence-cap {
+    font-size: 10.5px;
+    color: #4b5563;
+    margin-top: 3px;
+  }
   .legal-note {
     font-size: 11.5px;
     font-style: italic;
@@ -288,6 +312,20 @@ export function printDisciplineReportA4(
       }</td>
     </tr>
   </table>
+
+  ${
+    meta.evidencePhotos.length > 0
+      ? `<div class="section-title">IV. Ảnh hiện trường / Bằng chứng đính kèm (${meta.evidencePhotos.length} ảnh)</div>
+         <div class="evidence-grid">
+           ${meta.evidencePhotos
+             .map(
+               (src, idx) =>
+                 `<div class="evidence-card"><img src="${esc(src)}" alt="Ảnh chứng cứ ${idx + 1}" /><div class="evidence-cap">Ảnh hiện trường #${idx + 1}</div></div>`
+             )
+             .join('')}
+         </div>`
+      : ''
+  }
 
   <div class="legal-note">
     * Lưu ý theo Quy định Nội bộ chung (Nhóm 2 – STT 17): Người lao động có quyền tự bào chữa hoặc nhờ người bào chữa trong thời hạn 10 ngày kể từ ngày lập biên bản. Biên bản được lập thành 02 bản có giá trị như nhau: 01 bản lưu Ban Quản Lý KTX/Nhân sự, 01 bản giao người vi phạm hoặc Tổ trưởng quản lý trực tiếp.

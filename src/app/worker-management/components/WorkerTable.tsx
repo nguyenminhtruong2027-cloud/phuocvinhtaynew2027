@@ -24,6 +24,7 @@ import {
 import { StatusTag, MonoChip } from '@/components/ui/StatusTag';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import type { WorkerTableColumnKey, WorkerTableDensity } from '@/lib/workerTablePrefs';
+import type { WorkerDisciplineBadgeSummary } from '@/lib/disciplineService';
 
 interface Props {
   workers: Worker[];
@@ -45,6 +46,8 @@ interface Props {
   hiddenColumns?: Set<string>;
   /** Optional desktop row density */
   density?: WorkerTableDensity;
+  /** Optional lightweight O(1) discipline summary lookup */
+  getDisciplineSummary?: (w: Worker) => WorkerDisciplineBadgeSummary | null;
 }
 
 const COLUMNS: { key: keyof Worker; colId?: WorkerTableColumnKey; label: string; width?: string }[] = [
@@ -201,6 +204,7 @@ const WorkerTable = React.memo(function WorkerTable({
   rowOffset = 0,
   hiddenColumns,
   density = 'comfortable',
+  getDisciplineSummary,
 }: Props) {
   const [mobileMode, setMobileMode] = useState<'cards' | 'table'>('cards');
   const isCompact = density === 'compact';
@@ -327,6 +331,7 @@ const WorkerTable = React.memo(function WorkerTable({
               (w.gioiTinh || '').toLowerCase().includes('nữ') || (w.gioiTinh || '').toLowerCase() === 'nu';
             const canEditRow = !canWriteBlock || canWriteBlock(w.day, w.ktx);
             const profileInfo = getProfileMissingSummary(w);
+            const discSummary = getDisciplineSummary ? getDisciplineSummary(w) : null;
             const bedLabel = w.giuong ? `G${normalizeBedLabel(w.giuong) || w.giuong}` : '';
             const locationParts = [
               w.ktx || null,
@@ -377,6 +382,18 @@ const WorkerTable = React.memo(function WorkerTable({
                         <h3 className="text-[15px] font-bold text-tx truncate leading-snug">
                           {w.hoVaTen}
                         </h3>
+                        {discSummary && discSummary.total > 0 && (
+                          <span
+                            title={`${discSummary.total} biên bản vi phạm${discSummary.open > 0 ? ` (${discSummary.open} đang theo dõi)` : ''}`}
+                            className={`text-[11px] font-mono font-tabular shrink-0 ${
+                              discSummary.hasSevere || discSummary.open > 0
+                                ? 'text-dgr font-extrabold'
+                                : 'text-wn font-bold'
+                            }`}
+                          >
+                            · {discSummary.total} VP
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5 text-xs text-mu">
                         <span className={`font-mono font-tabular font-semibold ${w.maNV ? 'text-lnk' : 'italic'}`}>
@@ -588,6 +605,7 @@ const WorkerTable = React.memo(function WorkerTable({
                 const displayStt = rowOffset + idx + 1;
                 const isFemale =
                   (w.gioiTinh || '').toLowerCase().includes('nữ') || (w.gioiTinh || '').toLowerCase() === 'nu';
+                const discSummary = getDisciplineSummary ? getDisciplineSummary(w) : null;
 
                 return (
                   <tr
@@ -636,6 +654,18 @@ const WorkerTable = React.memo(function WorkerTable({
                           <p className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-bold text-tx whitespace-nowrap group-hover:text-lnk transition-colors`}>
                             {w.hoVaTen}
                           </p>
+                          {discSummary && discSummary.total > 0 && (
+                            <span
+                              title={`${discSummary.total} biên bản vi phạm${discSummary.open > 0 ? ` (${discSummary.open} đang theo dõi)` : ''}`}
+                              className={`text-[11px] font-mono font-tabular whitespace-nowrap shrink-0 ${
+                                discSummary.hasSevere || discSummary.open > 0
+                                  ? 'text-dgr font-extrabold'
+                                  : 'text-wn font-bold'
+                              }`}
+                            >
+                              · {discSummary.total} VP
+                            </span>
+                          )}
                         </div>
                         {showProfileStatus && (
                           <div className="whitespace-nowrap flex items-center">

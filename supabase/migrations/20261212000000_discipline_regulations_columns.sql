@@ -9,6 +9,7 @@ BEGIN
     ALTER TABLE public.worker_disciplines ADD COLUMN IF NOT EXISTS repeat_count INTEGER DEFAULT 0;
     ALTER TABLE public.worker_disciplines ADD COLUMN IF NOT EXISTS witness_name TEXT DEFAULT '';
     ALTER TABLE public.worker_disciplines ADD COLUMN IF NOT EXISTS refused_to_sign BOOLEAN DEFAULT false;
+    ALTER TABLE public.worker_disciplines ADD COLUMN IF NOT EXISTS evidence_photos JSONB DEFAULT '[]'::jsonb;
 
     CREATE INDEX IF NOT EXISTS idx_worker_disciplines_rule_group
       ON public.worker_disciplines (rule_group, incident_date DESC);

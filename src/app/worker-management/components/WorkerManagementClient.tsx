@@ -29,7 +29,13 @@ import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bed
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative, normalizeGender } from '@/lib/roomGender';
 import { BatchAssignmentPlanItem } from '@/lib/smartRoomAssign';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
-import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
+import {
+  fetchBlacklist,
+  fetchDisciplineSummaryIndex,
+  matchBlacklistInMemory,
+  type BlacklistRecord,
+  type DisciplineLookupIndex,
+} from '@/lib/disciplineService';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import {
   DEFAULT_WORKER_TABLE_PREFS,
@@ -2268,10 +2274,20 @@ export function WorkerManagementClient() {
   const excelMenuRef = useRef<HTMLDivElement>(null);
   const [bulkToolsMenuOpen, setBulkToolsMenuOpen] = useState(false);
   const bulkToolsMenuRef = useRef<HTMLDivElement>(null);
+  const [disciplineIndex, setDisciplineIndex] = useState<DisciplineLookupIndex | null>(null);
 
   useEffect(() => {
     setTablePrefs(loadWorkerTablePrefs());
     setSavedViews(loadSavedWorkerViews());
+    let active = true;
+    fetchDisciplineSummaryIndex()
+      .then(idx => {
+        if (active) setDisciplineIndex(idx);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -3940,6 +3956,7 @@ export function WorkerManagementClient() {
         rowOffset={rowOffset}
         hiddenColumns={hiddenColumnsSet}
         density={tablePrefs.density}
+        getDisciplineSummary={disciplineIndex?.getSummary}
       />
 
       {/* Pagination */}

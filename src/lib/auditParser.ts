@@ -46,6 +46,8 @@ export const AUDIT_ACTION_META: Record<AuditAction, AuditActionMeta> = {
   SYSTEM_BACKUP: { action: 'SYSTEM_BACKUP', labelVi: 'Sao lưu toàn hệ thống', shortVi: 'Sao lưu HT', category: 'account', severity: 'warning' },
   SYSTEM_RESTORE: { action: 'SYSTEM_RESTORE', labelVi: 'Khôi phục dữ liệu từ Backup', shortVi: 'Khôi phục HT', category: 'account', severity: 'critical' },
   DISCIPLINE_CREATE: { action: 'DISCIPLINE_CREATE', labelVi: 'Lập biên bản vi phạm KTX', shortVi: 'Biên bản VP', category: 'sensitive', severity: 'warning' },
+  DISCIPLINE_UPDATE: { action: 'DISCIPLINE_UPDATE', labelVi: 'Cập nhật biên bản vi phạm', shortVi: 'Sửa biên bản VP', category: 'sensitive', severity: 'warning' },
+  DISCIPLINE_DELETE: { action: 'DISCIPLINE_DELETE', labelVi: 'Xóa biên bản vi phạm', shortVi: 'Xóa biên bản VP', category: 'sensitive', severity: 'critical' },
   BLACKLIST_ADD: { action: 'BLACKLIST_ADD', labelVi: 'Đưa vào Danh sách Đen', shortVi: 'Blacklist', category: 'sensitive', severity: 'critical' },
   BLACKLIST_REVOKE: { action: 'BLACKLIST_REVOKE', labelVi: 'Gỡ khỏi Danh sách Đen', shortVi: 'Gỡ Blacklist', category: 'sensitive', severity: 'warning' },
   ROOM_CONSOLIDATION: { action: 'ROOM_CONSOLIDATION', labelVi: 'Thực thi Dồn phòng thông minh', shortVi: 'Dồn phòng', category: 'bed', severity: 'warning' },
@@ -58,7 +60,7 @@ export const AUDIT_ACTION_META: Record<AuditAction, AuditActionMeta> = {
 };
 
 export const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all' | 'anomaly'>, AuditAction[]> = {
-  sensitive: ['DELETE', 'Xóa', 'CHECKOUT_REQUEST', 'CHECKOUT_APPROVED', 'BATCH_CHECKOUT', 'WORKER_HARD_DELETE', 'DISCIPLINE_CREATE', 'BLACKLIST_ADD', 'BLACKLIST_REVOKE'],
+  sensitive: ['DELETE', 'Xóa', 'CHECKOUT_REQUEST', 'CHECKOUT_APPROVED', 'BATCH_CHECKOUT', 'WORKER_HARD_DELETE', 'DISCIPLINE_CREATE', 'DISCIPLINE_UPDATE', 'DISCIPLINE_DELETE', 'BLACKLIST_ADD', 'BLACKLIST_REVOKE'],
   qr: ['APPROVE_REGISTRATION', 'BED_INSPECT_CONFIRM', 'ATTENDANCE_SESSION', 'ATTENDANCE_UPDATE', 'CREATE', 'Thêm', 'IMPORT', 'Import'],
   bed: ['BED_REASSIGN', 'SWAP_BEDS', 'RESERVE_BED', 'CANCEL_RESERVE_BED', 'Chuyển phòng', 'UPDATE', 'Sửa', 'Đổi trạng thái tạm trú', 'ROOM_CONSOLIDATION'],
   facility: [
