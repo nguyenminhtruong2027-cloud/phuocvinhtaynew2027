@@ -47,6 +47,8 @@ import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import RoomOverviewBoard, { OverviewBedRow, OverviewRoomGroup } from './RoomOverviewBoard';
 import UnassignedWorkersDock, { UnassignedWorkerItem } from './UnassignedWorkersDock';
 
+import { fetchMaintenanceTickets } from '@/lib/maintenanceTickets';
+
 const BedQrPrintModal = dynamic(() => import('./BedQrPrintModal'), { ssr: false });
 const BedTransferModal = dynamic(() => import('./BedTransferModal'), { ssr: false });
 const RoomConsolidationModal = dynamic(() => import('./RoomConsolidationModal'), { ssr: false });
@@ -55,11 +57,12 @@ const BedReserveModal = dynamic(() => import('./BedReserveModal'), { ssr: false 
 const GroupIntakeModal = dynamic(() => import('./GroupIntakeModal'), { ssr: false });
 const HallwayInspectorModal = dynamic(() => import('@/components/HallwayInspectorModal'), { ssr: false });
 const BatchAssignClient = dynamic(() => import('@/app/batch-assign/components/BatchAssignClient'), { ssr: false });
+const RoomAttendanceTab = dynamic(() => import('./RoomAttendanceTab'), { ssr: false });
 
 type BedStatus = 'empty' | 'occupied' | 'maintenance';
 type BedFilterStatus = 'all' | BedStatus | 'reserved';
 type ViewMode = 'rooms' | 'grid' | 'table' | 'analytics';
-type WorkspaceTab = 'map' | 'batch' | 'dispatch';
+type WorkspaceTab = 'map' | 'batch' | 'dispatch' | 'attendance';
 
 interface BedRow {
   id: string;
@@ -248,7 +251,7 @@ export default function BedManagementClient() {
 
   const initialWorkspaceTab = ((): WorkspaceTab => {
     const t = searchParams?.get('tab');
-    return t === 'batch' || t === 'dispatch' || t === 'map' ? t : 'map';
+    return t === 'batch' || t === 'dispatch' || t === 'attendance' || t === 'map' ? t : 'map';
   })();
   const initialView = ((): ViewMode => {
     const v = searchParams?.get('view');
@@ -271,6 +274,31 @@ export default function BedManagementClient() {
   const [roomLocks, setRoomLocks] = useState<RoomLockMap>(() => loadLocalRoomLocks());
   const [showUnassignedDock, setShowUnassignedDock] = useState<boolean>(false);
   const [pickedWorker, setPickedWorker] = useState<UnassignedWorkerItem | null>(null);
+  const [roomTicketCounts, setRoomTicketCounts] = useState<Record<string, number>>({});
+  const [gridSelectedDay, setGridSelectedDay] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    fetchMaintenanceTickets()
+      .then(res => {
+        if (!active) return;
+        const map: Record<string, number> = {};
+        for (const t of res.tickets || []) {
+          if (t.status === 'resolved') continue;
+          const ktx = (t.ktx || '').trim();
+          const day = (t.day || '').trim();
+          const room = normalizeRoomLabel(t.phong_so || '') || (t.phong_so || '').trim();
+          if (!ktx || !day || !room) continue;
+          const key = `${ktx}||${day}||${room}`;
+          map[key] = (map[key] || 0) + 1;
+        }
+        setRoomTicketCounts(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Sync active filters & workspace tab back into URL cleanly without re-navigation
   useEffect(() => {
@@ -2040,6 +2068,16 @@ export default function BedManagementClient() {
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('attendance')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                workspaceTab === 'attendance' ? 'bg-pri text-white' : 'text-mu hover:text-tx hover:bg-act/60'
+              }`}
+            >
+              <ClipboardCheck size={14} />
+              <span>Điểm Danh Phòng</span>
+            </button>
           </div>
 
           {/* Consolidated Tools Dropdown */}
@@ -2141,11 +2179,17 @@ export default function BedManagementClient() {
         <BatchAssignClient
           embedded
           externalRoomLocks={roomLocks}
+          initialOpenIntake={searchParams?.get('intake') === '1'}
           onCommitted={() => {
             void loadBeds(true);
             void loadCapacities();
           }}
         />
+      )}
+
+      {/* ─── TAB 4: Điểm Danh Nhanh Theo Phòng Trưởng ─── */}
+      {workspaceTab === 'attendance' && (
+        <RoomAttendanceTab initialAlertOnly={searchParams?.get('alert') === '3nights'} />
       )}
 
       {/* ─── TAB 3: Điều Phối & Giữ Chỗ (Reservations, Group Intake, Swap, Consolidate) ─── */}
@@ -2642,20 +2686,57 @@ export default function BedManagementClient() {
                 onToggleRoomLock={handleToggleRoomLock}
                 onPrintRoomRoster={handlePrintRoomRoster}
                 onPrintDayRosters={handlePrintDayRosters}
+                roomTicketCounts={roomTicketCounts}
                 busy={busy}
               />
             )}
 
-            {/* ─── DETAILED BED MATRIX VIEW ─── */}
-            {view === 'grid' && (
+            {/* ─── DETAILED BED MATRIX VIEW (Auto-scoped by Dãy at >24 rooms to stay smooth at 6,000 beds) ─── */}
+            {view === 'grid' && (() => {
+              const gridDayList = Array.from(new Set(roomGroups.map(r => r.day))).sort((a, b) =>
+                a.localeCompare(b, 'vi', { numeric: true })
+              );
+              const needsDayScope = roomGroups.length > 24 && gridDayList.length > 1;
+              const activeGridDay = needsDayScope
+                ? (gridSelectedDay && gridDayList.includes(gridSelectedDay) ? gridSelectedDay : gridDayList[0])
+                : 'ALL';
+              const visibleGridRooms = activeGridDay === 'ALL'
+                ? roomGroups
+                : roomGroups.filter(r => r.day === activeGridDay);
+
+              return (
             <div className="space-y-5">
-              {roomGroups.length === 0 && (
+              {needsDayScope && (
+                <div className="rounded-xl border border-bdr bg-surf p-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 overflow-x-auto">
+                    {gridDayList.map(d => {
+                      const dCount = roomGroups.filter(r => r.day === d).length;
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setGridSelectedDay(d)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                            activeGridDay === d ? 'bg-pri text-white' : 'text-mu hover:text-tx hover:bg-act/60'
+                          }`}
+                        >
+                          {d} <span className="opacity-75 font-mono">({dCount}P)</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="text-[11px] text-mu whitespace-nowrap">
+                    Tự chia theo từng Dãy để hiển thị mượt ở quy mô 6.000 giường
+                  </span>
+                </div>
+              )}
+              {visibleGridRooms.length === 0 && (
                 <p className="text-sm text-muted-foreground py-10 text-center">Không có giường nào khớp bộ lọc/tìm kiếm.</p>
               )}
               {(() => {
                 let currentKtx = '';
                 let currentDay = '';
-                return roomGroups.map(g => {
+                return visibleGridRooms.map(g => {
                   const showKtx = g.ktx !== currentKtx;
                   const showDay = g.day !== currentDay;
                   currentKtx = g.ktx;
@@ -2924,7 +3005,8 @@ export default function BedManagementClient() {
                 });
               })()}
             </div>
-          )}
+              );
+            })()}
 
           {/* ─── TABLE VIEW (Mobile Cards + Desktop Table) ─── */}
           {view === 'table' && (

@@ -265,6 +265,9 @@ export const REENTRY_PURGE_MIGRATION_FILE =
 export const PHASE4_MIGRATION_FILE =
   'supabase/migrations/20261210000000_database_phase4_speed_accuracy_engine.sql';
 
+export const PHASE5_MIGRATION_FILE =
+  'supabase/migrations/20261211000000_scale_6000_room_attendance_and_indexes.sql';
+
 export function isUpgradeRpcMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
   const code = String(err.code || '').toUpperCase();

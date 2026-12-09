@@ -1,12 +1,19 @@
 'use client';
 
+import {
+  clearAllIdbSnapshots,
+  deleteIdbByPrefix,
+  getIdbSnapshot,
+  setIdbSnapshot,
+} from '@/lib/indexedDbCache';
+
 interface CacheEntry<T> {
   data: T;
   updatedAt: number;
 }
 
 export interface CacheOptions {
-  /** Also mirror into user-scoped sessionStorage so F5/reloads hydrate instantly (0ms). */
+  /** Also mirror into user-scoped sessionStorage + IndexedDB so F5/reloads hydrate instantly even at 6,000+ rows. */
   persist?: boolean;
 }
 
@@ -14,7 +21,7 @@ export type CacheDomain = 'workers' | 'beds' | 'facilities' | 'profiles' | 'sett
 
 const store = new Map<string, CacheEntry<unknown>>();
 const STORAGE_PREFIX = 'ktx_swr_v2:';
-const MAX_PERSIST_CHARS = 2_400_000; // Guard sessionStorage (~2.4 MB max per key)
+const MAX_PERSIST_CHARS = 2_400_000; // Guard sessionStorage (~2.4 MB max per key; larger payloads live in IndexedDB L3)
 const CACHE_SYNC_CHANNEL = 'ktx_cache_sync_v1';
 
 let _userScope = 'anon';
@@ -46,11 +53,12 @@ function ensureCrossTabSync(): void {
 
 /**
  * Scope persistent browser caches to the currently authenticated user ID.
- * Automatically clears previous user's RAM & sessionStorage snapshots on switch/sign-out.
+ * Automatically clears previous user's RAM, sessionStorage, and IndexedDB snapshots on switch/sign-out.
  */
 export function setCacheUserScope(userId?: string | null): void {
   const nextScope = (userId || 'anon').trim() || 'anon';
   if (nextScope === _userScope) return;
+  const prevScope = _userScope;
   store.clear();
   if (typeof window !== 'undefined') {
     try {
@@ -65,12 +73,13 @@ export function setCacheUserScope(userId?: string | null): void {
     } catch {
       // ignore storage errors
     }
+    void deleteIdbByPrefix(prevScope);
   }
   _userScope = nextScope;
 }
 
 /**
- * Đọc dữ liệu từ bộ nhớ đệm 2 tầng (L1 RAM -> L2 sessionStorage theo tài khoản).
+ * Đọc dữ liệu từ bộ nhớ đệm 2 tầng đồng bộ (L1 RAM -> L2 sessionStorage theo tài khoản).
  * Trả về undefined nếu chưa có hoặc quá hạn maxAgeMs (mặc định 15 phút).
  */
 export function getCachedData<T>(
@@ -110,27 +119,52 @@ export function getCachedData<T>(
   return undefined;
 }
 
-/** Lưu dữ liệu vào bộ nhớ đệm 2 tầng (RAM + tùy chọn sessionStorage cho tải tức thì sau F5) */
+/**
+ * Đọc dữ liệu từ bộ nhớ đệm 3 tầng (L1 RAM -> L2 sessionStorage -> L3 IndexedDB).
+ * Phù hợp cho tập dữ liệu lớn (6.000+ công nhân / 6.000+ giường) vượt ngưỡng 2.4MB của sessionStorage.
+ */
+export async function getCachedDataAsync<T>(
+  key: string,
+  maxAgeMs = 30 * 60 * 1000
+): Promise<T | undefined> {
+  const syncHit = getCachedData<T>(key, maxAgeMs, { persist: true });
+  if (syncHit !== undefined) return syncHit;
+
+  const idbHit = await getIdbSnapshot<T>(_userScope, key, maxAgeMs);
+  if (!idbHit) return undefined;
+
+  store.set(key, { data: idbHit.data, updatedAt: idbHit.updatedAt });
+  return idbHit.data;
+}
+
+/** Lưu dữ liệu vào bộ nhớ đệm 3 tầng (RAM + sessionStorage nếu <2.4MB + IndexedDB cho tải lớn) */
 export function setCachedData<T>(key: string, data: T, options?: CacheOptions): void {
   if (typeof window === 'undefined') return;
   ensureCrossTabSync();
 
-  const entry: CacheEntry<T> = { data, updatedAt: Date.now() };
+  const updatedAt = Date.now();
+  const entry: CacheEntry<T> = { data, updatedAt };
   store.set(key, entry);
 
   if (options?.persist) {
+    // Always mirror persistent snapshots to IndexedDB (handles 6,000+ rows cleanly)
+    void setIdbSnapshot(_userScope, key, data, updatedAt);
+
     try {
       const serialized = JSON.stringify(entry);
       if (serialized.length <= MAX_PERSIST_CHARS) {
         window.sessionStorage.setItem(getScopedStorageKey(key), serialized);
+      } else {
+        // Remove stale smaller snapshot in sessionStorage when payload grows beyond 2.4MB
+        window.sessionStorage.removeItem(getScopedStorageKey(key));
       }
     } catch {
-      // Quota exceeded or private browsing — keep L1 RAM intact
+      // Quota exceeded or private browsing — L1 RAM & L3 IndexedDB remain intact
     }
   }
 }
 
-/** Xóa 1 khóa hoặc toàn bộ khóa có tiền tố nhất định ở cả RAM và sessionStorage */
+/** Xóa 1 khóa hoặc toàn bộ khóa có tiền tố nhất định ở cả RAM, sessionStorage và IndexedDB */
 export function invalidateCachedData(keyOrPrefix?: string): void {
   if (!keyOrPrefix) {
     store.clear();
@@ -145,6 +179,7 @@ export function invalidateCachedData(keyOrPrefix?: string): void {
       } catch {
         // ignore
       }
+      void clearAllIdbSnapshots();
     }
     return;
   }
@@ -170,6 +205,7 @@ export function invalidateCachedData(keyOrPrefix?: string): void {
     } catch {
       // ignore
     }
+    void deleteIdbByPrefix(_userScope, keyOrPrefix);
   }
 }
 

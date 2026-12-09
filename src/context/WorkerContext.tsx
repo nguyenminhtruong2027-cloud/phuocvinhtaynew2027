@@ -24,6 +24,7 @@ import { isMissingColumnError } from '@/lib/cccdHelpers';
 import {
   CACHE_KEYS,
   getCachedData,
+  getCachedDataAsync,
   invalidateDomainCaches,
   setCacheUserScope,
   setCachedData,
@@ -233,11 +234,22 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const recentlyDeletedIdsRef = useRef<Map<string, number>>(new Map());
   const supportsExtendedSchemaRef = useRef<boolean>(true);
   const hasWarmHydratedRef = useRef<boolean>(false);
+  const maxUpdatedAtRef = useRef<string>('');
+
+  const trackMaxUpdatedAt = useCallback((rows: Worker[]) => {
+    let maxIso = '';
+    for (const w of rows) {
+      const ts = w.updatedAt || w.createdAt || '';
+      if (ts && ts > maxIso) maxIso = ts;
+    }
+    if (maxIso) maxUpdatedAtRef.current = maxIso;
+  }, []);
 
   const persistWorkersSnapshot = useCallback((rows: Worker[]) => {
+    trackMaxUpdatedAt(rows);
     setKnownWorkersForStructure(rows);
     setCachedData(CACHE_KEYS.WORKERS_LIST, rows, { persist: true });
-  }, []);
+  }, [trackMaxUpdatedAt]);
 
   const pruneRecentlyDeleted = useCallback(() => {
     const now = Date.now();
@@ -383,71 +395,235 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
   }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted, persistWorkersSnapshot]);
 
+  const fetchWorkersDelta = useCallback(async (): Promise<boolean> => {
+    if (!supportsExtendedSchemaRef.current || !maxUpdatedAtRef.current || workerMetaByIdRef.current.size === 0) {
+      return false;
+    }
+    const seq = ++fetchSeqRef.current;
+    setRefreshing(true);
+    try {
+      const sinceIso = maxUpdatedAtRef.current;
+      const [deltaRes, countRes] = await Promise.all([
+        supabase
+          .from('workers')
+          .select(WORKER_LIST_COLUMNS_EXTENDED)
+          .gt('updated_at', sinceIso)
+          .order('updated_at', { ascending: true })
+          .limit(500),
+        supabase
+          .from('workers')
+          .select('id', { count: 'exact', head: true })
+          .or('ngay_ra_ktx.is.null,ngay_ra_ktx.eq.'),
+      ]);
+
+      if (seq !== fetchSeqRef.current) return true;
+      if (deltaRes.error || countRes.error) return false;
+
+      const deltaRows = ((deltaRes.data ?? []) as unknown as Record<string, unknown>[]).map(dbRowToWorker);
+      // If too many rows changed at once, fall back to full paginated sync
+      if (deltaRows.length >= 500) return false;
+
+      const nextMap = new Map(workerMetaByIdRef.current);
+      pruneRecentlyDeleted();
+      for (const w of deltaRows) {
+        if (!w.id) continue;
+        if ((w.ngayRaKTX || '').trim() !== '' || isRecentlyDeleted(w.id) || isWorkerTombstoned(w.id, w.createdAt)) {
+          nextMap.delete(w.id);
+        } else {
+          nextMap.set(w.id, w);
+        }
+      }
+
+      const serverActiveCount = typeof countRes.count === 'number' ? countRes.count : -1;
+      // If remote hard deletes changed active count, do a full sync so zero ghost rows survive
+      if (serverActiveCount >= 0 && nextMap.size !== serverActiveCount) {
+        return false;
+      }
+
+      lastFetchedAtRef.current = Date.now();
+      if (deltaRows.length > 0) {
+        const merged = Array.from(nextMap.values()).sort(
+          (a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen)
+        );
+        workerMetaByIdRef.current = nextMap;
+        persistWorkersSnapshot(merged);
+        setWorkers(merged);
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (seq === fetchSeqRef.current) {
+        setRefreshing(false);
+      }
+    }
+  }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted, persistWorkersSnapshot]);
+
   useEffect(() => {
     if (authLoading) return;
     setCacheUserScope(currentUser?.id || null);
     if (!shouldLoadWorkers) {
       workerMetaByIdRef.current.clear();
       hasWarmHydratedRef.current = false;
+      maxUpdatedAtRef.current = '';
       setWorkers([]);
       setLoading(false);
       return;
     }
-    // Instant SWR hydration from user-scoped Tier-2 cache (0ms render after F5)
-    const warmWorkers = getCachedData<Worker[]>(CACHE_KEYS.WORKERS_LIST, 30 * 60 * 1000, { persist: true });
-    if (warmWorkers && warmWorkers.length > 0) {
+
+    let cancelled = false;
+    const applyWarmList = (warmWorkers: Worker[]) => {
       hasWarmHydratedRef.current = true;
       const warmMap = new Map<string, Worker>();
       warmWorkers.forEach(w => {
         if (w.id) warmMap.set(w.id, w);
       });
       workerMetaByIdRef.current = warmMap;
+      trackMaxUpdatedAt(warmWorkers);
       setKnownWorkersForStructure(warmWorkers);
       setWorkers(warmWorkers);
       setLoading(false);
-      void fetchWorkers(true);
-    } else {
-      hasWarmHydratedRef.current = false;
-      setLoading(true);
-      void fetchWorkers(false);
+    };
+
+    // Fast L1/L2 sync hydration (0ms)
+    const warmWorkers = getCachedData<Worker[]>(CACHE_KEYS.WORKERS_LIST, 30 * 60 * 1000, { persist: true });
+    if (warmWorkers && warmWorkers.length > 0) {
+      applyWarmList(warmWorkers);
+      void (async () => {
+        const deltaOk = await fetchWorkersDelta();
+        if (!deltaOk && !cancelled) {
+          await fetchWorkers(true);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [authLoading, currentUser?.id, shouldLoadWorkers, fetchWorkers]);
+
+    // L3 IndexedDB async hydration for 6,000+ worker snapshots exceeding 2.4MB sessionStorage limit
+    hasWarmHydratedRef.current = false;
+    setLoading(true);
+    void (async () => {
+      const idbWorkers = await getCachedDataAsync<Worker[]>(CACHE_KEYS.WORKERS_LIST, 30 * 60 * 1000);
+      if (cancelled) return;
+      if (idbWorkers && idbWorkers.length > 0) {
+        applyWarmList(idbWorkers);
+        const deltaOk = await fetchWorkersDelta();
+        if (!deltaOk && !cancelled) {
+          await fetchWorkers(true);
+        }
+      } else {
+        await fetchWorkers(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, currentUser?.id, shouldLoadWorkers, fetchWorkers, fetchWorkersDelta, trackMaxUpdatedAt]);
 
   useEffect(() => {
     if (!shouldLoadWorkers) return;
 
-    const unsubscribeWorkers = subscribeTableChanges('workers', (payload) => {
-      if (payload.eventType === 'INSERT') {
-        const newWorker = dbRowToWorker((payload.new || {}) as Record<string, unknown>);
-        if (newWorker.id && (isRecentlyDeleted(newWorker.id) || isWorkerTombstoned(newWorker.id, newWorker.createdAt))) return;
-        if (newWorker.id) workerMetaByIdRef.current.set(newWorker.id, newWorker);
-        setWorkers(prev => {
-          if (prev.some(w => w.id === newWorker.id)) return prev;
-          const last = prev[prev.length - 1];
-          const canAppend = !last || (newWorker.stt ?? 0) >= (last.stt ?? 0);
-          return canAppend
-            ? [...prev, newWorker]
-            : [...prev, newWorker].sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen));
+    // Coalesce burst Realtime events (e.g. 300-row batch import or multi-user edits) into a single state flush
+    const pendingUpserts = new Map<string, Worker>();
+    const pendingDeletes = new Set<string>();
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushRealtimeQueue = () => {
+      flushTimer = null;
+      if (pendingUpserts.size === 0 && pendingDeletes.size === 0) return;
+
+      const deletes = Array.from(pendingDeletes);
+      const upserts = Array.from(pendingUpserts.values());
+      pendingDeletes.clear();
+      pendingUpserts.clear();
+
+      if (deletes.length > 0) {
+        const preserved: Worker[] = [];
+        deletes.forEach(id => {
+          const prevMeta = workerMetaByIdRef.current.get(id);
+          if (prevMeta) preserved.push(prevMeta);
         });
-      } else if (payload.eventType === 'UPDATE') {
-        const updated = dbRowToWorker((payload.new || {}) as Record<string, unknown>);
-        if (updated.id && (isRecentlyDeleted(updated.id) || isWorkerTombstoned(updated.id, updated.createdAt))) return;
-        if (updated.id) workerMetaByIdRef.current.set(updated.id, updated);
-        setWorkers(prev => prev.map(w => w.id === updated.id ? updated : w));
+        if (preserved.length > 0) preserveDeletedWorkerEntries(preserved);
+        markWorkersDeleted(deletes);
+      }
+
+      if (upserts.length > 0) {
+        const deleteSet = new Set(deletes);
+        const activeUpserts = upserts.filter(w => !deleteSet.has(w.id));
+        if (activeUpserts.length > 0) {
+          const upsertMap = new Map<string, Worker>();
+          const removedViaCheckout = new Set<string>();
+          activeUpserts.forEach(w => {
+            if ((w.ngayRaKTX || '').trim() !== '') {
+              removedViaCheckout.add(w.id);
+              workerMetaByIdRef.current.delete(w.id);
+            } else {
+              upsertMap.set(w.id, w);
+              if (w.id) workerMetaByIdRef.current.set(w.id, w);
+            }
+          });
+          setWorkers(prev => {
+            const seen = new Set<string>();
+            const next: Worker[] = [];
+            for (const w of prev) {
+              if (removedViaCheckout.has(w.id)) continue;
+              const patched = upsertMap.get(w.id);
+              if (patched) {
+                next.push(patched);
+                seen.add(w.id);
+              } else {
+                next.push(w);
+              }
+            }
+            let appended = false;
+            for (const [id, w] of upsertMap.entries()) {
+              if (!seen.has(id)) {
+                next.push(w);
+                appended = true;
+              }
+            }
+            if (appended) {
+              next.sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen));
+            }
+            persistWorkersSnapshot(next);
+            return next;
+          });
+        }
+      }
+    };
+
+    const scheduleFlush = () => {
+      const totalQueued = pendingUpserts.size + pendingDeletes.size;
+      const delayMs = totalQueued > 15 ? 1200 : 350;
+      if (flushTimer) clearTimeout(flushTimer);
+      flushTimer = setTimeout(flushRealtimeQueue, delayMs);
+    };
+
+    const unsubscribeWorkers = subscribeTableChanges('workers', (payload) => {
+      if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+        const w = dbRowToWorker((payload.new || {}) as Record<string, unknown>);
+        if (!w.id) return;
+        if (isRecentlyDeleted(w.id) || isWorkerTombstoned(w.id, w.createdAt)) return;
+        pendingDeletes.delete(w.id);
+        pendingUpserts.set(w.id, w);
+        scheduleFlush();
       } else if (payload.eventType === 'DELETE') {
         const deletedId = String((payload.old as Record<string, unknown> | undefined)?.id ?? '');
         if (!deletedId) return;
-        const prevMeta = workerMetaByIdRef.current.get(deletedId);
-        if (prevMeta) {
-          preserveDeletedWorkerEntries([prevMeta]);
-        }
-        markWorkersDeleted([deletedId]);
+        pendingUpserts.delete(deletedId);
+        pendingDeletes.add(deletedId);
+        scheduleFlush();
       }
     });
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && Date.now() - lastFetchedAtRef.current > 45_000) {
-        fetchWorkers(true);
+        void (async () => {
+          const deltaOk = await fetchWorkersDelta();
+          if (!deltaOk) await fetchWorkers(true);
+        })();
       }
     };
     const handleExternalDeleted = (e: Event) => {
@@ -462,19 +638,23 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       }
     });
     const unsubscribeReconnect = onRealtimeReconnect(() => {
-      void fetchWorkers(true);
+      void (async () => {
+        const deltaOk = await fetchWorkersDelta();
+        if (!deltaOk) await fetchWorkers(true);
+      })();
     });
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('ktx_workers_deleted', handleExternalDeleted);
 
     return () => {
+      if (flushTimer) clearTimeout(flushTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('ktx_workers_deleted', handleExternalDeleted);
       unsubscribeCrossTab();
       unsubscribeReconnect();
       unsubscribeWorkers();
     };
-  }, [shouldLoadWorkers, fetchWorkers, isRecentlyDeleted, markWorkersDeleted]);
+  }, [shouldLoadWorkers, fetchWorkers, fetchWorkersDelta, isRecentlyDeleted, markWorkersDeleted, persistWorkersSnapshot]);
 
   const refreshWorkers = useCallback(async () => {
     await fetchWorkers(true);

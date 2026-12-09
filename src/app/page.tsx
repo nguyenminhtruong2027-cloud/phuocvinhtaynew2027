@@ -29,6 +29,7 @@ import OperationalReadinessCard from './components/OperationalReadinessCard';
 import type { MaintenanceBedItem } from './components/MaintenanceTrackerModal';
 import type { BulkRoomDescriptor } from './components/BulkGenderAndPrintModal';
 import RiskCommandRadar from './components/RiskCommandRadar';
+import ShiftActionInbox from './components/ShiftActionInbox';
 import { SpecialistWithDuty } from '@/lib/dutyRoster';
 import {
   getRoomGenderInfo,
@@ -2390,6 +2391,16 @@ export default function OccupancyDashboardPage() {
               />
             </StaggerItem>
           </StaggerGrid>
+
+          {/* ── 3.0 Shift-Start Action Inbox ("Việc cần xử lý đầu ca") ── */}
+          {!loading && (
+            <ShiftActionInbox
+              workers={workers}
+              selectedKtx={selectedKTX}
+              pendingQrSummary={pendingQrSummary}
+              maintenanceTickets={allMaintenanceTickets}
+            />
+          )}
 
           {/* ── 3a. Pre-flight Operational Readiness Checklist ── */}
           {!loading && showReadinessCard && (

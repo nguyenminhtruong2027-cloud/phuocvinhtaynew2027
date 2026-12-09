@@ -1228,29 +1228,22 @@ export default function MaintenanceCenterClient() {
         </section>
       )}
 
-      {/* Main Tab Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-bdr pb-2">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-act border border-bdr2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('tickets')}
-            className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer inline-flex items-center gap-2 ${
-              activeTab === 'tickets' ? 'bg-surf text-tx shadow-sm' : 'text-mu hover:text-tx'
-            }`}
-          >
-            <Wrench size={15} />
-            <span>Phiếu báo hỏng QR ({scopedTickets.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('facilities_beds')}
-            className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer inline-flex items-center gap-2 ${
-              activeTab === 'facilities_beds' ? 'bg-surf text-tx shadow-sm' : 'text-mu hover:text-tx'
-            }`}
-          >
-            <BedDouble size={15} />
-            <span>Giường & Ghi chú CSVC ({infraRows.length})</span>
-          </button>
+      {/* Main Section Bar — focused strictly on repair tickets; room/bed state lives in Cơ sở vật chất & Phòng & Giường */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-bdr pb-2.5">
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="inline-flex items-center gap-2 text-sm font-extrabold text-tx">
+            <Wrench size={15} className="text-pri" />
+            <span>Phiếu báo hỏng &amp; Sửa chữa</span>
+            <span className="text-xs font-mono font-tabular text-mu">({scopedTickets.length})</span>
+          </div>
+          {infraRows.length > 0 && (
+            <Link
+              href="/bed-management"
+              className="text-xs font-medium text-lnk hover:underline whitespace-nowrap"
+            >
+              {infraRows.length} giường/phòng có ghi chú CSVC — xem tại Phòng &amp; Giường →
+            </Link>
+          )}
         </div>
 
         {/* Bulk Cleanup Action for Completed Tickets */}

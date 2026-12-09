@@ -64,6 +64,7 @@ interface RoomOverviewBoardProps {
   onToggleRoomLock: (ktx: string, day: string, room: string, locked: boolean, reason?: string) => Promise<void>;
   onPrintRoomRoster: (room: OverviewRoomGroup) => Promise<void>;
   onPrintDayRosters: (dayLabel: string, rooms: OverviewRoomGroup[]) => Promise<void>;
+  roomTicketCounts?: Record<string, number>;
   busy?: boolean;
 }
 
@@ -116,6 +117,7 @@ export default function RoomOverviewBoard({
   onToggleRoomLock,
   onPrintRoomRoster,
   onPrintDayRosters,
+  roomTicketCounts,
   busy = false,
 }: RoomOverviewBoardProps) {
   const [selectedDay, setSelectedDay] = useState<string>('ALL');
@@ -155,10 +157,12 @@ export default function RoomOverviewBoard({
       if (quickFilter === 'has_space') return !locked && availableEmpty > 0;
       if (quickFilter === 'empty_100') return !locked && r.occupied === 0 && r.beds.length > 0;
       if (quickFilter === 'full') return r.beds.length > 0 && availableEmpty === 0;
-      if (quickFilter === 'issues_locked') return locked || r.maintenance > 0 || r.overloaded;
+      const roomKey = `${r.ktx}||${r.day}||${r.room}`;
+      const openTickets = roomTicketCounts?.[roomKey] || 0;
+      if (quickFilter === 'issues_locked') return locked || r.maintenance > 0 || openTickets > 0 || r.overloaded;
       return true;
     });
-  }, [roomGroups, effectiveDay, quickFilter, roomLocks, getReservationForBed]);
+  }, [roomGroups, effectiveDay, quickFilter, roomLocks, getReservationForBed, roomTicketCounts]);
 
   const groupedByDay = useMemo(() => {
     const map = new Map<string, { ktx: string; day: string; rooms: OverviewRoomGroup[] }>();
@@ -458,17 +462,28 @@ export default function RoomOverviewBoard({
                             />
                           </div>
 
-                          {(room.maintenance > 0 || reservedInRoom > 0 || room.overloaded) && (
-                            <div className="mt-1.5 pt-1.5 border-t border-bdr flex items-center gap-2 text-[10.5px] font-medium">
-                              {room.maintenance > 0 && (
-                                <span className="text-wn">{room.maintenance} bảo trì</span>
-                              )}
-                              {reservedInRoom > 0 && (
-                                <span className="text-purple-400">{reservedInRoom} giữ chỗ</span>
-                              )}
-                              {room.overloaded && <span className="text-dgr">Quá tải</span>}
-                            </div>
-                          )}
+                          {(() => {
+                            const openTickets = roomTicketCounts?.[roomKey] || 0;
+                            if (room.maintenance <= 0 && reservedInRoom <= 0 && !room.overloaded && openTickets <= 0) {
+                              return null;
+                            }
+                            return (
+                              <div className="mt-1.5 pt-1.5 border-t border-bdr flex items-center flex-wrap gap-2 text-[10.5px] font-medium">
+                                {openTickets > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-dgr font-semibold">
+                                    <Wrench size={10} /> {openTickets} phiếu hỏng
+                                  </span>
+                                )}
+                                {room.maintenance > 0 && (
+                                  <span className="text-wn">{room.maintenance} giường BT</span>
+                                )}
+                                {reservedInRoom > 0 && (
+                                  <span className="text-purple-400">{reservedInRoom} giữ chỗ</span>
+                                )}
+                                {room.overloaded && <span className="text-dgr">Quá tải</span>}
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -631,6 +646,21 @@ export default function RoomOverviewBoard({
                     {isLocked && (
                       <div className="px-3 py-2 rounded-lg tint-wn border border-wn/40 text-xs text-wn">
                         Phòng đang tạm khóa: <strong>{lockEntry?.reason || 'Đang vệ sinh / bảo trì'}</strong>
+                      </div>
+                    )}
+
+                    {(roomTicketCounts?.[roomKey] || 0) > 0 && (
+                      <div className="px-3 py-2 rounded-lg tint-dgr border border-dgr/40 text-xs text-dgr flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <Wrench size={13} />
+                          Phòng đang có {roomTicketCounts?.[roomKey]} phiếu báo hỏng CSVC chưa sửa xong
+                        </span>
+                        <Link
+                          href="/facilities?tab=maintenance"
+                          className="font-bold underline whitespace-nowrap hover:opacity-80"
+                        >
+                          Xem bảo trì →
+                        </Link>
                       </div>
                     )}
                   </div>

@@ -1,0 +1,255 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  ArrowUpRight,
+  BedDouble,
+  CheckCircle2,
+  ClipboardCheck,
+  FileCheck2,
+  QrCode,
+  Wrench,
+} from 'lucide-react';
+import type { Worker } from '@/data/workers';
+import type { MaintenanceTicket } from '@/lib/maintenanceTickets';
+import {
+  computeThreeNightAbsenceAlerts,
+  fetchRoomAttendanceLogs,
+  type ThreeNightAbsenceAlert,
+} from '@/lib/roomAttendance';
+import { daysSinceVN } from '@/lib/vnDate';
+
+interface ShiftActionInboxProps {
+  workers: Worker[];
+  selectedKtx: string;
+  pendingQrSummary: { registrations: number; checkouts: number };
+  maintenanceTickets: MaintenanceTicket[];
+}
+
+interface InboxItem {
+  id: string;
+  label: string;
+  count: number;
+  unit: string;
+  detail: string;
+  href: string;
+  severity: 'danger' | 'warning' | 'info' | 'clear';
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+export default function ShiftActionInbox({
+  workers,
+  selectedKtx,
+  pendingQrSummary,
+  maintenanceTickets,
+}: ShiftActionInboxProps) {
+  const router = useRouter();
+  const [absenceAlerts, setAbsenceAlerts] = useState<ThreeNightAbsenceAlert[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    const activeWorkers = workers.filter((w) => !w.ngayRaKTX);
+    if (activeWorkers.length === 0) {
+      setAbsenceAlerts([]);
+      return;
+    }
+    fetchRoomAttendanceLogs(7)
+      .then((logs) => {
+        if (!alive) return;
+        const scoped =
+          selectedKtx && selectedKtx !== 'Tất cả'
+            ? activeWorkers.filter((w) => w.ktx === selectedKtx)
+            : activeWorkers;
+        setAbsenceAlerts(computeThreeNightAbsenceAlerts(logs, scoped));
+      })
+      .catch(() => {
+        if (alive) setAbsenceAlerts([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [workers, selectedKtx]);
+
+  const items = useMemo<InboxItem[]>(() => {
+    const activeWorkers = workers.filter(
+      (w) => !w.ngayRaKTX && (!selectedKtx || selectedKtx === 'Tất cả' || w.ktx === selectedKtx)
+    );
+
+    const unassignedCount = activeWorkers.filter(
+      (w) => !w.phongSo?.trim() || !w.giuong?.trim()
+    ).length;
+
+    const overdueTamTruCount = activeWorkers.filter((w) => {
+      if ((w.tamTruStatus || 'unregistered') === 'registered') return false;
+      const days = daysSinceVN(w.ngayVaoKTX || w.createdAt || '');
+      return days !== null && days > 3;
+    }).length;
+
+    const pendingQrCount =
+      (pendingQrSummary?.registrations || 0) + (pendingQrSummary?.checkouts || 0);
+
+    const openTickets = (maintenanceTickets || []).filter(
+      (t) =>
+        (t.status === 'open' || t.status === 'in_progress') &&
+        (!selectedKtx || selectedKtx === 'Tất cả' || !t.ktx || t.ktx === selectedKtx)
+    );
+    const urgentTickets = openTickets.filter((t) => t.priority === 'urgent');
+
+    const threeNightCount = absenceAlerts.length;
+
+    return [
+      {
+        id: 'unassigned',
+        label: 'Chưa xếp giường',
+        count: unassignedCount,
+        unit: 'CN',
+        detail: unassignedCount > 0 ? 'Cần phân phòng / giường' : 'Đã xếp đủ chỗ',
+        href: '/bed-management?tab=batch',
+        severity: unassignedCount > 0 ? 'warning' : 'clear',
+        icon: BedDouble,
+      },
+      {
+        id: 'tam_tru_overdue',
+        label: 'Quá hạn tạm trú >3 ngày',
+        count: overdueTamTruCount,
+        unit: 'CN',
+        detail: overdueTamTruCount > 0 ? 'Cần chốt đợt khai báo CA' : 'Đúng hạn khai báo',
+        href: '/worker-management?tab=tam_tru&overdue=1',
+        severity: overdueTamTruCount > 0 ? 'danger' : 'clear',
+        icon: FileCheck2,
+      },
+      {
+        id: 'qr_pending',
+        label: 'Phiếu QR chờ duyệt',
+        count: pendingQrCount,
+        unit: 'phiếu',
+        detail:
+          pendingQrCount > 0
+            ? `${pendingQrSummary.registrations} vào · ${pendingQrSummary.checkouts} ra`
+            : 'Không có phiếu tồn',
+        href: '/qr-portal',
+        severity: pendingQrCount > 0 ? 'info' : 'clear',
+        icon: QrCode,
+      },
+      {
+        id: 'absence_3nights',
+        label: 'Vắng không phép 3 đêm',
+        count: threeNightCount,
+        unit: 'CN',
+        detail: threeNightCount > 0 ? 'Nguy cơ tự ý bỏ KTX' : 'Điểm danh ổn định',
+        href: '/bed-management?tab=attendance',
+        severity: threeNightCount > 0 ? 'danger' : 'clear',
+        icon: ClipboardCheck,
+      },
+      {
+        id: 'maintenance_open',
+        label: urgentTickets.length > 0 ? 'Sự cố CSVC khẩn cấp' : 'Sự cố CSVC đang mở',
+        count: urgentTickets.length > 0 ? urgentTickets.length : openTickets.length,
+        unit: 'phiếu',
+        detail:
+          urgentTickets.length > 0
+            ? `Tổng ${openTickets.length} phiếu chưa đóng`
+            : openTickets.length > 0
+            ? 'Chờ kỹ thuật tiếp nhận'
+            : 'Thiết bị vận hành tốt',
+        href: '/facilities?tab=maintenance',
+        severity:
+          urgentTickets.length > 0
+            ? 'danger'
+            : openTickets.length > 0
+            ? 'warning'
+            : 'clear',
+        icon: Wrench,
+      },
+    ];
+  }, [workers, selectedKtx, pendingQrSummary, maintenanceTickets, absenceAlerts]);
+
+  const totalActionable = items.reduce((sum, item) => sum + item.count, 0);
+
+  return (
+    <section
+      aria-label="Hộp việc cần xử lý đầu ca"
+      className="rounded-xl border border-bdr bg-surf p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-bdr">
+        <div>
+          <h2 className="text-sm font-bold text-tx tracking-tight">
+            Việc cần xử lý đầu ca
+          </h2>
+          <p className="text-xs text-mu mt-0.5">
+            Bấm trực tiếp vào từng đầu việc để mở đúng màn hình đã lọc sẵn.
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 text-xs font-semibold">
+          {totalActionable === 0 ? (
+            <span className="inline-flex items-center gap-1.5 text-ok">
+              <CheckCircle2 className="w-4 h-4" />
+              Đầu ca sạch việc
+            </span>
+          ) : (
+            <span className="text-tx font-mono tabular-nums">
+              {totalActionable.toLocaleString('vi-VN')} đầu việc cần xử lý
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+        {items.map((item) => {
+          const Icon = item.icon;
+          const countColor =
+            item.severity === 'danger'
+              ? 'text-dgr'
+              : item.severity === 'warning'
+              ? 'text-wn'
+              : item.severity === 'info'
+              ? 'text-lnk'
+              : 'text-mu';
+          const iconColor =
+            item.severity === 'danger'
+              ? 'text-dgr'
+              : item.severity === 'warning'
+              ? 'text-wn'
+              : item.severity === 'info'
+              ? 'text-lnk'
+              : 'text-ok';
+          const borderTone =
+            item.severity === 'danger'
+              ? 'border-dgr/35 hover:border-dgr/60'
+              : item.severity === 'warning'
+              ? 'border-wn/35 hover:border-wn/60'
+              : item.severity === 'info'
+              ? 'border-lnk/30 hover:border-lnk/55'
+              : 'border-bdr hover:border-bdr2';
+
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => router.push(item.href)}
+              className={`group text-left rounded-lg border bg-page/60 hover:bg-act/60 p-3 transition-colors flex flex-col justify-between gap-2 ${borderTone}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-tx truncate">
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${iconColor}`} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <ArrowUpRight className="w-3.5 h-3.5 text-mu opacity-60 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
+              </div>
+
+              <div className="flex items-baseline gap-1.5">
+                <span className={`text-xl font-extrabold font-mono tabular-nums leading-none ${countColor}`}>
+                  {item.count.toLocaleString('vi-VN')}
+                </span>
+                <span className="text-[11px] font-medium text-mu">{item.unit}</span>
+              </div>
+
+              <p className="text-[11px] text-mu truncate">{item.detail}</p>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

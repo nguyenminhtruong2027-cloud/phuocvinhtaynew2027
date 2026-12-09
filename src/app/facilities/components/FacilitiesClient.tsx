@@ -909,9 +909,22 @@ export default function FacilitiesClient() {
   const [quickEditMode, setQuickEditMode] = useState(false);
   const [quickDrafts, setQuickDrafts] = useState<Record<string, QuickRowDraft>>({});
   const [savingQuickAll, setSavingQuickAll] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
   const suppressRealtimeUntilRef = useRef<number>(0);
   const isEditingAnyRef = useRef<boolean>(false);
   isEditingAnyRef.current = Boolean(editingId) || quickEditMode;
+
+  useEffect(() => {
+    if (!toolsMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [toolsMenuOpen]);
 
   const supabase = createClient();
 
@@ -3335,87 +3348,113 @@ export default function FacilitiesClient() {
             <p className="text-xs sm:text-sm text-mu mt-0.5">Theo dõi và cập nhật trang thiết bị từng phòng/khu vực</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
           <input ref={fileInputRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={handleImportExcel} />
-          {isAdmin && (
+
+          {/* Clean consolidated Tools dropdown (replaces 7 scattered buttons) */}
+          <div className="relative" ref={toolsMenuRef}>
             <button
-              onClick={() => setShowSync3DModal(true)}
+              type="button"
+              onClick={() => setToolsMenuOpen(prev => !prev)}
               disabled={loading || importing || deleting}
-              title="Khởi tạo đồng bộ 90 phòng chuẩn KTX Phước Vĩnh Tây (6 Dãy × 15 Phòng × 20 giường) khớp 1:1 với Sơ đồ 3D"
-              className="flex items-center justify-center gap-1.5 px-3 py-2 border border-pri/45 bg-pri/10 text-pri hover:bg-pri/20 rounded-xl text-xs sm:text-sm font-bold disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 border border-bdr2 bg-surf text-tx hover:bg-act rounded-xl text-xs sm:text-sm font-semibold disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Box size={15} />
-              <span>Đồng bộ chuẩn 3D</span>
+              {importing ? <Loader2 size={15} className="animate-spin text-ok" /> : <Layers size={15} className="text-mu" />}
+              <span>{importing ? 'Đang import...' : 'Công cụ CSVC'}</span>
+              <ChevronDown size={14} className={`text-mu transition-transform ${toolsMenuOpen ? 'rotate-180' : ''}`} />
             </button>
-          )}
-          {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && rows.length > 0 && (
-            <button
-              type="button"
-              onClick={() => openRenumberModal(filterDay || undefined, false)}
-              disabled={loading || renumbering}
-              title="Đặt tên phòng chức năng (BQL, Kho, Y tế...) và tự đánh lại số các Phòng ở từ 1, đồng bộ toàn bộ công nhân & sơ đồ giường"
-              className="flex items-center justify-center gap-1.5 px-3 py-2 border border-bdr2 bg-surf text-tx hover:bg-act rounded-xl text-xs sm:text-sm font-bold disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
-            >
-              <ListOrdered size={15} className="text-pri" />
-              <span>Đổi tên / Đánh số phòng</span>
-            </button>
-          )}
-          {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && rows.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowBulkEquipmentModal(true)}
-              disabled={loading || bulkUpdating}
-              title="Áp định mức điều hòa, tủ, quạt, bóng tuýp... hàng loạt cho nhiều phòng hoặc cả Dãy"
-              className="flex items-center justify-center gap-1.5 px-3 py-2 border border-bdr2 bg-bdg text-lnk hover:opacity-90 rounded-xl text-xs sm:text-sm font-bold disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
-            >
-              <Layers size={15} />
-              <span>Áp định mức hàng loạt</span>
-            </button>
-          )}
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              title="Tải file Excel mẫu chuẩn 17 cột (Giường tầng × 2 tự tính Sức chứa + Sheet hướng dẫn)"
-              className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
-            >
-              <FileSpreadsheet size={15} className="text-ok" />
-              <span>Tải file mẫu</span>
-            </button>
-          )}
-          {isAdmin && (
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={importing}
-              className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
-            >
-              {importing ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} className="text-ok" />}
-              {importing ? 'Đang import...' : 'Import Excel'}
-            </button>
-          )}
-          <button
-            onClick={handleExportExcel}
-            disabled={loading || sortedRows.length === 0}
-            className="flex items-center justify-center gap-2 px-3 py-2 border border-bdr2 bg-surf text-tx rounded-xl text-xs sm:text-sm font-semibold hover:bg-act disabled:opacity-60 transition-colors flex-1 sm:flex-initial shadow-sm cursor-pointer"
-          >
-            <Download size={15} className="text-lnk" />
-            Xuất Excel
-          </button>
-          {canDeleteAll && (
-            <button
-              onClick={handleRequestDeleteAll}
-              disabled={loading || sortedRows.length === 0 || deleting}
-              title={hasActiveFilters ? "Xóa tất cả các phòng đang hiển thị theo bộ lọc" : `Xóa tất cả ${sortedRows.length} phòng trong danh mục`}
-              className="flex items-center justify-center gap-1.5 px-3 py-2 border border-dgr/40 tint-dgr text-dgr hover:opacity-90 rounded-xl text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50 flex-1 sm:flex-initial"
-            >
-              <Trash2 size={15} />
-              <span>Xóa tất cả</span>
-            </button>
-          )}
+
+            {toolsMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-bdr2 bg-surf shadow-xl py-1.5 z-50">
+                {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && rows.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { setToolsMenuOpen(false); setShowBulkEquipmentModal(true); }}
+                      disabled={bulkUpdating}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                    >
+                      <Layers size={14} className="text-lnk shrink-0" />
+                      <span>Áp định mức thiết bị hàng loạt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setToolsMenuOpen(false); openRenumberModal(filterDay || undefined, false); }}
+                      disabled={renumbering}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                    >
+                      <ListOrdered size={14} className="text-pri shrink-0" />
+                      <span>Đổi tên / Đánh số phòng</span>
+                    </button>
+                  </>
+                )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => { setToolsMenuOpen(false); setShowSync3DModal(true); }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  >
+                    <Box size={14} className="text-pri shrink-0" />
+                    <span>Đồng bộ khung chuẩn 3D</span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-bdr" />
+
+                <button
+                  type="button"
+                  onClick={() => { setToolsMenuOpen(false); handleExportExcel(); }}
+                  disabled={sortedRows.length === 0}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                >
+                  <Download size={14} className="text-lnk shrink-0" />
+                  <span>Xuất danh mục Excel</span>
+                </button>
+                {isAdmin && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { setToolsMenuOpen(false); fileInputRef.current?.click(); }}
+                      disabled={importing}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                    >
+                      <Upload size={14} className="text-ok shrink-0" />
+                      <span>Import từ Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setToolsMenuOpen(false); handleDownloadTemplate(); }}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                    >
+                      <FileSpreadsheet size={14} className="text-ok shrink-0" />
+                      <span>Tải file Excel mẫu chuẩn</span>
+                    </button>
+                  </>
+                )}
+
+                {canDeleteAll && (
+                  <>
+                    <div className="my-1 border-t border-bdr" />
+                    <button
+                      type="button"
+                      onClick={() => { setToolsMenuOpen(false); handleRequestDeleteAll(); }}
+                      disabled={sortedRows.length === 0 || deleting}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-bold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 size={14} className="shrink-0" />
+                      <span>{hasActiveFilters ? 'Xóa phòng theo bộ lọc' : 'Xóa tất cả danh mục'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
           {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
             <button
+              type="button"
               onClick={() => { setAddModalInitialKtx(null); setShowAddModal(true); }}
-              className="flex items-center justify-center gap-2 px-4 py-2 btn-glow-primary rounded-xl text-xs sm:text-sm font-semibold flex-1 sm:flex-initial cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 btn-glow-primary rounded-xl text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus size={15} />
               <span>Thêm phòng mới</span>

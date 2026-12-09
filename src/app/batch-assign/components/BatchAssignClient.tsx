@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   Loader2,
   Lock,
+  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -18,6 +19,7 @@ import {
   Table2,
   Target,
   Undo2,
+  Upload,
   Users,
   Wand2,
   X,
@@ -56,6 +58,8 @@ import { releaseBedsForWorkers, syncBedForWorkerSave } from '@/lib/bedSync';
 import { createClient } from '@/lib/supabase/client';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import { exportToExcel } from '@/lib/exportExcel';
+import { printDoorRosterSheets, type DoorRosterRoomPayload } from '@/lib/doorRosterPrint';
+import GroupExcelIntakeModal from './GroupExcelIntakeModal';
 
 type SourcePreset = 'unbedded' | 'by_unit' | 'recent_7d' | 'all';
 type PackingStrategy = 'cohesion' | 'empty_first';
@@ -81,12 +85,14 @@ interface CommittedUndoEntry {
 interface LastCommittedBatch {
   committedAt: string;
   roomCount: number;
+  rooms: Array<{ ktx: string; day: string; room: string }>;
   entries: CommittedUndoEntry[];
 }
 
 export interface BatchAssignClientProps {
   embedded?: boolean;
   externalRoomLocks?: RoomLockMap;
+  initialOpenIntake?: boolean;
   onCommitted?: () => void;
 }
 
@@ -103,9 +109,10 @@ function isWorkerUnbedded(w: Worker): boolean {
 export default function BatchAssignClient({
   embedded = false,
   externalRoomLocks,
+  initialOpenIntake = false,
   onCommitted,
 }: BatchAssignClientProps = {}) {
-  const { workers, loading: workersLoading, refreshWorkers } = useWorkers();
+  const { workers, loading: workersLoading, refreshWorkers, importWorkers } = useWorkers();
   const { currentUser, isAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
 
@@ -149,6 +156,8 @@ export default function BatchAssignClient({
   const [commitProgress, setCommitProgress] = useState('');
   const [copiedZalo, setCopiedZalo] = useState(false);
   const [lastCommittedBatch, setLastCommittedBatch] = useState<LastCommittedBatch | null>(null);
+  const [showIntakeModal, setShowIntakeModal] = useState<boolean>(Boolean(initialOpenIntake));
+  const [printingRosters, setPrintingRosters] = useState<boolean>(false);
 
   const loadMetadata = useCallback(async () => {
     setMetaLoading(true);
@@ -675,6 +684,7 @@ export default function BatchAssignClient({
         setLastCommittedBatch({
           committedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
           roomCount: roomGroups.length,
+          rooms: roomGroups.map(g => ({ ktx: g.ktx, day: g.day, room: g.room })),
           entries: undoEntries,
         });
         await refreshWorkers();
@@ -751,10 +761,98 @@ export default function BatchAssignClient({
     }
   };
 
+  const handlePrintCommittedA4 = async () => {
+    if (!lastCommittedBatch || lastCommittedBatch.rooms.length === 0 || printingRosters) return;
+    setPrintingRosters(true);
+    try {
+      const payloads: DoorRosterRoomPayload[] = lastCommittedBatch.rooms.map(r => {
+        const normRoom = normalizeRoomLabel(r.room);
+        const fac = facilities.find(
+          f =>
+            (f.ktx || '').trim() === r.ktx &&
+            (f.day || '').trim() === r.day &&
+            normalizeRoomLabel(f.phong_khu_vuc || '') === normRoom
+        );
+        const capacity = Math.max(1, Number(fac?.giuong || 20));
+        const roomResidents = workers.filter(
+          w =>
+            isWorkerActive(w) &&
+            (w.ktx || '').trim() === r.ktx &&
+            (w.day || '').trim() === r.day &&
+            normalizeRoomLabel(w.phongSo || '') === normRoom
+        );
+        const byBedNum = new Map<number, Worker>();
+        roomResidents.forEach(w => {
+          const n = parseInt(String(w.giuong || '').replace(/\D/g, ''), 10);
+          if (!isNaN(n) && n > 0 && !byBedNum.has(n)) byBedNum.set(n, w);
+        });
+        const beds: DoorRosterRoomPayload['beds'] = [];
+        for (let n = 1; n <= capacity; n++) {
+          const occupant = byBedNum.get(n);
+          beds.push({
+            bedNumber: String(n),
+            bunkSet: Math.ceil(n / 2),
+            tierLabel: n % 2 === 1 ? 'Tầng dưới' : 'Tầng trên',
+            status: occupant ? 'occupied' : 'empty',
+            hoVaTen: occupant?.hoVaTen || '',
+            maNV: occupant?.maNV || '',
+            donVi: occupant?.donVi || '',
+            soDienThoai: occupant?.soDienThoai || '',
+            ghiChu: occupant?.ghiChu || '',
+          });
+        }
+        const femaleCount = roomResidents.filter(w => toRoomGenderBucket(w.gioiTinh) === 'female').length;
+        const maleCount = roomResidents.length - femaleCount;
+        const genderLabel =
+          femaleCount > 0 && maleCount === 0
+            ? 'Phòng Nữ'
+            : maleCount > 0 && femaleCount === 0
+              ? 'Phòng Nam'
+              : roomResidents.length === 0
+                ? 'Trống'
+                : 'Hỗn hợp';
+        const firstUnit = roomResidents.find(w => w.donVi)?.donVi;
+        const firstLeader = roomResidents.find(w => w.toTruong)?.toTruong;
+        return {
+          ktx: r.ktx,
+          day: r.day,
+          room: r.room,
+          genderLabel,
+          capacity,
+          occupiedCount: roomResidents.length,
+          primaryUnit: firstUnit,
+          teamLeader: firstLeader,
+          beds,
+        };
+      });
+
+      await printDoorRosterSheets(payloads);
+    } catch (err: any) {
+      toast.error(err?.message || 'Không thể in danh sách dán cửa A4.');
+    } finally {
+      setPrintingRosters(false);
+    }
+  };
+
   const isLoading = workersLoading || metaLoading;
 
   return (
     <div className={embedded ? 'space-y-4 pb-20' : 'max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5 pb-24'}>
+      {showIntakeModal && (
+        <GroupExcelIntakeModal
+          existingWorkers={workers}
+          defaultKtx={targetKtx !== 'all' ? targetKtx : ktxOptions[0] || 'KTX Phước Vĩnh Tây'}
+          onImportWorkers={importWorkers}
+          onImportedIds={(ids, unitHint) => {
+            setSourcePreset('unbedded');
+            if (unitHint) setUnitFilter('all');
+            setSelectedIds(new Set(ids));
+            setInitializedSelection(true);
+          }}
+          onClose={() => setShowIntakeModal(false)}
+        />
+      )}
+
       {/* Standalone Header (hidden when embedded in BedManagementClient) */}
       {!embedded && (
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -784,17 +882,26 @@ export default function BatchAssignClient({
         </div>
       )}
 
-      {/* 1-Click Undo Banner right after a batch commit */}
+      {/* 1-Click Batch A4 Door Roster Print + Undo Banner right after a batch commit */}
       {lastCommittedBatch && (
         <div className="rounded-xl border border-ok2/50 bg-okbg/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs text-tx min-w-0">
             <CheckCircle2 size={16} className="text-ok shrink-0" />
             <span>
               Vừa xếp xong <strong>{lastCommittedBatch.entries.length} công nhân</strong> vào{' '}
-              <strong>{lastCommittedBatch.roomCount} phòng</strong> lúc {lastCommittedBatch.committedAt}. Nếu nhầm dãy/phòng, bạn có thể hoàn tác ngay.
+              <strong>{lastCommittedBatch.roomCount} phòng</strong> lúc {lastCommittedBatch.committedAt}.
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <button
+              type="button"
+              disabled={printingRosters}
+              onClick={() => void handlePrintCommittedA4()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {printingRosters ? <Loader2 size={13} className="animate-spin" /> : <Printer size={13} />}
+              <span>{printingRosters ? 'Đang tạo bản in...' : `In trọn bộ A4 dán cửa (${lastCommittedBatch.roomCount} phòng)`}</span>
+            </button>
             <button
               type="button"
               disabled={undoing}
@@ -802,7 +909,7 @@ export default function BatchAssignClient({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-wn/60 bg-surf hover:bg-act text-xs font-bold text-wn transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               {undoing ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />}
-              <span>{undoing ? 'Đang hoàn tác...' : 'Hoàn tác đợt xếp vừa rồi'}</span>
+              <span>{undoing ? 'Đang hoàn tác...' : 'Hoàn tác'}</span>
             </button>
             <button
               type="button"
@@ -882,15 +989,26 @@ export default function BatchAssignClient({
                   Lọc theo chưa có giường, đơn vị hoặc đợt mới vào
                 </p>
               </div>
-              {selectedIds.size > 0 && (
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={handleClearSelection}
-                  className="text-xs font-semibold text-mu hover:text-dgr transition-colors cursor-pointer whitespace-nowrap"
+                  onClick={() => setShowIntakeModal(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-pri/45 bg-pri/10 text-pri hover:bg-pri/20 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                  title="Nhập Excel đoàn mới 100–300 người, tự kiểm tra trùng & Blacklist trước khi xếp phòng"
                 >
-                  Bỏ chọn ({selectedIds.size})
+                  <Upload size={12} />
+                  <span>Nhập Excel đoàn mới</span>
                 </button>
-              )}
+                {selectedIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    className="text-xs font-semibold text-mu hover:text-dgr transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Bỏ chọn ({selectedIds.size})
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="p-3.5 border-b border-bdr space-y-2.5">
