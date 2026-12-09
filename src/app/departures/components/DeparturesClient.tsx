@@ -1,0 +1,643 @@
+'use client';
+
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRightLeft,
+  Check,
+  Download,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { useWorkers } from '@/context/WorkerContext';
+import { useAuth } from '@/context/AuthContext';
+import { useAudit } from '@/context/AuditContext';
+import { removeAccents } from '@/data/workers';
+import { exportToExcel } from '@/lib/exportExcel';
+import { getVNDateString } from '@/lib/vnDate';
+import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
+import { CraftIconBadge } from '@/components/ui/CraftIcon';
+import {
+  buildRestoredWorker,
+  calcRemainingRetentionDays,
+  DEPARTED_WORKERS_UPDATED_EVENT,
+  DEPARTURE_REASON_META,
+  DEPARTURE_RETENTION_DAYS,
+  fetchAllDepartedWorkers,
+  formatDateDDMMYYYY,
+  markDepartedWorkersRestored,
+  type DepartedWorkerRecord,
+  type DepartureReason,
+} from '@/lib/departedWorkers';
+
+type ReasonFilter = 'all' | DepartureReason;
+
+export default function DeparturesClient() {
+  const { workers: activeWorkers, addWorker, refreshWorkers } = useWorkers();
+  const { currentUser, isAdmin, canWriteBlock } = useAuth();
+  const { addLog } = useAudit();
+
+  const [records, setRecords] = useState<DepartedWorkerRecord[]>([]);
+  const [blacklist, setBlacklist] = useState<BlacklistRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const [reasonFilter, setReasonFilter] = useState<ReasonFilter>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [restoringIds, setRestoringIds] = useState<Set<string>>(new Set());
+  const [bulkRestoring, setBulkRestoring] = useState(false);
+  const [blacklistConflict, setBlacklistConflict] = useState<{
+    targets: DepartedWorkerRecord[];
+    matches: Array<{ record: DepartedWorkerRecord; reason: string }>;
+  } | null>(null);
+
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (silent) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const [depList, blRes] = await Promise.all([
+          fetchAllDepartedWorkers(activeWorkers),
+          fetchBlacklist().catch(() => ({ data: [] as BlacklistRecord[] })),
+        ]);
+        setRecords(depList);
+        setBlacklist(blRes.data || []);
+      } catch (err) {
+        toast.error(`Không thể tải danh sách chuyển ra: ${err instanceof Error ? err.message : 'Lỗi kết nối'}`);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [activeWorkers]
+  );
+
+  useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
+  useEffect(() => {
+    const onUpdated = () => void loadData(true);
+    window.addEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
+  }, [loadData]);
+
+  const scopedRecords = useMemo(() => {
+    if (isAdmin) return records;
+    return records.filter(r => !r.day || canWriteBlock(r.day, r.ktx));
+  }, [records, isAdmin, canWriteBlock]);
+
+  const stats = useMemo(() => {
+    let dieuChuyen = 0;
+    let nghiViec = 0;
+    let raNgoaiO = 0;
+    for (const r of scopedRecords) {
+      if (r.reason === 'dieu_chuyen') dieuChuyen++;
+      else if (r.reason === 'ra_ngoai_o') raNgoaiO++;
+      else nghiViec++;
+    }
+    return {
+      total: scopedRecords.length,
+      dieuChuyen,
+      nghiViec,
+      raNgoaiO,
+    };
+  }, [scopedRecords]);
+
+  const filteredRecords = useMemo(() => {
+    const kw = removeAccents(deferredSearch.trim()).toLowerCase();
+    return scopedRecords.filter(r => {
+      if (reasonFilter !== 'all' && r.reason !== reasonFilter) return false;
+      const d = (r.departedDate || '').slice(0, 10);
+      if (dateFrom && d && d < dateFrom) return false;
+      if (dateTo && d && d > dateTo) return false;
+      if (kw) {
+        const hay = removeAccents(
+          `${r.hoVaTen} ${r.maNV} ${r.cccd} ${r.ktx} ${r.day} ${r.phongSo} ${r.donVi} ${r.note || ''}`
+        ).toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [scopedRecords, reasonFilter, dateFrom, dateTo, deferredSearch]);
+
+  const allVisibleSelected =
+    filteredRecords.length > 0 && filteredRecords.every(r => selectedIds.has(r.id));
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        filteredRecords.forEach(r => next.delete(r.id));
+        return next;
+      });
+    } else {
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        filteredRecords.forEach(r => next.add(r.id));
+        return next;
+      });
+    }
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const executeRestore = useCallback(
+    async (targets: DepartedWorkerRecord[]) => {
+      if (targets.length === 0) return;
+      const isBulk = targets.length > 1;
+      if (isBulk) setBulkRestoring(true);
+      setRestoringIds(prev => {
+        const next = new Set(prev);
+        targets.forEach(t => next.add(t.id));
+        return next;
+      });
+
+      const actorName = currentUser?.name || currentUser?.email || 'Hệ thống';
+      const restoredRecordIds: string[] = [];
+      let failed = 0;
+
+      try {
+        for (const rec of targets) {
+          try {
+            const workerPayload = buildRestoredWorker(rec);
+            await addWorker(workerPayload);
+            restoredRecordIds.push(rec.id);
+            const reasonLabel = DEPARTURE_REASON_META[rec.reason]?.label || 'Rời KTX';
+            addLog(
+              `${actorName} (${currentUser?.email || 'system'})`,
+              'CREATE',
+              `Khôi phục công nhân: ${rec.hoVaTen} (Mã NV: ${rec.maNV || rec.cccd || 'N/A'}) từ danh sách ${reasonLabel}`
+            );
+          } catch {
+            failed++;
+          }
+        }
+
+        if (restoredRecordIds.length > 0) {
+          await markDepartedWorkersRestored(restoredRecordIds);
+          setRecords(prev => prev.filter(r => !restoredRecordIds.includes(r.id)));
+          setSelectedIds(prev => {
+            const next = new Set(prev);
+            restoredRecordIds.forEach(id => next.delete(id));
+            return next;
+          });
+          await refreshWorkers();
+          toast.success(
+            restoredRecordIds.length === 1
+              ? `Đã khôi phục hồ sơ "${targets[0].hoVaTen}" về danh sách chính (chờ xếp giường).`
+              : `Đã khôi phục ${restoredRecordIds.length} công nhân về danh sách chính.`
+          );
+        }
+        if (failed > 0) {
+          toast.error(`Có ${failed} hồ sơ không thể khôi phục.`);
+        }
+      } finally {
+        if (isBulk) setBulkRestoring(false);
+        setRestoringIds(prev => {
+          const next = new Set(prev);
+          targets.forEach(t => next.delete(t.id));
+          return next;
+        });
+      }
+    },
+    [addWorker, addLog, currentUser, refreshWorkers]
+  );
+
+  const requestRestore = useCallback(
+    (targets: DepartedWorkerRecord[]) => {
+      if (targets.length === 0) return;
+      const blMatches: Array<{ record: DepartedWorkerRecord; reason: string }> = [];
+      for (const rec of targets) {
+        const hit = matchBlacklistInMemory(blacklist, rec.cccd, rec.maNV);
+        if (hit.isBanned) {
+          blMatches.push({ record: rec, reason: hit.reason || 'Thuộc danh sách cấm vào KTX' });
+        }
+      }
+      if (blMatches.length > 0) {
+        setBlacklistConflict({ targets, matches: blMatches });
+        return;
+      }
+      void executeRestore(targets);
+    },
+    [blacklist, executeRestore]
+  );
+
+  const handleExportExcel = () => {
+    if (filteredRecords.length === 0) {
+      toast.warning('Không có dữ liệu để xuất Excel.');
+      return;
+    }
+    const rows = filteredRecords.map((r, idx) => ({
+      STT: idx + 1,
+      'Họ và tên': r.hoVaTen,
+      'Mã NV': r.maNV || '—',
+      KTX: r.ktx || '—',
+      Dãy: r.day || '—',
+      Phòng: r.phongSo || '—',
+      'Đơn vị': r.donVi || '—',
+      CCCD: r.cccd || '—',
+      'Số điện thoại': r.soDienThoai || '—',
+      'Lý do': DEPARTURE_REASON_META[r.reason]?.label || 'Nghỉ việc',
+      'Ngày chuyển ra': formatDateDDMMYYYY(r.departedDate),
+      'Còn lưu': `${calcRemainingRetentionDays(r.departedAt || r.departedDate)} ngày`,
+      'Ghi chú': r.note || '',
+    }));
+    exportToExcel(rows, `DieuChuyen_NghiViec_${getVNDateString()}`, 'Điều chuyển - Nghỉ việc');
+    toast.success(`Đã xuất ${rows.length} dòng ra file Excel.`);
+  };
+
+  const clearFilters = () => {
+    setSearch('');
+    setReasonFilter('all');
+    setDateFrom('');
+    setDateTo('');
+  };
+
+  const hasActiveFilters = Boolean(search || reasonFilter !== 'all' || dateFrom || dateTo);
+
+  const selectedTargets = useMemo(
+    () => filteredRecords.filter(r => selectedIds.has(r.id)),
+    [filteredRecords, selectedIds]
+  );
+
+  return (
+    <div className="px-4 sm:px-6 py-5 max-w-[1440px] mx-auto w-full space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <CraftIconBadge icon={ArrowRightLeft} tone="blue" size="md" interactive={false} />
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-tx tracking-tight">
+              Điều chuyển · Nghỉ việc
+            </h1>
+            <p className="text-xs sm:text-sm text-mu mt-0.5">
+              Danh sách theo dõi công nhân đã điều chuyển, nghỉ việc hoặc chuyển ra ngoài ở (lưu {DEPARTURE_RETENTION_DAYS} ngày để khôi phục nhanh)
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadData(true)}
+          disabled={refreshing}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+        >
+          <RefreshCw size={14} className={refreshing ? 'animate-spin text-pri2' : 'text-ic'} />
+          <span>Làm mới</span>
+        </button>
+      </div>
+
+      {/* 4 KPI Stat Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          { key: 'all' as ReasonFilter, label: 'Tổng đã chuyển ra', value: stats.total, accent: 'text-tx' },
+          { key: 'dieu_chuyen' as ReasonFilter, label: 'Điều chuyển', value: stats.dieuChuyen, accent: 'text-lnk' },
+          { key: 'nghi_viec' as ReasonFilter, label: 'Nghỉ việc', value: stats.nghiViec, accent: 'text-wn' },
+          { key: 'ra_ngoai_o' as ReasonFilter, label: 'Chuyển ra ngoài ở', value: stats.raNgoaiO, accent: 'text-mu' },
+        ].map(card => {
+          const active = reasonFilter === card.key;
+          return (
+            <button
+              key={card.key}
+              type="button"
+              onClick={() => setReasonFilter(card.key)}
+              className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-act border-pri/60'
+                  : 'bg-surf border-bdr hover:border-bdr2'
+              }`}
+            >
+              <p className="text-xs font-semibold text-mu">{card.label}</p>
+              <p className={`text-2xl sm:text-3xl font-extrabold mt-1 font-mono font-tabular ${card.accent}`}>
+                {card.value.toLocaleString('vi-VN')}
+              </p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Table Panel */}
+      <div className="rounded-2xl bg-surf border border-bdr overflow-hidden">
+        {/* Filter & Action Toolbar */}
+        <div className="p-4 border-b border-bdr space-y-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-ic pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="Tìm tên, mã NV, CCCD, ghi chú..."
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-bg border border-bdr2 text-xs sm:text-sm text-tx placeholder:text-mu focus:outline-none focus:border-pri"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-mu hover:text-tx cursor-pointer"
+                  aria-label="Xóa từ khóa"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                title="Xóa toàn bộ bộ lọc"
+                className="p-2 rounded-xl bg-bg hover:bg-act border border-bdr2 text-mu hover:text-tx transition-colors cursor-pointer shrink-0"
+              >
+                <X size={15} />
+              </button>
+            )}
+
+            <select
+              value={reasonFilter}
+              onChange={e => setReasonFilter(e.target.value as ReasonFilter)}
+              className="px-3 py-2 rounded-xl bg-bg border border-bdr2 text-xs sm:text-sm text-tx focus:outline-none focus:border-pri"
+            >
+              <option value="all">Tất cả lý do</option>
+              <option value="nghi_viec">Nghỉ việc</option>
+              <option value="dieu_chuyen">Điều chuyển</option>
+              <option value="ra_ngoai_o">Chuyển ra ngoài ở</option>
+            </select>
+
+            <div className="flex items-center gap-1.5 text-xs text-mu">
+              <span className="whitespace-nowrap">Từ</span>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={e => setDateFrom(e.target.value)}
+                className="px-2.5 py-2 rounded-xl bg-bg border border-bdr2 text-xs text-tx font-tabular focus:outline-none focus:border-pri"
+              />
+              <span className="whitespace-nowrap">Đến</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={e => setDateTo(e.target.value)}
+                className="px-2.5 py-2 rounded-xl bg-bg border border-bdr2 text-xs text-tx font-tabular focus:outline-none focus:border-pri"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedTargets.length === 0 || bulkRestoring}
+                onClick={() => requestRestore(selectedTargets)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:pointer-events-none text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {bulkRestoring ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                <span>
+                  Khôi phục đã chọn{selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ''}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                disabled={filteredRecords.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-bg hover:bg-act border border-bdr2 disabled:opacity-45 text-xs font-semibold text-tx transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download size={14} className="text-ic" />
+                <span>Xuất Excel</span>
+              </button>
+            </div>
+
+            <div className="text-xs text-mu font-tabular">
+              <span className="font-semibold text-tx">
+                {filteredRecords.length.toLocaleString('vi-VN')}
+              </span>
+              {' / '}
+              {scopedRecords.length.toLocaleString('vi-VN')} người
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              đã chọn{' '}
+              <span className="font-semibold text-tx">{selectedTargets.length}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Data Table */}
+        {loading ? (
+          <div className="p-12 flex flex-col items-center justify-center gap-2.5 text-mu">
+            <Loader2 size={24} className="animate-spin text-pri2" />
+            <p className="text-xs font-medium">Đang tải danh sách chuyển ra...</p>
+          </div>
+        ) : filteredRecords.length === 0 ? (
+          <div className="p-12 text-center space-y-2">
+            <ArrowRightLeft size={28} className="mx-auto text-ic opacity-60" />
+            <p className="text-sm font-bold text-tx">
+              {hasActiveFilters ? 'Không tìm thấy hồ sơ khớp bộ lọc' : 'Chưa có công nhân nào trong danh sách chuyển ra'}
+            </p>
+            <p className="text-xs text-mu max-w-md mx-auto">
+              {hasActiveFilters
+                ? 'Thử xóa bớt bộ lọc ngày hoặc chuyển lý do về Tất cả.'
+                : `Khi công nhân nghỉ việc, điều chuyển hoặc chuyển ra ngoài ở, hồ sơ sẽ tự động lưu tại đây trong ${DEPARTURE_RETENTION_DAYS} ngày để có thể khôi phục nhanh.`}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="mt-2 px-3.5 py-1.5 rounded-xl bg-act hover:bg-bdr text-xs font-semibold text-tx transition-colors cursor-pointer"
+              >
+                Xóa bộ lọc
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-bdr bg-bg/60 text-[11px] font-bold text-mu">
+                  <th className="py-2.5 px-3 w-10 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="Chọn tất cả"
+                      className="rounded border-bdr2 text-pri focus:ring-pri cursor-pointer"
+                    />
+                  </th>
+                  <th className="py-2.5 px-2.5 w-12 text-center">STT</th>
+                  <th className="py-2.5 px-3">Họ và tên</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Mã NV</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">KTX</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Dãy</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Phòng</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">CCCD</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Lý do</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Ngày</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Còn lưu</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-bdr text-xs sm:text-[13px]">
+                {filteredRecords.map((rec, idx) => {
+                  const checked = selectedIds.has(rec.id);
+                  const isRestoring = restoringIds.has(rec.id);
+                  const remainDays = calcRemainingRetentionDays(rec.departedAt || rec.departedDate);
+                  const meta = DEPARTURE_REASON_META[rec.reason] || DEPARTURE_REASON_META.nghi_viec;
+                  const reasonColor =
+                    meta.tone === 'info'
+                      ? 'text-lnk'
+                      : meta.tone === 'warning'
+                      ? 'text-wn'
+                      : 'text-mu';
+
+                  return (
+                    <tr
+                      key={rec.id}
+                      className={`transition-colors ${
+                        checked ? 'bg-pri/5' : 'hover:bg-act/45'
+                      }`}
+                    >
+                      <td className="py-2.5 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSelectRow(rec.id)}
+                          aria-label={`Chọn ${rec.hoVaTen}`}
+                          className="rounded border-bdr2 text-pri focus:ring-pri cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-2.5 px-2.5 text-center text-mu font-mono font-tabular">
+                        {idx + 1}
+                      </td>
+                      <td className="py-2.5 px-3 min-w-[165px]">
+                        <p className="font-semibold text-tx leading-snug">{rec.hoVaTen}</p>
+                        {(rec.donVi || rec.note) && (
+                          <p className="text-[11px] text-mu truncate max-w-[240px]">
+                            {[rec.donVi, rec.note].filter(Boolean).join(' · ')}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
+                        {rec.maNV || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-tx whitespace-nowrap">
+                        {rec.ktx || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-tx whitespace-nowrap">
+                        {rec.day || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
+                        {rec.phongSo || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-tabular text-mu whitespace-nowrap">
+                        {rec.cccd || '—'}
+                      </td>
+                      <td className={`py-2.5 px-3 font-semibold whitespace-nowrap ${reasonColor}`}>
+                        {meta.label}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
+                        {formatDateDDMMYYYY(rec.departedDate)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 font-mono font-tabular font-semibold whitespace-nowrap ${
+                          remainDays <= 10 ? 'text-dgr' : 'text-ok'
+                        }`}
+                      >
+                        {remainDays} ngày
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={isRestoring || bulkRestoring}
+                          onClick={() => requestRestore([rec])}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-bg hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {isRestoring ? (
+                            <Loader2 size={12} className="animate-spin text-pri2" />
+                          ) : (
+                            <RotateCcw size={12} className="text-pri2" />
+                          )}
+                          <span>Khôi phục</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Blacklist Conflict Confirmation Modal */}
+      {blacklistConflict && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop-scrim fade-in"
+          onClick={() => setBlacklistConflict(null)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="surface-elevated rounded-2xl shadow-2xl w-full max-w-md border border-dgr/40 p-5 space-y-4 modal-enter"
+          >
+            <div className="flex items-start gap-3">
+              <CraftIconBadge icon={ShieldAlert} tone="rose" size="md" interactive={false} />
+              <div>
+                <h3 className="text-base font-extrabold text-tx">Cảnh báo Danh sách đen (Blacklist)</h3>
+                <p className="text-xs text-mu mt-1 leading-relaxed">
+                  Phát hiện {blacklistConflict.matches.length} công nhân thuộc danh sách hạn chế lưu trú:
+                </p>
+              </div>
+            </div>
+
+            <div className="max-h-48 overflow-y-auto divide-y divide-bdr rounded-xl border border-bdr bg-bg/50">
+              {blacklistConflict.matches.map(m => (
+                <div key={m.record.id} className="p-2.5 text-xs">
+                  <p className="font-bold text-tx">
+                    {m.record.hoVaTen} {m.record.cccd ? `· ${m.record.cccd}` : ''}
+                  </p>
+                  <p className="text-dgr mt-0.5">{m.reason}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-bdr">
+              <button
+                type="button"
+                onClick={() => setBlacklistConflict(null)}
+                className="btn-secondary text-xs cursor-pointer"
+              >
+                Hủy bỏ
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targets = blacklistConflict.targets;
+                    setBlacklistConflict(null);
+                    void executeRestore(targets);
+                  }}
+                  className="btn-danger text-xs cursor-pointer"
+                >
+                  Admin vẫn khôi phục
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

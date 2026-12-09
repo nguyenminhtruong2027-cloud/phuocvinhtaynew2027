@@ -42,9 +42,11 @@ import {
   saveWorkerTablePrefs,
 } from '@/lib/workerTablePrefs';
 import { analyzeWorkerHygiene } from './DataHygieneModal';
-import { getTamTruLoaiLabel } from '@/lib/cccdHelpers';
+import { getTamTruLoaiLabel, getDateExpiryStatus } from '@/lib/cccdHelpers';
 import type { TamTruBatchUpdatePayload } from './TamTruBatchUpdateModal';
+import type { DepartureConfirmPayload } from './DeleteConfirmModal';
 import { bulkUpdateTamTruAtomic } from '@/lib/databaseUpgrade';
+import { DEPARTURE_REASON_META, recordDepartedWorkers } from '@/lib/departedWorkers';
 
 const WorkerFormModal = dynamic(() => import('./WorkerFormModal'), { ssr: false });
 const WorkerDetailModal = dynamic(() => import('./WorkerDetailModal'), { ssr: false });
@@ -54,6 +56,7 @@ const BatchCheckoutReconcileModal = dynamic(() => import('./BatchCheckoutReconci
 const DataHygieneModal = dynamic(() => import('./DataHygieneModal'), { ssr: false });
 const TamTruBatchUpdateModal = dynamic(() => import('./TamTruBatchUpdateModal'), { ssr: false });
 const QuickReentryModal = dynamic(() => import('./QuickReentryModal'), { ssr: false });
+const TeamsManagementClient = dynamic(() => import('@/app/teams/components/TeamsManagementClient'), { ssr: false });
 
 export interface FilterState {
   search: string;
@@ -2203,6 +2206,12 @@ function BulkTransferWorkersModal({
 export function WorkerManagementClient() {
   const { workers, loading, addWorker, updateWorker, deleteWorkers, deleteAllWorkers, importWorkers, updateTamTruStatus, bulkUpdateKtx, bulkUpdateWorkers, refreshWorkers } = useWorkers();
   const searchParams = useSearchParams();
+  const [hubTab, setHubTab] = useState<'residents' | 'tam_tru' | 'teams'>(() => {
+    const t = searchParams?.get('tab');
+    if (t === 'tam_tru' || t === 'teams') return t;
+    return 'residents';
+  });
+  const [tamTruCardFilter, setTamTruCardFilter] = useState<'all' | 'unregistered' | 'registered' | 'expiring' | 'expired'>('all');
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const [sortKey, setSortKey] = useState<keyof Worker>('stt');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -2385,6 +2394,7 @@ export function WorkerManagementClient() {
   useEffect(() => {
     if (!urlHydratedRef.current || typeof window === 'undefined') return;
     const params = new URLSearchParams();
+    if (hubTab !== 'residents') params.set('tab', hubTab);
     const viewParam = searchParams?.get('view');
     if (viewParam) params.set('view', viewParam);
     if (filters.search) params.set('search', filters.search);
@@ -2403,7 +2413,17 @@ export function WorkerManagementClient() {
     lastSyncedQsRef.current = nextQs;
     const nextUrl = nextQs ? `${window.location.pathname}?${nextQs}` : window.location.pathname;
     window.history.replaceState(null, '', nextUrl);
-  }, [filters, page, searchParams]);
+  }, [filters, page, searchParams, hubTab]);
+
+  // Keep hubTab synced with ?tab= deep links
+  useEffect(() => {
+    const t = searchParams?.get('tab');
+    if (t === 'tam_tru' || t === 'teams') {
+      setHubTab(t);
+    } else if (t === 'residents') {
+      setHubTab('residents');
+    }
+  }, [searchParams]);
 
   // Open WorkerDetailModal directly once per ?view=workerId param from CommandPalette
   const lastHandledViewRef = useRef<string | null>(null);
@@ -2590,6 +2610,12 @@ export function WorkerManagementClient() {
     } else if (filters.tamTruStatus) {
       list = list.filter(w => (w.tamTruStatus || 'unregistered') === filters.tamTruStatus);
     }
+    if (hubTab === 'tam_tru' && (tamTruCardFilter === 'expiring' || tamTruCardFilter === 'expired')) {
+      list = list.filter(w => {
+        if (w.ngayRaKTX || w.tamTruStatus !== 'registered') return false;
+        return getDateExpiryStatus(w.tamTruHetHan, 15).state === tamTruCardFilter;
+      });
+    }
 
     // 1-Tap Quick Smart Filter Chips
     if (quickChip === 'overdue_tamtru') {
@@ -2626,7 +2652,7 @@ export function WorkerManagementClient() {
       return sortDir === 'asc' ? cmp : -cmp;
     });
     return list;
-  }, [workers, searchIndexById, deferredSearch, filters.ktx, filters.building, filters.room, filters.platoon, filters.profileStatus, filters.toTruong, filters.province, filters.tamTruStatus, quickChip, sortKey, sortDir]);
+  }, [workers, searchIndexById, deferredSearch, filters.ktx, filters.building, filters.room, filters.platoon, filters.profileStatus, filters.toTruong, filters.province, filters.tamTruStatus, quickChip, sortKey, sortDir, hubTab, tamTruCardFilter]);
 
   const hygieneStats = useMemo(() => analyzeWorkerHygiene(workers), [workers]);
   const enteredTodayCount = useMemo(
@@ -2798,23 +2824,39 @@ export function WorkerManagementClient() {
     return true;
   }, [workers, currentUser, writeAuditLog, checkRoomCapacity, addWorker, updateWorker, isAdmin, canWriteBlock]);
 
-  const handleDelete = useCallback(async (targets: Worker | Worker[]) => {
+  const handleDelete = useCallback(async (targets: Worker | Worker[], payload?: DepartureConfirmPayload) => {
     const arr = Array.isArray(targets) ? targets : [targets];
     const ids = arr.map(t => t.id);
     const userEmail = currentUser?.email ?? 'unknown';
     const userName = currentUser?.name ?? userEmail;
-    const now = formatDateVN(nowVN());
+    const reason = payload?.reason ?? 'nghi_viec';
+    const reasonLabel = DEPARTURE_REASON_META[reason]?.label ?? 'Nghỉ việc';
+    const archiveForRestore = payload?.archiveForRestore ?? true;
     try {
+      if (archiveForRestore) {
+        await recordDepartedWorkers(arr, {
+          reason,
+          note: payload?.note,
+          departedDate: payload?.departedDate,
+          actor: userName,
+        });
+      }
       await deleteWorkers(ids);
       setSelectedIds(new Set());
       setDeleteTarget(null);
-      // Log each deleted worker with name + maNV/CCCD
       arr.forEach(w => {
-        writeAuditLog('DELETE', `Xóa công nhân: ${w.hoVaTen} (Mã NV: ${w.maNV || w.cccd || 'N/A'})`);
+        writeAuditLog(
+          'DELETE',
+          `${archiveForRestore ? `Chuyển ra (${reasonLabel})` : 'Xóa hồ sơ'}: ${w.hoVaTen} (Mã NV: ${w.maNV || w.cccd || 'N/A'})${payload?.note ? ` · ${payload.note}` : ''}`
+        );
       });
-      toast.success(`Đã xóa ${ids.length} công nhân`);
+      toast.success(
+        archiveForRestore
+          ? `Đã chuyển ${ids.length} công nhân sang Điều chuyển · Nghỉ việc (${reasonLabel}, lưu 60 ngày)`
+          : `Đã xóa hẳn ${ids.length} hồ sơ công nhân`
+      );
     } catch (err) {
-      toast.error(`Lỗi xóa: ${err instanceof Error ? err.message : 'Không thể xóa'}`);
+      toast.error(`Lỗi xử lý: ${err instanceof Error ? err.message : 'Không thể thực hiện'}`);
     }
   }, [currentUser, writeAuditLog, deleteWorkers]);
 
@@ -3468,6 +3510,142 @@ export function WorkerManagementClient() {
           </div>
         </div>
 
+        {/* ── Unified 3-Tab Nhân sự Hub Switcher ── */}
+        {(() => {
+          const activeResidents = workers.filter(w => !w.ngayRaKTX);
+          let tamTruReg = 0;
+          let tamTruUnreg = 0;
+          let tamTruExpiring = 0;
+          let tamTruExpired = 0;
+          for (const w of activeResidents) {
+            if (w.tamTruStatus === 'registered') {
+              tamTruReg++;
+              const exp = getDateExpiryStatus(w.tamTruHetHan, 15);
+              if (exp.state === 'expired') tamTruExpired++;
+              else if (exp.state === 'expiring') tamTruExpiring++;
+            } else {
+              tamTruUnreg++;
+            }
+          }
+          return (
+            <>
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr w-fit overflow-x-auto max-w-full">
+                {[
+                  { id: 'residents' as const, label: 'Danh sách đang ở', count: activeResidents.length },
+                  { id: 'tam_tru' as const, label: 'Đăng ký tạm trú', count: tamTruUnreg },
+                  { id: 'teams' as const, label: 'Tổ đội & Đơn vị', count: undefined },
+                ].map(t => {
+                  const active = hubTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setHubTab(t.id);
+                        if (t.id === 'tam_tru' && tamTruCardFilter === 'all' && !filters.tamTruStatus) {
+                          setFilters(prev => ({ ...prev, tamTruStatus: 'unregistered' }));
+                          setTamTruCardFilter('unregistered');
+                          setPage(1);
+                        } else if (t.id === 'residents' && tamTruCardFilter !== 'all') {
+                          setTamTruCardFilter('all');
+                          setFilters(prev => ({ ...prev, tamTruStatus: '' }));
+                          setPage(1);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active ? 'bg-pri text-white shadow-sm' : 'text-mu hover:text-tx hover:bg-act/60'
+                      }`}
+                    >
+                      <span>{t.label}</span>
+                      {t.count !== undefined && (
+                        <span
+                          className={`text-[11px] font-mono font-tabular px-1.5 py-0.5 rounded-md ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : t.id === 'tam_tru' && t.count > 0
+                              ? 'tint-wn text-wn'
+                              : 'bg-act text-mu'
+                          }`}
+                        >
+                          {t.count.toLocaleString('vi-VN')}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hubTab === 'tam_tru' && (
+                <div className="rounded-2xl bg-surf border border-bdr p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div>
+                      <h2 className="text-sm font-extrabold text-tx">Quản lý khai báo Tạm trú · Lưu trú Công an xã</h2>
+                      <p className="text-xs text-mu mt-0.5">
+                        Lọc nhanh người chưa khai báo, cập nhật trạng thái hàng loạt hoặc xuất mẫu trình Công an xã
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setTamTruBatchState({ open: true, targetIds: Array.from(selectedIds), initialTab: selectedIds.size > 0 ? 'selected' : 'reconcile' })}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-bg hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <CheckCircle2 size={14} className="text-ok" />
+                        <span>Cập nhật hàng loạt</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowTamTruExport(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity whitespace-nowrap cursor-pointer"
+                      >
+                        <FileCheck size={14} />
+                        <span>Xuất mẫu Công an xã</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {[
+                      { id: 'unregistered' as const, label: 'Chưa đăng ký', count: tamTruUnreg, tone: 'text-wn', applyStatus: 'unregistered' },
+                      { id: 'registered' as const, label: 'Đã đăng ký', count: tamTruReg, tone: 'text-ok', applyStatus: 'registered' },
+                      { id: 'expiring' as const, label: 'Sắp hết hạn (≤15 ngày)', count: tamTruExpiring, tone: 'text-wn', applyStatus: 'registered' },
+                      { id: 'expired' as const, label: 'Đã quá hạn tạm trú', count: tamTruExpired, tone: 'text-dgr', applyStatus: 'registered' },
+                    ].map(c => {
+                      const active = tamTruCardFilter === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            const nextId = active ? 'all' : c.id;
+                            setTamTruCardFilter(nextId);
+                            setFilters(prev => ({
+                              ...prev,
+                              tamTruStatus: nextId === 'all' ? '' : c.applyStatus,
+                            }));
+                            setPage(1);
+                          }}
+                          className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                            active ? 'bg-act border-pri/60' : 'bg-bg/60 border-bdr hover:border-bdr2'
+                          }`}
+                        >
+                          <p className="text-[11px] font-semibold text-mu">{c.label}</p>
+                          <p className={`text-xl font-extrabold font-mono font-tabular mt-0.5 ${c.tone}`}>
+                            {c.count.toLocaleString('vi-VN')}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
+
+      {hubTab === 'teams' ? (
+        <TeamsManagementClient embedded />
+      ) : (
+        <>
       <WorkerFilters filters={filters} onChange={f => { setFilters(f); setPage(1); }} workers={workers} />
 
       {/* 1-Tap Quick Smart Filter Chips + Column/Density Picker + Data Hygiene Trigger */}
@@ -3749,6 +3927,8 @@ export function WorkerManagementClient() {
           <button onClick={() => setPage(totalPages)} disabled={page === totalPages || totalPages === 0} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">»</button>
         </div>
       </div>
+        </>
+      )}
 
       {showAddModal && (
         <WorkerFormModal
@@ -3772,7 +3952,7 @@ export function WorkerManagementClient() {
       )}
       {editingWorker && <WorkerFormModal worker={editingWorker} onSave={handleSave} onClose={() => setEditingWorker(null)} allWorkers={workers} />}
       {viewingWorker && <WorkerDetailModal worker={viewingWorker} onClose={() => setViewingWorker(null)} onEdit={w => { setViewingWorker(null); setEditingWorker(w); }} canEdit={canWriteBlock(viewingWorker.day, viewingWorker.ktx)} onDelete={canDeleteSingle && canWriteBlock(viewingWorker.day, viewingWorker.ktx) ? w => { setViewingWorker(null); setDeleteTarget(w); } : undefined} />}
-      {deleteTarget && canDeleteSingle && <DeleteConfirmModal target={deleteTarget} onConfirm={() => handleDelete(deleteTarget)} onClose={() => setDeleteTarget(null)} />}
+      {deleteTarget && canDeleteSingle && <DeleteConfirmModal target={deleteTarget} onConfirm={(payload) => handleDelete(deleteTarget, payload)} onClose={() => setDeleteTarget(null)} />}
       {showImport && <ExcelImportModal onClose={() => setShowImport(false)} onImport={handleImport} existingWorkers={workers} />}
       {showTamTruExport && (
         <TamTruExportModal

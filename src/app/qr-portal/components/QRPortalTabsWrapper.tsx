@@ -23,30 +23,24 @@ import {
 } from 'lucide-react';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 
-type PortalTab =
-  | 'worker_portal'
-  | 'attendance'
-  | 'registration'
-  | 'checkout_approval'
-  | 'bed_inspect'
-  | 'issue_qr';
+type PortalTab = 'registration' | 'checkout_approval' | 'attendance_inspect' | 'self_service';
 
 const ALL_TABS: readonly PortalTab[] = [
-  'worker_portal',
-  'attendance',
   'registration',
   'checkout_approval',
-  'bed_inspect',
-  'issue_qr',
+  'attendance_inspect',
+  'self_service',
 ];
 
-const TECHNICIAN_TABS: readonly PortalTab[] = ['issue_qr', 'bed_inspect'];
+const TECHNICIAN_TABS: readonly PortalTab[] = ['self_service', 'attendance_inspect'];
 
 export default function QRPortalTabsWrapper() {
   const { isAdmin, isTechnician, canWriteBlock } = useAuth();
   const [isMounted, setIsMounted] = useState(false);
-  const [activeTab, setActiveTab] = useState<PortalTab>('attendance');
-  const [visitedTabs, setVisitedTabs] = useState<Set<PortalTab>>(() => new Set(['attendance']));
+  const [activeTab, setActiveTab] = useState<PortalTab>('registration');
+  const [attendanceSub, setAttendanceSub] = useState<'attendance' | 'bed_inspect'>('attendance');
+  const [selfServiceSub, setSelfServiceSub] = useState<'worker_portal' | 'issue_qr'>('worker_portal');
+  const [visitedTabs, setVisitedTabs] = useState<Set<PortalTab>>(() => new Set(['registration']));
   const [pendingRegistrationCount, setPendingRegistrationCount] = useState<number>(0);
   const [pendingCheckoutCount, setPendingCheckoutCount] = useState<number>(0);
   const [showCheckoutQrBox, setShowCheckoutQrBox] = useState<boolean>(false);
@@ -62,36 +56,52 @@ export default function QRPortalTabsWrapper() {
     [isTechnician]
   );
 
-  // Respect ?tab=... deep links (including legacy ?tab=checkout -> unified checkout_approval with QR box open)
+  // Respect ?tab=... deep links (fully backwards-compatible with all 6 legacy tab keys)
   useEffect(() => {
     setIsMounted(true);
     try {
       const rawTab = new URLSearchParams(window.location.search).get('tab');
+      if (!rawTab) return;
+
+      let mapped: PortalTab | null = null;
       if (rawTab === 'checkout') {
-        hasExplicitTabParamRef.current = true;
-        setActiveTab('checkout_approval');
+        mapped = 'checkout_approval';
         setShowCheckoutQrBox(true);
-        setVisitedTabs(prev => {
-          const next = new Set(prev);
-          next.add('checkout_approval');
-          return next;
-        });
-      } else if (rawTab && (ALL_TABS as readonly string[]).includes(rawTab)) {
-        const typed = rawTab as PortalTab;
+      } else if (rawTab === 'checkout_approval' || rawTab === 'registration') {
+        mapped = rawTab;
+      } else if (rawTab === 'attendance' || rawTab === 'attendance_inspect') {
+        mapped = 'attendance_inspect';
+        setAttendanceSub('attendance');
+      } else if (rawTab === 'bed_inspect') {
+        mapped = 'attendance_inspect';
+        setAttendanceSub('bed_inspect');
+      } else if (rawTab === 'worker_portal' || rawTab === 'self_service') {
+        mapped = 'self_service';
+        setSelfServiceSub('worker_portal');
+      } else if (rawTab === 'issue_qr') {
+        mapped = 'self_service';
+        setSelfServiceSub('issue_qr');
+      }
+
+      if (mapped) {
         hasExplicitTabParamRef.current = true;
-        setActiveTab(typed);
+        setActiveTab(mapped);
         setVisitedTabs(prev => {
           const next = new Set(prev);
-          next.add(typed);
+          next.add(mapped!);
           return next;
         });
       }
     } catch {}
   }, []);
 
-  // Ensure Technician lands on an allowed tab ('issue_qr' by default)
+  // Ensure Technician lands on allowed tabs & sub-tabs
   useEffect(() => {
     if (!isMounted) return;
+    if (isTechnician) {
+      setSelfServiceSub('issue_qr');
+      setAttendanceSub('bed_inspect');
+    }
     if (!allowedTabs.includes(activeTab)) {
       const fallback = allowedTabs[0];
       setActiveTab(fallback);
@@ -101,7 +111,7 @@ export default function QRPortalTabsWrapper() {
         return next;
       });
     }
-  }, [isMounted, allowedTabs, activeTab]);
+  }, [isMounted, isTechnician, allowedTabs, activeTab]);
 
   const handleTabChange = useCallback((nextTab: PortalTab) => {
     userSwitchedTabRef.current = true;
@@ -122,45 +132,32 @@ export default function QRPortalTabsWrapper() {
   }, []);
 
   const fetchPendingCounts = useCallback(async () => {
-    if (isTechnician) {
-      setPendingRegistrationCount(0);
-      setPendingCheckoutCount(0);
-      return;
-    }
+    if (isTechnician) return;
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('worker_registrations')
-        .select('id, status, ghi_chu, day, ktx')
+        .select('id, type, status, day, ktx')
         .eq('status', 'pending');
+      if (error || !Array.isArray(data)) return;
 
-      if (data) {
-        let regCount = 0;
-        let checkoutCount = 0;
-        for (const r of data) {
-          if (!(isAdmin || canWriteBlock(r.day, r.ktx))) continue;
-          if (r.ghi_chu?.startsWith('[CHECKOUT]')) {
-            checkoutCount++;
-          } else {
-            regCount++;
-          }
-        }
-        setPendingRegistrationCount(regCount);
-        setPendingCheckoutCount(checkoutCount);
+      let regCount = 0;
+      let chkCount = 0;
+      for (const row of data) {
+        if (!isAdmin && !canWriteBlock(row.day, row.ktx)) continue;
+        if (row.type === 'checkout') chkCount++;
+        else regCount++;
+      }
+      setPendingRegistrationCount(regCount);
+      setPendingCheckoutCount(chkCount);
 
-        // Auto-prioritize a pending approval tab once on initial load if no ?tab= was specified
-        if (
-          !autoFocusedPendingRef.current &&
-          !hasExplicitTabParamRef.current &&
-          !userSwitchedTabRef.current
-        ) {
-          autoFocusedPendingRef.current = true;
-          if (regCount > 0) {
-            setActiveTab('registration');
-            setVisitedTabs(prev => new Set(prev).add('registration'));
-          } else if (checkoutCount > 0) {
-            setActiveTab('checkout_approval');
-            setVisitedTabs(prev => new Set(prev).add('checkout_approval'));
-          }
+      if (!hasExplicitTabParamRef.current && !userSwitchedTabRef.current && !autoFocusedPendingRef.current) {
+        autoFocusedPendingRef.current = true;
+        if (regCount > 0) {
+          setActiveTab('registration');
+          setVisitedTabs(prev => new Set(prev).add('registration'));
+        } else if (chkCount > 0) {
+          setActiveTab('checkout_approval');
+          setVisitedTabs(prev => new Set(prev).add('checkout_approval'));
         }
       }
     } catch {
@@ -169,47 +166,56 @@ export default function QRPortalTabsWrapper() {
   }, [supabase, isAdmin, isTechnician, canWriteBlock]);
 
   useEffect(() => {
-    fetchPendingCounts();
+    void fetchPendingCounts();
     if (isTechnician) return;
-    return subscribeTableChangesDebounced('worker_registrations', () => {
-      fetchPendingCounts();
-    }, 450);
+    return subscribeTableChangesDebounced(
+      'worker_registrations',
+      () => {
+        void fetchPendingCounts();
+      },
+      450
+    );
   }, [fetchPendingCounts, isTechnician]);
 
   const tabItems = useMemo(() => {
     const full = [
-      { id: 'worker_portal' as PortalTab, label: 'Cổng Công Nhân', icon: Smartphone },
-      { id: 'attendance' as PortalTab, label: 'QR Điểm Danh', icon: ClipboardList },
       {
         id: 'registration' as PortalTab,
-        label: 'Đăng ký cư trú',
+        label: 'Đăng ký vào & Duyệt mới',
         icon: QrCode,
         count: pendingRegistrationCount > 0 ? pendingRegistrationCount : undefined,
         tone: (pendingRegistrationCount > 0 ? 'warning' : 'default') as 'warning' | 'default',
       },
       {
         id: 'checkout_approval' as PortalTab,
-        label: 'Check-out',
+        label: 'Đăng ký ra & Trả giường',
         icon: UserCheck,
         count: pendingCheckoutCount > 0 ? pendingCheckoutCount : undefined,
         tone: (pendingCheckoutCount > 0 ? 'danger' : 'default') as 'danger' | 'default',
       },
-      { id: 'bed_inspect' as PortalTab, label: 'Kiểm Tra Giường', icon: ScanLine },
-      { id: 'issue_qr' as PortalTab, label: 'QR Báo Hỏng', icon: Wrench },
+      {
+        id: 'attendance_inspect' as PortalTab,
+        label: isTechnician ? 'Quét kiểm tra giường' : 'Điểm danh & Quét giường',
+        icon: ClipboardList,
+      },
+      {
+        id: 'self_service' as PortalTab,
+        label: isTechnician ? 'QR Báo hỏng phòng' : 'Cổng CN & QR Báo hỏng',
+        icon: Smartphone,
+      },
     ];
     return isTechnician ? full.filter(t => TECHNICIAN_TABS.includes(t.id)) : full;
   }, [isTechnician, pendingRegistrationCount, pendingCheckoutCount]);
 
-  // Prevent React Hydration Mismatch by rendering matching skeleton until client mount
   if (!isMounted) {
     return (
       <div className="min-h-screen bg-page" suppressHydrationWarning>
         <div className="bg-side border-b border-bdr px-4 md:px-6 py-2.5">
           <div className="flex gap-2 animate-pulse">
-            <div className="w-32 h-8 bg-surf/10 rounded" />
-            <div className="w-32 h-8 bg-surf/10 rounded" />
-            <div className="w-36 h-8 bg-surf/10 rounded" />
-            <div className="w-36 h-8 bg-surf/10 rounded" />
+            <div className="w-36 h-8 bg-surf/40 rounded" />
+            <div className="w-36 h-8 bg-surf/40 rounded" />
+            <div className="w-40 h-8 bg-surf/40 rounded" />
+            <div className="w-36 h-8 bg-surf/40 rounded" />
           </div>
         </div>
         <div className="p-4 md:p-6 max-w-7xl mx-auto">
@@ -221,7 +227,7 @@ export default function QRPortalTabsWrapper() {
 
   return (
     <div className="min-h-screen bg-page text-tx font-sans" suppressHydrationWarning>
-      {/* Main Nav Header */}
+      {/* Consolidated 4-Tab Header */}
       <header className="bg-side border-b border-bdr sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 md:px-6 py-2 flex items-center justify-between gap-4 overflow-x-auto">
           <SlidingTabs<PortalTab>
@@ -234,26 +240,15 @@ export default function QRPortalTabsWrapper() {
         </div>
       </header>
 
-      {/* Main Tab Content — lazy-mounted on first visit and kept alive for instant switching */}
       <main className="max-w-7xl mx-auto">
-        {!isTechnician && visitedTabs.has('worker_portal') && (
-          <div className={activeTab === 'worker_portal' ? 'block' : 'hidden'}>
-            <WorkerPortalQrTab />
-          </div>
-        )}
-        {!isTechnician && visitedTabs.has('attendance') && (
-          <div className={activeTab === 'attendance' ? 'block' : 'hidden'}>
-            <AttendancePortalClient />
-          </div>
-        )}
         {!isTechnician && visitedTabs.has('registration') && (
           <div className={activeTab === 'registration' ? 'block' : 'hidden'}>
             <QRPortalClient onPendingCountChange={setPendingRegistrationCount} />
           </div>
         )}
+
         {!isTechnician && visitedTabs.has('checkout_approval') && (
           <div className={activeTab === 'checkout_approval' ? 'block' : 'hidden'}>
-            {/* Collapsible QR Check-out & Poster Generator (unified with Approval Panel) */}
             <div className="px-4 md:px-6 pt-4 md:pt-5 max-w-7xl mx-auto">
               <div className="bg-surf border border-bdr rounded-xl overflow-hidden">
                 <button
@@ -291,14 +286,68 @@ export default function QRPortalTabsWrapper() {
             <CheckoutApprovalPanel onCountChange={setPendingCheckoutCount} />
           </div>
         )}
-        {visitedTabs.has('bed_inspect') && (
-          <div className={activeTab === 'bed_inspect' ? 'block' : 'hidden'}>
-            <BedInspectClient />
+
+        {visitedTabs.has('attendance_inspect') && (
+          <div className={activeTab === 'attendance_inspect' ? 'block' : 'hidden'}>
+            {!isTechnician && (
+              <div className="px-4 md:px-6 pt-4 flex items-center gap-1.5">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr">
+                  <button
+                    type="button"
+                    onClick={() => setAttendanceSub('attendance')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                      attendanceSub === 'attendance' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                    }`}
+                  >
+                    <ClipboardList size={13} />
+                    <span>QR Điểm Danh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAttendanceSub('bed_inspect')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                      attendanceSub === 'bed_inspect' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                    }`}
+                  >
+                    <ScanLine size={13} />
+                    <span>Quét Kiểm Tra Giường</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {attendanceSub === 'attendance' && !isTechnician ? <AttendancePortalClient /> : <BedInspectClient />}
           </div>
         )}
-        {visitedTabs.has('issue_qr') && (
-          <div className={activeTab === 'issue_qr' ? 'block' : 'hidden'}>
-            <RoomIssueQrPortalTab />
+
+        {visitedTabs.has('self_service') && (
+          <div className={activeTab === 'self_service' ? 'block' : 'hidden'}>
+            {!isTechnician && (
+              <div className="px-4 md:px-6 pt-4 flex items-center gap-1.5">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr">
+                  <button
+                    type="button"
+                    onClick={() => setSelfServiceSub('worker_portal')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                      selfServiceSub === 'worker_portal' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                    }`}
+                  >
+                    <Smartphone size={13} />
+                    <span>Cổng Tự Phục Vụ CN</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelfServiceSub('issue_qr')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                      selfServiceSub === 'issue_qr' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                    }`}
+                  >
+                    <Wrench size={13} />
+                    <span>QR Báo Hỏng Phòng</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {selfServiceSub === 'worker_portal' && !isTechnician ? <WorkerPortalQrTab /> : <RoomIssueQrPortalTab />}
           </div>
         )}
       </main>

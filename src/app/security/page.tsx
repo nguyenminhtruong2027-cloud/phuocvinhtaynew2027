@@ -1,9 +1,5 @@
-import SecurityDisciplineClient from './components/SecurityDisciplineClient';
-
-export const metadata = {
-  title: 'An Ninh, Kỷ Luật & Blacklist | KTX Phước Vĩnh Tây',
-};
+import { redirect } from 'next/navigation';
 
 export default function SecurityPage() {
-  return <SecurityDisciplineClient />;
+  redirect('/shift-handover?tab=security');
 }

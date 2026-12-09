@@ -43,7 +43,7 @@ import {
 
 type QuickFilter = 'all' | 'scattered' | 'tamtru' | 'issues';
 
-export default function TeamsManagementClient() {
+export default function TeamsManagementClient({ embedded = false }: { embedded?: boolean } = {}) {
   const { workers, loading, refreshing, refreshWorkers } = useWorkers();
   const { isAdmin, canWriteBlock } = useAuth();
 
@@ -220,18 +220,25 @@ export default function TeamsManagementClient() {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-bdr">
-        <div className="flex items-center gap-3">
-          <CraftIconBadge icon={Users2} badgeIcon={MessageSquare} tone="blue" size="md" />
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-tx tracking-tight">
-              Quản Lý Tổ Đội & Báo Cáo Zalo
-            </h1>
-            <p className="text-xs sm:text-sm text-mu mt-0.5">
-              Điều hành quân số theo Tổ trưởng · Tiểu đoàn · Đơn vị, phát hiện phân tán phòng & copy tin nhắn Zalo 1 chạm
-            </p>
+      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${embedded ? 'pb-1' : 'pb-3 border-b border-bdr'}`}>
+        {!embedded ? (
+          <div className="flex items-center gap-3">
+            <CraftIconBadge icon={Users2} badgeIcon={MessageSquare} tone="blue" size="md" />
+            <div>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-tx tracking-tight">
+                Quản Lý Tổ Đội & Báo Cáo Zalo
+              </h1>
+              <p className="text-xs sm:text-sm text-mu mt-0.5">
+                Điều hành quân số theo Tổ trưởng · Tiểu đoàn · Đơn vị, phát hiện phân tán phòng & copy tin nhắn Zalo 1 chạm
+              </p>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div>
+            <h2 className="text-sm font-extrabold text-tx">Quản lý theo Tổ trưởng · Tiểu đoàn · Đơn vị</h2>
+            <p className="text-xs text-mu mt-0.5">Phát hiện phân tán phòng, xuất danh sách tổ đội & copy báo cáo Zalo 1 chạm</p>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <button

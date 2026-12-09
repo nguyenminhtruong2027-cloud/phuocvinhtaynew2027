@@ -164,6 +164,15 @@ export default function AuditLogClient() {
   const [filterCategory, setFilterCategory] = useState<AuditCategory>('all');
   const [filterAction, setFilterAction] = useState('');
   const [searchKeyword, setSearchKeyword] = useState('');
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const q = new URLSearchParams(window.location.search).get('search');
+      if (q && q.trim()) setSearchKeyword(q.trim());
+    } catch {
+      // ignore URL parsing errors
+    }
+  }, []);
   const [datePreset, setDatePreset] = useState<QuickDatePreset>('all');
   const [filterDateFrom, setFilterDateFrom] = useState('');
   const [filterDateTo, setFilterDateTo] = useState('');

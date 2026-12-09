@@ -3,14 +3,15 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  LayoutDashboard, Users, Users2, ChevronLeft, ChevronRight, LogOut, BarChart2,
-  ClipboardList, ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, ShieldAlert, Search, Box, Wrench, Database
+  LayoutDashboard, Users, ChevronLeft, ChevronRight, LogOut, BarChart2,
+  ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, Search, ArrowRightLeft
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { fetchShiftHandovers } from '@/lib/shiftHandover';
+import { calcRemainingRetentionDays, DEPARTED_WORKERS_UPDATED_EVENT, loadDepartedStore } from '@/lib/departedWorkers';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
@@ -39,27 +40,23 @@ const NAV_GROUPS: Array<{ key: NavGroupKey; label: string }> = [
 const NAV_ITEMS: NavItem[] = [
   { id: 'nav-dashboard', label: 'Tổng Quan', href: '/', icon: LayoutDashboard, group: 'executive' },
   { id: 'nav-report', label: 'Báo Cáo Biến Động', href: '/report-dashboard', icon: BarChart2, group: 'executive' },
-  { id: 'nav-shift-handover', label: 'Sổ Giao Ca 24/7', href: '/shift-handover', icon: ClipboardCheck, group: 'executive' },
   { id: 'nav-workers', label: 'Quản Lý Công Nhân', href: '/worker-management', icon: Users, dynamicBadge: true, group: 'residents' },
+  { id: 'nav-departures', label: 'Điều Chuyển · Nghỉ Việc', href: '/departures', icon: ArrowRightLeft, group: 'residents' },
   { id: 'nav-beds', label: 'Phòng & Giường', href: '/bed-management', icon: BedDouble, group: 'residents' },
-  { id: 'nav-teams', label: 'Quản Lý Tổ Đội', href: '/teams', icon: Users2, group: 'residents' },
-  { id: 'nav-qr', label: 'QR Portal', href: '/qr-portal', icon: QrCode, group: 'residents' },
-  { id: 'nav-facilities', label: 'Cơ Sở Vật Chất', href: '/facilities', icon: Building2, group: 'operations' },
-  { id: 'nav-ktx-3d', label: 'Bản Đồ 3D KTX', href: '/ktx-3d', icon: Box, group: 'operations' },
-  { id: 'nav-maintenance', label: 'Kỹ Thuật & Bảo Trì', href: '/maintenance', icon: Wrench, group: 'operations' },
-  { id: 'nav-security', label: 'An Ninh & Kỷ Luật', href: '/security', icon: ShieldAlert, group: 'operations' },
-  { id: 'nav-user-mgmt', label: 'Quản Lý Tài Khoản', href: '/user-management', icon: UserCog, adminOnly: true, group: 'admin' },
-  { id: 'nav-audit', label: 'Nhật Ký Hệ Thống', href: '/audit-log', icon: ClipboardList, adminOnly: true, group: 'admin' },
-  { id: 'nav-db-health', label: 'Sức Khỏe CSDL', href: '/db-health', icon: Database, adminOnly: true, group: 'admin' },
+  { id: 'nav-qr', label: 'QR Vào / Ra', href: '/qr-portal', icon: QrCode, group: 'residents' },
+  { id: 'nav-facilities', label: 'Cơ Sở & Bảo Trì', href: '/facilities', icon: Building2, group: 'operations' },
+  { id: 'nav-shift-handover', label: 'Trực Ca & An Ninh', href: '/shift-handover', icon: ClipboardCheck, group: 'operations' },
+  { id: 'nav-user-mgmt', label: 'Quản Trị Hệ Thống', href: '/user-management', icon: UserCog, adminOnly: true, group: 'admin' },
 ];
 
-const TECHNICIAN_NAV_IDS = new Set(['nav-maintenance', 'nav-ktx-3d', 'nav-facilities', 'nav-shift-handover']);
+const TECHNICIAN_NAV_IDS = new Set(['nav-facilities', 'nav-shift-handover']);
 
 const SidebarNavLink = React.memo(function SidebarNavLink({
   item,
   pathname,
   collapsed,
   workerCount,
+  departedCount = 0,
   unbeddedCount = 0,
   pendingQrCount = 0,
   pendingMaintenanceCount = 0,
@@ -71,6 +68,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   pathname: string | null;
   collapsed: boolean;
   workerCount: number;
+  departedCount?: number;
   unbeddedCount?: number;
   pendingQrCount?: number;
   pendingMaintenanceCount?: number;
@@ -80,12 +78,15 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
 }) {
   const IconComponent = item.icon;
   const isActive = pathname === item.href;
+  const isDeparturesCount = item.id === 'nav-departures' && departedCount > 0;
   const isBedsPending = item.id === 'nav-beds' && unbeddedCount > 0;
   const isQrPending = item.id === 'nav-qr' && pendingQrCount > 0;
-  const isMaintPending = item.id === 'nav-maintenance' && pendingMaintenanceCount > 0;
+  const isMaintPending = item.id === 'nav-facilities' && pendingMaintenanceCount > 0;
   const isHandoverPending = item.id === 'nav-shift-handover' && pendingHandoverCount > 0;
   const badge = item.dynamicBadge
     ? workerCount
+    : isDeparturesCount
+    ? departedCount
     : isBedsPending
     ? unbeddedCount
     : isQrPending
@@ -224,9 +225,37 @@ export default function Sidebar() {
       ).length,
     [allWorkers]
   );
+  const [departedCount, setDepartedCount] = useState(0);
   const [pendingQrCount, setPendingQrCount] = useState(0);
   const [pendingMaintenanceCount, setPendingMaintenanceCount] = useState(0);
   const [pendingHandoverCount, setPendingHandoverCount] = useState(0);
+
+  useEffect(() => {
+    if (!currentUser || isTechnician) {
+      setDepartedCount(0);
+      return;
+    }
+    let active = true;
+    const loadCount = async () => {
+      try {
+        const list = await loadDepartedStore();
+        if (!active) return;
+        const count = list.filter(
+          r => !r.restoredAt && calcRemainingRetentionDays(r.departedAt || r.departedDate) > 0
+        ).length;
+        setDepartedCount(count);
+      } catch {
+        // non-blocking
+      }
+    };
+    void loadCount();
+    const onUpdated = () => void loadCount();
+    window.addEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
+    };
+  }, [currentUser, isTechnician]);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -460,6 +489,7 @@ export default function Sidebar() {
                     pathname={pathname}
                     collapsed={collapsed}
                     workerCount={workerCount}
+                    departedCount={departedCount}
                     unbeddedCount={unbeddedCount}
                     pendingQrCount={pendingQrCount}
                     pendingMaintenanceCount={pendingMaintenanceCount}
@@ -642,6 +672,7 @@ export default function Sidebar() {
                         pathname={pathname}
                         collapsed={false}
                         workerCount={workerCount}
+                        departedCount={departedCount}
                         unbeddedCount={unbeddedCount}
                         pendingQrCount={pendingQrCount}
                         pendingMaintenanceCount={pendingMaintenanceCount}

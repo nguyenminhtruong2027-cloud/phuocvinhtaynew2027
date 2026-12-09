@@ -1,13 +1,23 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import AppLayout from '@/components/AppLayout';
-import UserManagementClient from './components/UserManagementClient';
+import AdminHubClient from './components/AdminHubClient';
+
+export const metadata = {
+  title: 'Quản Trị Hệ Thống | KTX Phước Vĩnh Tây',
+};
 
 export default function UserManagementPage() {
   return (
     <AppLayout>
-      <div className="px-4 sm:px-6 py-5 max-w-6xl mx-auto w-full">
-        <UserManagementClient />
-      </div>
+      <Suspense
+        fallback={
+          <div className="flex items-center justify-center py-20">
+            <div className="w-8 h-8 border-2 border-pri border-t-transparent rounded-full animate-spin" />
+          </div>
+        }
+      >
+        <AdminHubClient />
+      </Suspense>
     </AppLayout>
   );
 }

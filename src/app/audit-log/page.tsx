@@ -1,11 +1,11 @@
-import React from 'react';
-import AppLayout from '@/components/AppLayout';
-import AuditLogClient from './components/AuditLogClient';
+import { redirect } from 'next/navigation';
 
-export default function AuditLogPage() {
-  return (
-    <AppLayout>
-      <AuditLogClient />
-    </AppLayout>
-  );
+export default async function AuditLogPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ search?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : undefined;
+  const q = sp?.search ? `&search=${encodeURIComponent(sp.search)}` : '';
+  redirect(`/user-management?tab=audit${q}`);
 }

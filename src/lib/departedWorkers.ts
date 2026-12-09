@@ -1,0 +1,468 @@
+import { Worker, removeAccents } from '@/data/workers';
+import { createClient } from '@/lib/supabase/client';
+import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
+import { getVNDateString } from '@/lib/vnDate';
+
+export type DepartureReason = 'nghi_viec' | 'dieu_chuyen' | 'ra_ngoai_o' | 'khac';
+
+export const DEPARTURE_RETENTION_DAYS = 60;
+const SETTINGS_KEY = 'departed_workers_v1';
+const LOCAL_STORAGE_KEY = 'ktx_departed_workers_v1';
+const MAX_STORED_RECORDS = 1500;
+export const DEPARTED_WORKERS_UPDATED_EVENT = 'ktx_departed_workers_updated';
+
+export const DEPARTURE_REASON_META: Record<
+  DepartureReason,
+  { label: string; shortLabel: string; tone: 'warning' | 'info' | 'neutral' }
+> = {
+  nghi_viec: { label: 'Nghỉ việc', shortLabel: 'Nghỉ việc', tone: 'warning' },
+  dieu_chuyen: { label: 'Điều chuyển', shortLabel: 'Điều chuyển', tone: 'info' },
+  ra_ngoai_o: { label: 'Chuyển ra ngoài ở', shortLabel: 'Ra ngoài ở', tone: 'neutral' },
+  khac: { label: 'Khác', shortLabel: 'Khác', tone: 'neutral' },
+};
+
+export interface DepartedWorkerRecord {
+  id: string;
+  workerId?: string;
+  hoVaTen: string;
+  maNV: string;
+  ktx: string;
+  day: string;
+  phongSo: string;
+  giuong?: string;
+  donVi: string;
+  tieuDoan: string;
+  gioiTinh: string;
+  ngaySinh: string;
+  cccd: string;
+  soDienThoai: string;
+  hoKhauTinh: string;
+  toTruong: string;
+  sdtToTruong: string;
+  ngayVaoKTX: string;
+  cccdNgayCap?: string;
+  cccdNgayHetHan?: string;
+  cccdNoiCap?: string;
+  cmndCu?: string;
+  danToc?: string;
+  quocTich?: string;
+  queQuan?: string;
+  ngheNghiep?: string;
+  reason: DepartureReason;
+  note?: string;
+  departedDate: string; // YYYY-MM-DD (VN)
+  departedAt: string; // ISO
+  departedBy?: string;
+  restoredAt?: string;
+  source: 'departed_store' | 'stay_history' | 'deletion_log';
+  stayHistoryIds?: string[];
+  deletionLogIds?: string[];
+}
+
+export function inferDepartureReason(raw?: string | null): DepartureReason {
+  const norm = removeAccents(String(raw || '')).toLowerCase();
+  if (norm.includes('dieu chuyen') || norm.includes('chuyen cong tac') || norm.includes('chuyen don vi')) {
+    return 'dieu_chuyen';
+  }
+  if (norm.includes('ngoai o') || norm.includes('ra ngoai') || norm.includes('thue tro') || norm.includes('ve nha')) {
+    return 'ra_ngoai_o';
+  }
+  if (norm.includes('nghi viec') || norm.includes('nghi') || norm.includes('thoi viec') || norm.includes('sa thai')) {
+    return 'nghi_viec';
+  }
+  return 'nghi_viec';
+}
+
+export function calcRemainingRetentionDays(departedAtOrDate?: string): number {
+  if (!departedAtOrDate) return DEPARTURE_RETENTION_DAYS;
+  const parsed = new Date(
+    departedAtOrDate.length === 10 ? `${departedAtOrDate}T00:00:00+07:00` : departedAtOrDate
+  );
+  if (Number.isNaN(parsed.getTime())) return DEPARTURE_RETENTION_DAYS;
+  const elapsedMs = Date.now() - parsed.getTime();
+  const elapsedDays = Math.max(0, Math.floor(elapsedMs / 86_400_000));
+  return Math.max(0, DEPARTURE_RETENTION_DAYS - elapsedDays);
+}
+
+export function formatDateDDMMYYYY(isoOrDate?: string): string {
+  if (!isoOrDate) return '—';
+  const trimmed = isoOrDate.trim();
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(trimmed)) return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    const [y, m, d] = trimmed.slice(0, 10).split('-');
+    return `${d}/${m}/${y}`;
+  }
+  const dt = new Date(trimmed);
+  if (Number.isNaN(dt.getTime())) return trimmed;
+  return new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(dt);
+}
+
+function readLocalStore(): DepartedWorkerRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DepartedWorkerRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalStore(records: DepartedWorkerRecord[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(records.slice(0, MAX_STORED_RECORDS)));
+    window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
+  } catch {
+    // non-blocking
+  }
+}
+
+export async function loadDepartedStore(): Promise<DepartedWorkerRecord[]> {
+  const local = readLocalStore();
+  try {
+    const remote = await fetchSystemSetting<DepartedWorkerRecord[]>(SETTINGS_KEY);
+    if (Array.isArray(remote)) {
+      writeLocalStore(remote);
+      return remote;
+    }
+  } catch {
+    // fallback to localStorage
+  }
+  return local;
+}
+
+async function saveDepartedStore(records: DepartedWorkerRecord[]): Promise<void> {
+  const trimmed = records.slice(0, MAX_STORED_RECORDS);
+  writeLocalStore(trimmed);
+  try {
+    await saveSystemSetting(SETTINGS_KEY, trimmed);
+  } catch {
+    // localStorage still updated
+  }
+}
+
+function buildIdentityKey(hoVaTen: string, maNV: string, cccd: string): string {
+  const digits = (cccd || '').replace(/\D/g, '');
+  if (digits.length >= 9) return `cccd:${digits}`;
+  const nameNorm = removeAccents(hoVaTen || '').toLowerCase().trim();
+  const codeNorm = (maNV || '').toLowerCase().trim();
+  return `nc:${nameNorm}|${codeNorm}`;
+}
+
+export async function recordDepartedWorkers(
+  workers: Worker[],
+  opts: {
+    reason: DepartureReason;
+    note?: string;
+    departedDate?: string;
+    actor?: string;
+  }
+): Promise<DepartedWorkerRecord[]> {
+  if (!workers || workers.length === 0) return [];
+  const existing = await loadDepartedStore();
+  const nowIso = new Date().toISOString();
+  const departedDate = opts.departedDate || getVNDateString();
+  const cleanNote = (opts.note || '').trim();
+
+  const newEntries: DepartedWorkerRecord[] = workers.map((w, idx) => ({
+    id: `dep-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+    workerId: w.id,
+    hoVaTen: (w.hoVaTen || '').trim(),
+    maNV: (w.maNV || '').trim(),
+    ktx: (w.ktx || '').trim(),
+    day: (w.day || '').trim(),
+    phongSo: (w.phongSo || '').trim(),
+    giuong: (w.giuong || '').trim(),
+    donVi: (w.donVi || '').trim(),
+    tieuDoan: (w.tieuDoan || '').trim(),
+    gioiTinh: (w.gioiTinh || 'Nam').trim(),
+    ngaySinh: (w.ngaySinh || '').trim(),
+    cccd: (w.cccd || w.soCCCD || '').trim(),
+    soDienThoai: (w.soDienThoai || '').trim(),
+    hoKhauTinh: (w.hoKhauTinh || '').trim(),
+    toTruong: (w.toTruong || '').trim(),
+    sdtToTruong: (w.sdtToTruong || '').trim(),
+    ngayVaoKTX: (w.ngayVaoKTX || '').trim(),
+    cccdNgayCap: (w.cccdNgayCap || '').trim(),
+    cccdNgayHetHan: (w.cccdNgayHetHan || '').trim(),
+    cccdNoiCap: (w.cccdNoiCap || '').trim(),
+    cmndCu: (w.cmndCu || '').trim(),
+    danToc: (w.danToc || '').trim(),
+    quocTich: (w.quocTich || '').trim(),
+    queQuan: (w.queQuan || '').trim(),
+    ngheNghiep: (w.ngheNghiep || '').trim(),
+    reason: opts.reason,
+    note: cleanNote || undefined,
+    departedDate,
+    departedAt: nowIso,
+    departedBy: opts.actor || undefined,
+    source: 'departed_store',
+  }));
+
+  // Deduplicate against older active entries for the same person
+  const newKeys = new Set(newEntries.map(e => buildIdentityKey(e.hoVaTen, e.maNV, e.cccd)));
+  const filteredExisting = existing.filter(
+    e => !newKeys.has(buildIdentityKey(e.hoVaTen, e.maNV, e.cccd))
+  );
+
+  const merged = [...newEntries, ...filteredExisting];
+  await saveDepartedStore(merged);
+  return newEntries;
+}
+
+export async function markDepartedWorkersRestored(recordIds: string[]): Promise<void> {
+  if (recordIds.length === 0) return;
+  const idSet = new Set(recordIds);
+  const existing = await loadDepartedStore();
+  const next = existing.filter(r => !idSet.has(r.id));
+  if (next.length !== existing.length) {
+    await saveDepartedStore(next);
+  } else {
+    writeLocalStore(next);
+  }
+}
+
+export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Promise<DepartedWorkerRecord[]> {
+  const activeCccd = new Set<string>();
+  const activeNameCode = new Set<string>();
+  for (const w of activeWorkers) {
+    if (w.ngayRaKTX) continue;
+    const digits = (w.cccd || '').replace(/\D/g, '');
+    if (digits.length >= 9) activeCccd.add(digits);
+    const n = removeAccents(w.hoVaTen || '').toLowerCase().trim();
+    const c = (w.maNV || '').toLowerCase().trim();
+    if (n && c) activeNameCode.add(`${n}|${c}`);
+  }
+
+  const isCurrentlyActive = (name: string, maNV: string, cccd: string) => {
+    const digits = (cccd || '').replace(/\D/g, '');
+    if (digits.length >= 9 && activeCccd.has(digits)) return true;
+    const n = removeAccents(name || '').toLowerCase().trim();
+    const c = (maNV || '').toLowerCase().trim();
+    if (n && c && activeNameCode.has(`${n}|${c}`)) return true;
+    return false;
+  };
+
+  const supabase = createClient();
+  const STAY_COLS =
+    'id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, tieu_doan, gioi_tinh, ngay_sinh, ho_khau_tinh, to_truong, sdt_to_truong, ktx, day, phong_so, ngay_vao_ktx, ngay_ra_ktx, ghi_chu, archived_at';
+  const STAY_COLS_FALLBACK =
+    'id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, tieu_doan, gioi_tinh, ngay_sinh, ho_khau_tinh, to_truong, sdt_to_truong, ktx, day, phong_so, ngay_ra_ktx, archived_at';
+  const DEL_COLS =
+    'id, ho_va_ten, ma_nv, don_vi, ktx, day, phong_so, ngay_vao_ktx, deleted_at, hidden_from_reentry';
+  const DEL_COLS_FALLBACK =
+    'id, ho_va_ten, ma_nv, don_vi, ktx, day, phong_so, ngay_vao_ktx, deleted_at';
+
+  const fetchStay = async () => {
+    const res = await supabase
+      .from('worker_stay_history')
+      .select(STAY_COLS)
+      .order('archived_at', { ascending: false })
+      .limit(500);
+    if (res.error && res.error.code === '42703') {
+      return supabase
+        .from('worker_stay_history')
+        .select(STAY_COLS_FALLBACK)
+        .order('archived_at', { ascending: false })
+        .limit(500);
+    }
+    return res;
+  };
+
+  const fetchDel = async () => {
+    const res = await supabase
+      .from('worker_deletion_log')
+      .select(DEL_COLS)
+      .or('hidden_from_reentry.is.null,hidden_from_reentry.eq.false')
+      .order('deleted_at', { ascending: false })
+      .limit(500);
+    if (res.error && (res.error.code === '42703' || res.error.message?.includes('hidden_from_reentry'))) {
+      return supabase
+        .from('worker_deletion_log')
+        .select(DEL_COLS_FALLBACK)
+        .order('deleted_at', { ascending: false })
+        .limit(500);
+    }
+    return res;
+  };
+
+  const [stored, stayRes, delRes] = await Promise.all([
+    loadDepartedStore(),
+    fetchStay().catch(() => ({ data: null })),
+    fetchDel().catch(() => ({ data: null })),
+  ]);
+
+  const byKey = new Map<string, DepartedWorkerRecord>();
+  const nameCodeToKey = new Map<string, string>();
+
+  // 1. Authoritative structured departed records (with explicit reason & full fields)
+  for (const rec of stored) {
+    if (!rec.hoVaTen || rec.restoredAt) continue;
+    if (isCurrentlyActive(rec.hoVaTen, rec.maNV, rec.cccd)) continue;
+    if (calcRemainingRetentionDays(rec.departedAt || rec.departedDate) <= 0) continue;
+    const key = buildIdentityKey(rec.hoVaTen, rec.maNV, rec.cccd);
+    byKey.set(key, rec);
+    const nc = `${removeAccents(rec.hoVaTen).toLowerCase()}|${(rec.maNV || '').toLowerCase()}`;
+    nameCodeToKey.set(nc, key);
+  }
+
+  // 2. Merge historical rows from worker_stay_history
+  const stayRows = (stayRes?.data || []) as unknown as Record<string, unknown>[];
+  for (const row of stayRows) {
+    const name = String(row.ho_va_ten || '').trim();
+    if (!name) continue;
+    const maNV = String(row.ma_nv || '').trim();
+    const cccd = String(row.cccd || '').trim();
+    if (isCurrentlyActive(name, maNV, cccd)) continue;
+
+    const rawDate = String(row.archived_at || row.ngay_ra_ktx || '');
+    if (calcRemainingRetentionDays(rawDate) <= 0) continue;
+
+    const key = buildIdentityKey(name, maNV, cccd);
+    const nc = `${removeAccents(name).toLowerCase()}|${maNV.toLowerCase()}`;
+    const existingKey = byKey.has(key) ? key : nameCodeToKey.get(nc);
+    const rowId = String(row.id || '').trim();
+
+    if (existingKey) {
+      const ex = byKey.get(existingKey)!;
+      if (rowId) {
+        ex.stayHistoryIds = [...(ex.stayHistoryIds || []), rowId];
+      }
+      continue;
+    }
+
+    const note = String(row.ghi_chu || '').trim();
+    const departedDate = String(row.ngay_ra_ktx || row.archived_at || getVNDateString()).slice(0, 10);
+    const rec: DepartedWorkerRecord = {
+      id: `stay-${rowId || Math.random().toString(36).slice(2, 9)}`,
+      hoVaTen: name,
+      maNV,
+      ktx: String(row.ktx || '').trim(),
+      day: String(row.day || '').trim(),
+      phongSo: String(row.phong_so || '').trim(),
+      donVi: String(row.don_vi || '').trim(),
+      tieuDoan: String(row.tieu_doan || '').trim(),
+      gioiTinh: String(row.gioi_tinh || 'Nam').trim(),
+      ngaySinh: String(row.ngay_sinh || '').trim(),
+      cccd,
+      soDienThoai: String(row.so_dien_thoai || '').trim(),
+      hoKhauTinh: String(row.ho_khau_tinh || '').trim(),
+      toTruong: String(row.to_truong || '').trim(),
+      sdtToTruong: String(row.sdt_to_truong || '').trim(),
+      ngayVaoKTX: String(row.ngay_vao_ktx || '').trim(),
+      reason: inferDepartureReason(note),
+      note: note || undefined,
+      departedDate,
+      departedAt: String(row.archived_at || departedDate),
+      source: 'stay_history',
+      stayHistoryIds: rowId ? [rowId] : [],
+    };
+    byKey.set(key, rec);
+    nameCodeToKey.set(nc, key);
+  }
+
+  // 3. Merge rows from worker_deletion_log
+  const delRows = (delRes?.data || []) as unknown as Record<string, unknown>[];
+  for (const row of delRows) {
+    if (row.hidden_from_reentry === true) continue;
+    const name = String(row.ho_va_ten || '').trim();
+    if (!name) continue;
+    const maNV = String(row.ma_nv || '').trim();
+    if (isCurrentlyActive(name, maNV, '')) continue;
+
+    const rawDate = String(row.deleted_at || '');
+    if (calcRemainingRetentionDays(rawDate) <= 0) continue;
+
+    const nc = `${removeAccents(name).toLowerCase()}|${maNV.toLowerCase()}`;
+    const existingKey = nameCodeToKey.get(nc);
+    const rowId = String(row.id || '').trim();
+    if (existingKey) {
+      const ex = byKey.get(existingKey)!;
+      if (rowId) {
+        ex.deletionLogIds = [...(ex.deletionLogIds || []), rowId];
+      }
+      continue;
+    }
+
+    const key = `nc:${nc}`;
+    const departedDate = rawDate ? rawDate.slice(0, 10) : getVNDateString();
+    const rec: DepartedWorkerRecord = {
+      id: `del-${rowId || Math.random().toString(36).slice(2, 9)}`,
+      hoVaTen: name,
+      maNV,
+      ktx: String(row.ktx || '').trim(),
+      day: String(row.day || '').trim(),
+      phongSo: String(row.phong_so || '').trim(),
+      donVi: String(row.don_vi || '').trim(),
+      tieuDoan: '',
+      gioiTinh: 'Nam',
+      ngaySinh: '',
+      cccd: '',
+      soDienThoai: '',
+      hoKhauTinh: '',
+      toTruong: '',
+      sdtToTruong: '',
+      ngayVaoKTX: String(row.ngay_vao_ktx || '').trim(),
+      reason: 'nghi_viec',
+      departedDate,
+      departedAt: rawDate || departedDate,
+      source: 'deletion_log',
+      deletionLogIds: rowId ? [rowId] : [],
+    };
+    byKey.set(key, rec);
+    nameCodeToKey.set(nc, key);
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => {
+    const da = b.departedAt || b.departedDate || '';
+    const db = a.departedAt || a.departedDate || '';
+    return da.localeCompare(db);
+  });
+}
+
+export function buildRestoredWorker(rec: DepartedWorkerRecord): Worker {
+  const todayVN = getVNDateString();
+  const reasonLabel = DEPARTURE_REASON_META[rec.reason]?.label || 'Rời KTX';
+  const restoreTag = `[Khôi phục từ ${reasonLabel} · ${formatDateDDMMYYYY(todayVN)}]`;
+  return {
+    id:
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `w-restored-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    stt: 0,
+    hoVaTen: rec.hoVaTen,
+    maNV: rec.maNV,
+    tieuDoan: rec.tieuDoan,
+    ktx: rec.ktx,
+    day: rec.day,
+    phongSo: rec.phongSo,
+    giuong: '', // Clear bed so staff can safely assign an unoccupied bed without collision
+    donVi: rec.donVi,
+    gioiTinh: rec.gioiTinh || 'Nam',
+    ngaySinh: rec.ngaySinh,
+    cccd: rec.cccd,
+    soDienThoai: rec.soDienThoai,
+    hoKhauTinh: rec.hoKhauTinh,
+    toTruong: rec.toTruong,
+    sdtToTruong: rec.sdtToTruong,
+    ngayVaoKTX: todayVN,
+    ngayRaKTX: undefined,
+    ghiChu: rec.note ? `${rec.note} ${restoreTag}`.trim() : restoreTag,
+    tamTruStatus: 'unregistered',
+    cccdNgayCap: rec.cccdNgayCap,
+    cccdNgayHetHan: rec.cccdNgayHetHan,
+    cccdNoiCap: rec.cccdNoiCap,
+    cmndCu: rec.cmndCu,
+    danToc: rec.danToc || 'Kinh',
+    quocTich: rec.quocTich || 'Việt Nam',
+    queQuan: rec.queQuan,
+    ngheNghiep: rec.ngheNghiep,
+  };
+}

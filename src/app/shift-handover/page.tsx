@@ -1,6 +1,10 @@
 import React, { Suspense } from 'react';
 import AppLayout from '@/components/AppLayout';
-import ShiftHandoverClient from './components/ShiftHandoverClient';
+import OperationsHubClient from './components/OperationsHubClient';
+
+export const metadata = {
+  title: 'Trực Ca & An Ninh | KTX Phước Vĩnh Tây',
+};
 
 export default function ShiftHandoverPage() {
   return (
@@ -12,7 +16,7 @@ export default function ShiftHandoverPage() {
           </div>
         }
       >
-        <ShiftHandoverClient />
+        <OperationsHubClient />
       </Suspense>
     </AppLayout>
   );
