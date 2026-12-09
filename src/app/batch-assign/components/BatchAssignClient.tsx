@@ -143,6 +143,7 @@ export default function BatchAssignClient({
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [packingStrategy, setPackingStrategy] = useState<PackingStrategy>('cohesion');
   const [strictAvoidIssues, setStrictAvoidIssues] = useState<boolean>(true);
+  const [keepExistingRoom, setKeepExistingRoom] = useState<boolean>(true);
   const [directRooms, setDirectRooms] = useState<DirectRoomSelection[]>([]);
   const [directDayFilter, setDirectDayFilter] = useState<string>('ALL');
   const [previewMode, setPreviewMode] = useState<'rooms' | 'table'>('rooms');
@@ -408,6 +409,7 @@ export default function BatchAssignClient({
         allowedDays,
         preferEmptyRooms: packingStrategy === 'empty_first',
         strictAvoidIssues,
+        keepExistingRoom: targetMode === 'auto' ? keepExistingRoom : false,
         manualRoomOverrides: manualOverrides,
         lockedRoomKeys,
         directTargetRooms:
@@ -426,6 +428,7 @@ export default function BatchAssignClient({
     selectedDays,
     packingStrategy,
     strictAvoidIssues,
+    keepExistingRoom,
     manualOverrides,
     lockedRoomKeys,
     targetMode,
@@ -435,6 +438,14 @@ export default function BatchAssignClient({
 
   const assignedItems = useMemo(() => plan.filter(p => p.assigned !== null), [plan]);
   const unassignedItems = useMemo(() => plan.filter(p => p.assigned === null), [plan]);
+  const selectedAlreadyHasRoomCount = useMemo(
+    () => selectedWorkers.filter(w => Boolean((w.day || '').trim() && normalizeRoomLabel(w.phongSo || ''))).length,
+    [selectedWorkers]
+  );
+  const allKeptExistingRoom = useMemo(
+    () => assignedItems.length > 0 && assignedItems.every(i => i.assigned?.keptExistingRoom),
+    [assignedItems]
+  );
 
   const roomGroups = useMemo(() => {
     const byRoom = new Map<
@@ -1113,6 +1124,8 @@ export default function BatchAssignClient({
               ) : (
                 filteredCandidates.map(w => {
                   const checked = selectedIds.has(w.id);
+                  const hasRoom = Boolean((w.day || '').trim() && (w.phongSo || '').trim());
+                  const hasBed = Boolean((w.giuong || '').trim());
                   const unbedded = isWorkerUnbedded(w);
                   const g = toRoomGenderBucket(w.gioiTinh);
                   return (
@@ -1139,9 +1152,11 @@ export default function BatchAssignClient({
                               unbedded ? 'text-wn font-semibold' : 'text-mu'
                             }`}
                           >
-                            {unbedded
-                              ? 'Chưa có giường'
-                              : `${w.day} · ${formatRoomDisplay(w.phongSo)} · G.${w.giuong}`}
+                            {hasRoom && !hasBed
+                              ? `${w.day} · ${formatRoomDisplay(w.phongSo)} · Chưa giường`
+                              : !hasRoom
+                                ? 'Chưa có phòng'
+                                : `${w.day} · ${formatRoomDisplay(w.phongSo)} · G.${w.giuong}`}
                           </span>
                         </div>
                         <div className="text-[11px] text-mu truncate mt-0.5 flex items-center gap-1.5">
@@ -1316,16 +1331,34 @@ export default function BatchAssignClient({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-mu">
-                    <label className="inline-flex items-center gap-2 text-tx cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={strictAvoidIssues}
-                        onChange={e => setStrictAvoidIssues(e.target.checked)}
-                        className="rounded border-bdr accent-pri cursor-pointer"
-                      />
-                      <span>Tránh phòng đang có ghi chú bảo trì</span>
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-mu">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                      <label className="inline-flex items-center gap-2 text-tx font-medium cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={keepExistingRoom}
+                          onChange={e => setKeepExistingRoom(e.target.checked)}
+                          className="rounded border-bdr accent-pri cursor-pointer"
+                        />
+                        <span>
+                          Giữ nguyên phòng hiện tại (chỉ xếp giường)
+                          {selectedAlreadyHasRoomCount > 0 && (
+                            <span className="text-ok font-semibold ml-1 tabular-nums">
+                              · {selectedAlreadyHasRoomCount} người đã có phòng
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-tx cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={strictAvoidIssues}
+                          onChange={e => setStrictAvoidIssues(e.target.checked)}
+                          className="rounded border-bdr accent-pri cursor-pointer"
+                        />
+                        <span>Tránh phòng đang có ghi chú bảo trì</span>
+                      </label>
+                    </div>
                     {lockedRoomKeys.size > 0 && (
                       <span className="inline-flex items-center gap-1 text-wn font-medium">
                         <Lock size={12} /> Tự bỏ qua {lockedRoomKeys.size} phòng đang khóa
@@ -1519,7 +1552,9 @@ export default function BatchAssignClient({
                                 {totalAfter}/{grp.capacity}
                               </div>
                               <div className="text-[10px] text-ok font-semibold tabular-nums">
-                                +{grp.items.length} mới
+                                {grp.items.every(i => i.assigned?.keptExistingRoom)
+                                  ? `Xếp ${grp.items.length} giường`
+                                  : `+${grp.items.length} mới`}
                               </div>
                             </div>
                           </div>
@@ -1538,7 +1573,15 @@ export default function BatchAssignClient({
                                   <div className="font-semibold text-tx truncate">{w.workerName}</div>
                                   <div className="text-[11px] text-mu truncate">
                                     {w.donVi || 'Chưa rõ ĐV'}
-                                    {w.assigned?.isManualOverride ? ' · Chỉ định' : ''}
+                                    {w.assigned?.keptExistingRoom ? (
+                                      <span className="text-ok font-medium"> · Giữ phòng</span>
+                                    ) : w.assigned?.isManualOverride ? (
+                                      ' · Chỉ định'
+                                    ) : w.currentLocation && w.currentLocation !== 'Chưa xếp giường' ? (
+                                      <span className="text-wn font-medium"> · Từ {w.currentLocation}</span>
+                                    ) : (
+                                      ''
+                                    )}
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
@@ -1678,7 +1721,9 @@ export default function BatchAssignClient({
             {commitProgress
               ? commitProgress
               : assignedItems.length > 0
-                ? `Sẵn sàng xếp ${assignedItems.length} công nhân vào ${roomGroups.length} phòng (tự đồng bộ Giường & 3D)`
+                ? allKeptExistingRoom
+                  ? `Sẵn sàng xếp giường cho ${assignedItems.length} công nhân tại ${roomGroups.length} phòng hiện có (giữ nguyên phòng)`
+                  : `Sẵn sàng xếp ${assignedItems.length} công nhân vào ${roomGroups.length} phòng (tự đồng bộ Giường & 3D)`
                 : 'Chọn công nhân để xem phương án và xác nhận xếp phòng'}
           </span>
         </div>
@@ -1712,7 +1757,9 @@ export default function BatchAssignClient({
             <span>
               {committing
                 ? 'Đang áp dụng...'
-                : `Xác nhận xếp phòng (${assignedItems.length})`}
+                : allKeptExistingRoom
+                  ? `Xác nhận xếp giường (${assignedItems.length})`
+                  : `Xác nhận xếp phòng (${assignedItems.length})`}
             </span>
           </button>
         </div>

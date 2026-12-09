@@ -22,6 +22,7 @@ import {
   Download,
   ExternalLink,
   AlertTriangle,
+  ShieldAlert,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
@@ -30,6 +31,13 @@ import { escapeHtml, printHtmlViaIframe } from '@/lib/printHtml';
 import { exportToExcel } from '@/lib/exportExcel';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { getVNDateString } from '@/lib/vnDate';
+import {
+  DISCIPLINE_SEVERITY_META,
+  type DisciplineRecord,
+  extractDisciplineMeta,
+  fetchWorkerDisciplines,
+} from '@/lib/disciplineService';
+import { printDisciplineReportA4 } from '@/lib/disciplinePrint';
 import {
   TAM_TRU_TYPES,
   getDateExpiryStatus,
@@ -175,6 +183,8 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [events, setEvents] = useState<TimelineEvent[]>([]);
   const [auditItems, setAuditItems] = useState<ChangeAuditItem[]>([]);
+  const [workerDisciplines, setWorkerDisciplines] = useState<DisciplineRecord[]>([]);
+  const [loadingDisciplines, setLoadingDisciplines] = useState(true);
   const [residencyFilter, setResidencyFilter] = useState<ResidencyCategory>('all');
 
   const [localTamTru, setLocalTamTru] = useState<'registered' | 'unregistered'>(
@@ -230,6 +240,30 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
       cancelled = true;
     };
   }, [w.id, w.avatar]);
+
+  // Lazy load worker disciplinary records
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingDisciplines(true);
+    void (async () => {
+      try {
+        const list = await fetchWorkerDisciplines({
+          worker_id: w.id,
+          cccd: w.cccd || w.soCCCD,
+          ma_nv: w.maNV,
+          ho_va_ten: w.hoVaTen,
+        });
+        if (!cancelled) {
+          setWorkerDisciplines(list);
+        }
+      } finally {
+        if (!cancelled) setLoadingDisciplines(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [w.id, w.cccd, w.soCCCD, w.maNV, w.hoVaTen]);
 
   // Load both Residency History & Personal Audit Log immediately on open
   useEffect(() => {
@@ -692,6 +726,14 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                     <span className="font-semibold text-tx">{w.gioiTinh}</span>
                   </>
                 )}
+                {workerDisciplines.length > 0 && (
+                  <>
+                    <span className="text-ic" aria-hidden="true">·</span>
+                    <span className="font-bold text-dgr font-tabular">
+                      {workerDisciplines.length} biên bản kỷ luật
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -1139,6 +1181,100 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                   ))
                 )}
               </div>
+            </section>
+
+            {/* CARD 7: LỊCH SỬ KỶ LUẬT & VI PHẠM NỘI QUY */}
+            <section className="lg:col-span-2 rounded-xl bg-surf border border-bdr p-4 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-lnk tracking-wide">
+                  <ShieldAlert size={14} className={workerDisciplines.length > 0 ? 'text-dgr' : 'text-lnk'} />
+                  <span>Lịch sử Kỷ luật &amp; Vi phạm nội quy</span>
+                  {!loadingDisciplines && (
+                    <span
+                      className={`font-mono font-tabular text-[11px] font-bold ${
+                        workerDisciplines.length > 0 ? 'text-dgr' : 'text-mu'
+                      }`}
+                    >
+                      ({workerDisciplines.length})
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    router.push('/shift-handover?tab=security');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg hover:bg-act border border-bdr2 text-[11px] font-semibold text-tx transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <ExternalLink size={11} />
+                  <span>Mở An Ninh &amp; Kỷ Luật</span>
+                </button>
+              </div>
+
+              {loadingDisciplines ? (
+                <div className="py-4 flex items-center justify-center gap-2 text-xs text-mu">
+                  <Loader2 size={14} className="animate-spin text-pri2" />
+                  <span>Đang kiểm tra hồ sơ kỷ luật...</span>
+                </div>
+              ) : workerDisciplines.length === 0 ? (
+                <p className="text-xs text-mu">
+                  Chưa ghi nhận biên bản vi phạm nội quy nào cho công nhân này.
+                </p>
+              ) : (
+                <div className="divide-y divide-bdr border border-bdr rounded-xl overflow-hidden">
+                  {workerDisciplines.slice(0, 6).map(rec => {
+                    const meta = extractDisciplineMeta(rec);
+                    const sev = DISCIPLINE_SEVERITY_META[rec.severity];
+                    const sevTextClass =
+                      sev?.tone === 'rose'
+                        ? 'text-dgr'
+                        : sev?.tone === 'amber'
+                        ? 'text-wn'
+                        : 'text-lnk';
+                    return (
+                      <div
+                        key={rec.id}
+                        className="px-3 py-2.5 bg-bg/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-tabular text-[11px]">
+                            <span className="font-mono text-mu">{rec.incident_date}</span>
+                            <span className={`font-bold ${sevTextClass}`}>{sev?.label || rec.severity}</span>
+                            {meta.ruleCode && (
+                              <span className="font-mono text-mu">
+                                · {meta.ruleGroup ? `Nhóm ${meta.ruleGroup} · ` : ''}
+                                {meta.ruleCode}
+                              </span>
+                            )}
+                            {meta.repeatCount > 0 && (
+                              <span className="font-bold text-dgr">
+                                · Tái phạm (lần {meta.repeatCount + 1})
+                              </span>
+                            )}
+                            <span className="text-mu">
+                              · {rec.status === 'resolved' ? 'Đã xử lý' : 'Đang theo dõi'}
+                            </span>
+                          </div>
+                          <p className="font-semibold text-tx leading-snug">{rec.title}</p>
+                          {rec.action_taken && (
+                            <p className="text-[11px] text-mu line-clamp-1">Xử lý: {rec.action_taken}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => printDisciplineReportA4(rec, meta.repeatCount)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surf border border-bdr2 text-[11px] font-semibold text-tx hover:bg-act transition-colors cursor-pointer shrink-0 self-end sm:self-center whitespace-nowrap"
+                          title="In Biên bản vi phạm A4"
+                        >
+                          <Printer size={12} />
+                          <span>In A4</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
         </div>

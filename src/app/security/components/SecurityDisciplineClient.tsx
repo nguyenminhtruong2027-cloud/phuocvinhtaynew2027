@@ -20,6 +20,10 @@ import {
   Check,
   FileWarning,
   ShieldCheck,
+  BookOpen,
+  Printer,
+  AlertCircle,
+  Scale,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -35,6 +39,19 @@ import { StatusTag } from '@/components/ui/StatusTag';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import { formatDraftAgeVN, useFormDraft } from '@/lib/useFormDraft';
 import {
+  ALL_REGULATION_SITUATIONS,
+  FlattenedRegulationSituation,
+  findArticleById,
+  findSituationByCode,
+  REGULATION_GROUP_META,
+  REGULATION_STATS,
+  RegulationGroup,
+  searchRegulationSituations,
+} from '@/data/internalRegulations';
+import { printDisciplineReportA4 } from '@/lib/disciplinePrint';
+import RegulationLookupTab from './RegulationLookupTab';
+import {
+  analyzeRepeatOffense,
   BlacklistRecord,
   createDisciplineRecord,
   deleteDisciplineRecord,
@@ -44,6 +61,7 @@ import {
   DisciplineCategory,
   DisciplineRecord,
   DisciplineSeverity,
+  extractDisciplineMeta,
   fetchBlacklist,
   fetchDisciplines,
   GhostWorkerCandidate,
@@ -53,9 +71,36 @@ import {
   updateDisciplineStatus,
 } from '@/lib/disciplineService';
 
-type SecurityTab = 'disciplines' | 'blacklist' | 'ghost';
+type SecurityTab = 'disciplines' | 'regulations' | 'blacklist' | 'ghost';
 
 const MIGRATION_PATH = 'supabase/migrations/20261130000000_discipline_and_blacklist.sql';
+
+const EMPTY_DISC_FORM = () => ({
+  worker_id: '',
+  ho_va_ten: '',
+  ma_nv: '',
+  cccd: '',
+  so_dien_thoai: '',
+  don_vi: '',
+  ktx: '',
+  day: '',
+  phong_so: '',
+  category: 'alcohol' as DisciplineCategory,
+  severity: 'warning' as DisciplineSeverity,
+  title: '',
+  description: '',
+  action_taken: '',
+  incident_date: getVNDateString(),
+  rule_code: '',
+  rule_group: null as RegulationGroup | null,
+  rule_article_id: '',
+  rule_title: '',
+  witness_name: '',
+  refused_to_sign: false,
+  alsoBlacklist: false,
+  blacklistSeverity: 'permanent' as 'permanent' | 'temporary',
+  banned_until: '',
+});
 
 export default function SecurityDisciplineClient() {
   const { currentUser, isAdmin, isTechnician } = useAuth();
@@ -78,6 +123,7 @@ export default function SecurityDisciplineClient() {
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [severityFilter, setSeverityFilter] = useState<'all' | DisciplineSeverity>('all');
+  const [ruleGroupFilter, setRuleGroupFilter] = useState<'all' | RegulationGroup>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved'>('all');
   const [blacklistView, setBlacklistView] = useState<'active' | 'all'>('active');
 
@@ -100,26 +146,9 @@ export default function SecurityDisciplineClient() {
 
   // Discipline form state
   const [workerPickerQuery, setWorkerPickerQuery] = useState('');
-  const [discForm, setDiscForm] = useState({
-    worker_id: '',
-    ho_va_ten: '',
-    ma_nv: '',
-    cccd: '',
-    so_dien_thoai: '',
-    don_vi: '',
-    ktx: '',
-    day: '',
-    phong_so: '',
-    category: 'alcohol' as DisciplineCategory,
-    severity: 'warning' as DisciplineSeverity,
-    title: '',
-    description: '',
-    action_taken: '',
-    incident_date: getVNDateString(),
-    alsoBlacklist: false,
-    blacklistSeverity: 'permanent' as 'permanent' | 'temporary',
-    banned_until: '',
-  });
+  const [rulePickerQuery, setRulePickerQuery] = useState('');
+  const [rulePickerKtxOnly, setRulePickerKtxOnly] = useState(true);
+  const [discForm, setDiscForm] = useState(EMPTY_DISC_FORM);
 
   const {
     hasDraft: hasDiscDraft,
@@ -136,7 +165,8 @@ export default function SecurityDisciplineClient() {
         discForm.cccd.trim() ||
         discForm.title.trim() ||
         discForm.description.trim() ||
-        discForm.action_taken.trim()
+        discForm.action_taken.trim() ||
+        discForm.rule_code.trim()
     );
     if (!hasContent) return;
     saveDiscDraft(discForm);
@@ -244,6 +274,70 @@ export default function SecurityDisciplineClient() {
     setWorkerPickerQuery('');
   };
 
+  const rulePickerMatches = useMemo(() => {
+    const q = rulePickerQuery.trim();
+    if (!q) return [];
+    return searchRegulationSituations(q, { ktxOnly: rulePickerKtxOnly, limit: 8 });
+  }, [rulePickerQuery, rulePickerKtxOnly]);
+
+  const selectedRegulationSit = useMemo(
+    () => findSituationByCode(discForm.rule_code),
+    [discForm.rule_code]
+  );
+
+  const selectedRegulationArticle = useMemo(
+    () => selectedRegulationSit?.article || findArticleById(discForm.rule_article_id),
+    [selectedRegulationSit, discForm.rule_article_id]
+  );
+
+  const applyRegulationSituation = useCallback(
+    (sit: FlattenedRegulationSituation, openModal = false) => {
+      const compactSummary =
+        sit.situation.text.length > 96
+          ? `${sit.situation.text.slice(0, 93).trim()}...`
+          : sit.situation.text;
+      setDiscForm(prev => ({
+        ...prev,
+        rule_code: sit.code,
+        rule_group: sit.article.group,
+        rule_article_id: sit.article.id,
+        rule_title: sit.article.title,
+        category: sit.article.defaultCategory,
+        severity: sit.article.defaultSeverity,
+        title: `[#${sit.situation.num}] ${compactSummary}`,
+        description: prev.description.trim() ? prev.description : sit.situation.text,
+        action_taken: sit.article.firstOffensePenalty,
+        alsoBlacklist: sit.article.suggestBlacklist ? true : prev.alsoBlacklist,
+      }));
+      setRulePickerQuery('');
+      if (openModal) {
+        setShowDisciplineModal(true);
+      }
+    },
+    []
+  );
+
+  const liveRepeatAnalysis = useMemo(
+    () =>
+      analyzeRepeatOffense(disciplines, discForm, {
+        articleId: discForm.rule_article_id || discForm.rule_code,
+        ruleGroup: discForm.rule_group,
+        repeatOffensePenalty: selectedRegulationArticle?.repeatOffensePenalty,
+      }),
+    [disciplines, discForm, selectedRegulationArticle]
+  );
+
+  const handleApplyEscalation = () => {
+    if (!liveRepeatAnalysis.isRepeat) return;
+    setDiscForm(prev => ({
+      ...prev,
+      severity: liveRepeatAnalysis.suggestedSeverity || prev.severity,
+      action_taken: liveRepeatAnalysis.suggestedPenalty || prev.action_taken,
+      alsoBlacklist: liveRepeatAnalysis.suggestBlacklist ? true : prev.alsoBlacklist,
+    }));
+    toast.success('Đã áp dụng khung xử lý tăng nặng theo quy định tái phạm.');
+  };
+
   const activeBlacklistList = useMemo(
     () => blacklist.filter(isBlacklistRecordEffective),
     [blacklist]
@@ -280,7 +374,9 @@ export default function SecurityDisciplineClient() {
   const filteredDisciplines = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return disciplines.filter(d => {
+      const meta = extractDisciplineMeta(d);
       if (severityFilter !== 'all' && d.severity !== severityFilter) return false;
+      if (ruleGroupFilter !== 'all' && meta.ruleGroup !== ruleGroupFilter) return false;
       if (statusFilter !== 'all' && d.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -288,10 +384,14 @@ export default function SecurityDisciplineClient() {
         d.cccd.toLowerCase().includes(q) ||
         d.ma_nv.toLowerCase().includes(q) ||
         d.don_vi.toLowerCase().includes(q) ||
-        d.title.toLowerCase().includes(q)
+        d.title.toLowerCase().includes(q) ||
+        meta.ruleCode.toLowerCase().includes(q) ||
+        meta.ruleTitle.toLowerCase().includes(q) ||
+        meta.cleanDescription.toLowerCase().includes(q) ||
+        meta.witnessName.toLowerCase().includes(q)
       );
     });
-  }, [disciplines, severityFilter, statusFilter, searchQuery]);
+  }, [disciplines, severityFilter, ruleGroupFilter, statusFilter, searchQuery]);
 
   const filteredBlacklist = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -341,6 +441,13 @@ export default function SecurityDisciplineClient() {
         incident_date: discForm.incident_date,
         recorded_by: actorName,
         recorded_by_email: actorEmail,
+        rule_code: discForm.rule_code || null,
+        rule_group: discForm.rule_group,
+        rule_article_id: discForm.rule_article_id || null,
+        rule_title: discForm.rule_title || null,
+        repeat_count: liveRepeatAnalysis.totalPriorCount,
+        witness_name: discForm.witness_name || null,
+        refused_to_sign: discForm.refused_to_sign,
       });
 
       if (!res.record) {
@@ -352,7 +459,9 @@ export default function SecurityDisciplineClient() {
       addLog(
         actorEmail || actorName,
         'DISCIPLINE_CREATE',
-        `Lập hồ sơ vi phạm (${DISCIPLINE_SEVERITY_META[discForm.severity].label}): ${discForm.ho_va_ten} — ${discForm.title}`
+        `Lập hồ sơ vi phạm (${DISCIPLINE_SEVERITY_META[discForm.severity].label}${
+          discForm.rule_code ? ` · ${discForm.rule_code}` : ''
+        }): ${discForm.ho_va_ten} — ${discForm.title}`
       );
 
       if (discForm.alsoBlacklist) {
@@ -361,7 +470,9 @@ export default function SecurityDisciplineClient() {
           ma_nv: discForm.ma_nv,
           ho_va_ten: discForm.ho_va_ten,
           don_vi: discForm.don_vi,
-          reason: `${DISCIPLINE_CATEGORY_META[discForm.category].shortLabel}: ${discForm.title}`,
+          reason: `${DISCIPLINE_CATEGORY_META[discForm.category].shortLabel}${
+            discForm.rule_code ? ` (${discForm.rule_code})` : ''
+          }: ${discForm.title}`,
           severity: discForm.blacklistSeverity,
           banned_until: discForm.blacklistSeverity === 'temporary' ? discForm.banned_until : null,
           banned_by: actorName,
@@ -384,26 +495,8 @@ export default function SecurityDisciplineClient() {
       );
       clearDiscDraft();
       setShowDisciplineModal(false);
-      setDiscForm({
-        worker_id: '',
-        ho_va_ten: '',
-        ma_nv: '',
-        cccd: '',
-        so_dien_thoai: '',
-        don_vi: '',
-        ktx: '',
-        day: '',
-        phong_so: '',
-        category: 'alcohol',
-        severity: 'warning',
-        title: '',
-        description: '',
-        action_taken: '',
-        incident_date: getVNDateString(),
-        alsoBlacklist: false,
-        blacklistSeverity: 'permanent',
-        banned_until: '',
-      });
+      setRulePickerQuery('');
+      setDiscForm(EMPTY_DISC_FORM());
     } finally {
       setSubmitting(false);
     }
@@ -521,23 +614,46 @@ export default function SecurityDisciplineClient() {
   const handleExportCurrentTab = () => {
     const today = getVNDateString().replace(/-/g, '');
     if (activeTab === 'disciplines') {
-      const rows = filteredDisciplines.map((d, idx) => ({
-        STT: idx + 1,
-        'Ngày xảy ra': d.incident_date,
-        'Họ và tên': d.ho_va_ten,
-        'Mã NV': d.ma_nv,
-        CCCD: d.cccd,
-        'Đơn vị / Nhà thầu': d.don_vi,
-        'Vị trí': [d.ktx, d.day, d.phong_so ? formatRoomDisplay(d.phong_so) : ''].filter(Boolean).join(' · '),
-        'Nhóm vi phạm': DISCIPLINE_CATEGORY_META[d.category]?.label || d.category,
-        'Mức độ': DISCIPLINE_SEVERITY_META[d.severity]?.label || d.severity,
-        'Nội dung vụ việc': d.title,
-        'Biện pháp xử lý': d.action_taken,
-        'Trạng thái': d.status === 'resolved' ? 'Đã xử lý' : 'Đang theo dõi',
-        'Người lập': d.recorded_by,
-      }));
+      const rows = filteredDisciplines.map((d, idx) => {
+        const meta = extractDisciplineMeta(d);
+        return {
+          STT: idx + 1,
+          'Ngày xảy ra': d.incident_date,
+          'Họ và tên': d.ho_va_ten,
+          'Mã NV': d.ma_nv,
+          CCCD: d.cccd,
+          'Đơn vị / Nhà thầu': d.don_vi,
+          'Vị trí': [d.ktx, d.day, d.phong_so ? formatRoomDisplay(d.phong_so) : ''].filter(Boolean).join(' · '),
+          'Nhóm Quy định': meta.ruleGroup ? `Nhóm ${meta.ruleGroup}` : '—',
+          'Mã điều khoản': meta.ruleCode || '—',
+          'Nhóm vi phạm': DISCIPLINE_CATEGORY_META[d.category]?.label || d.category,
+          'Mức độ': DISCIPLINE_SEVERITY_META[d.severity]?.label || d.severity,
+          'Tái phạm': meta.repeatCount > 0 ? `Lần ${meta.repeatCount + 1}` : 'Lần đầu',
+          'Nội dung vụ việc': d.title,
+          'Diễn biến chi tiết': meta.cleanDescription,
+          'Biện pháp xử lý': d.action_taken,
+          'Người làm chứng': meta.witnessName || '',
+          'Từ chối ký': meta.refusedToSign ? 'Có (mời làm chứng N2-STT17)' : 'Không',
+          'Trạng thái': d.status === 'resolved' ? 'Đã xử lý' : 'Đang theo dõi',
+          'Người lập': d.recorded_by,
+        };
+      });
       exportToExcel(rows, `So_Vi_Pham_Ky_Luat_KTX_${today}.xlsx`, 'Vi_Pham_Ky_Luat');
       toast.success(`Đã xuất ${rows.length} biên bản vi phạm.`);
+    } else if (activeTab === 'regulations') {
+      const rows = ALL_REGULATION_SITUATIONS.map(item => ({
+        'Mã chuẩn': item.code,
+        'Nhóm lỗi': `Nhóm ${item.article.group}`,
+        'STT mục': item.article.stt,
+        'Điều khoản': item.article.title,
+        'Tình huống #': `#${item.situation.num}`,
+        'Mô tả hành vi vi phạm': item.situation.text,
+        'Thường gặp tại KTX': item.isKtxRelevant ? 'Có' : '',
+        'Xử lý lần đầu': item.article.firstOffensePenalty,
+        'Xử lý tái phạm': item.article.repeatOffensePenalty,
+      }));
+      exportToExcel(rows, `Quy_Dinh_Noi_Bo_Chung_Vincons_${today}.xlsx`, 'Quy_Dinh_NBC');
+      toast.success(`Đã xuất ${rows.length} tình huống Quy định Nội bộ chung.`);
     } else if (activeTab === 'blacklist') {
       const rows = filteredBlacklist.map((b, idx) => ({
         STT: idx + 1,
@@ -705,20 +821,21 @@ export default function SecurityDisciplineClient() {
             onChange={setActiveTab}
             tabs={[
               { id: 'disciplines', label: 'Sổ Vi phạm & Kỷ luật', count: disciplines.length, icon: FileWarning },
-              { id: 'blacklist', label: 'Danh sách Đen (Blacklist)', count: activeBlacklistList.length, icon: Ban },
+              { id: 'regulations', label: 'Tra cứu Quy định', count: REGULATION_STATS.totalSituations, icon: BookOpen },
+              { id: 'blacklist', label: 'Danh sách Đen', count: activeBlacklistList.length, icon: Ban },
               { id: 'ghost', label: 'Quét Công nhân ảo', count: ghostLoaded ? ghostCandidates.length : undefined, icon: Ghost },
             ]}
           />
 
           <div className="flex flex-wrap items-center gap-2">
-            {activeTab !== 'ghost' && (
-              <div className="relative w-full sm:w-64">
+            {activeTab !== 'ghost' && activeTab !== 'regulations' && (
+              <div className="relative w-full sm:w-60">
                 <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  placeholder="Tìm tên, CCCD, Mã NV, nhà thầu..."
+                  placeholder="Tìm tên, CCCD, mã lỗi (#100)..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs bg-bg border border-bdr2 rounded-lg text-tx focus:outline-none focus:ring-2 focus:ring-pri2/35"
                 />
               </div>
@@ -726,6 +843,19 @@ export default function SecurityDisciplineClient() {
 
             {activeTab === 'disciplines' && (
               <>
+                <select
+                  value={String(ruleGroupFilter)}
+                  onChange={e => {
+                    const v = e.target.value;
+                    setRuleGroupFilter(v === 'all' ? 'all' : (Number(v) as RegulationGroup));
+                  }}
+                  className="px-2.5 py-1.5 text-xs bg-bg border border-bdr2 rounded-lg text-tx"
+                >
+                  <option value="all">Mọi nhóm QĐ</option>
+                  <option value="1">Nhóm 1 (Nghiêm trọng)</option>
+                  <option value="2">Nhóm 2 (Lỗi lớn)</option>
+                  <option value="3">Nhóm 3 (Lỗi nhỏ)</option>
+                </select>
                 <select
                   value={severityFilter}
                   onChange={e => setSeverityFilter(e.target.value as 'all' | DisciplineSeverity)}
@@ -827,12 +957,15 @@ export default function SecurityDisciplineClient() {
                   {filteredDisciplines.map(rec => {
                     const sev = DISCIPLINE_SEVERITY_META[rec.severity];
                     const cat = DISCIPLINE_CATEGORY_META[rec.category];
+                    const meta = extractDisciplineMeta(rec);
+                    const groupTone =
+                      meta.ruleGroup === 1 ? 'text-dgr' : meta.ruleGroup === 2 ? 'text-wn' : 'text-lnk';
                     return (
                       <div key={rec.id} className="p-3.5 space-y-2 bg-surf">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-sm font-bold text-tx">{rec.ho_va_ten}</div>
-                            <div className="text-[11px] text-mu mt-0.5">
+                            <div className="text-[11px] text-mu mt-0.5 font-tabular">
                               {rec.incident_date} · {rec.cccd ? `CCCD: ${rec.cccd}` : 'Chưa có CCCD'}
                               {rec.don_vi ? ` · ${rec.don_vi}` : ''}
                             </div>
@@ -853,16 +986,46 @@ export default function SecurityDisciplineClient() {
                         </div>
 
                         <div className="rounded-xl bg-act/50 p-2.5 space-y-1 text-xs">
+                          {(meta.ruleCode || meta.repeatCount > 0) && (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-tabular">
+                              {meta.ruleGroup && (
+                                <span className={`font-bold ${groupTone}`}>Nhóm {meta.ruleGroup}</span>
+                              )}
+                              {meta.ruleCode && (
+                                <span className="font-mono font-semibold text-mu">{meta.ruleCode}</span>
+                              )}
+                              {meta.repeatCount > 0 && (
+                                <span className="font-bold text-dgr">
+                                  · Tái phạm (lần {meta.repeatCount + 1})
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <div className="font-semibold text-tx">
                             {rec.title} <span className="text-[11px] font-normal text-mu">({cat?.shortLabel || rec.category})</span>
                           </div>
-                          {rec.description && <p className="text-mu leading-relaxed">{rec.description}</p>}
+                          {meta.cleanDescription && <p className="text-mu leading-relaxed">{meta.cleanDescription}</p>}
                           {rec.action_taken && <p className="text-[11px] text-lnk">Xử lý: {rec.action_taken}</p>}
+                          {(meta.refusedToSign || meta.witnessName) && (
+                            <p className="text-[11px] text-wn">
+                              {meta.refusedToSign ? 'Từ chối ký biên bản (N2-STT17)' : 'Làm chứng'}
+                              {meta.witnessName ? ` · Làm chứng: ${meta.witnessName}` : ''}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-bdr">
                           <span className="text-[10px] text-mu truncate">Ghi nhận: {rec.recorded_by}</span>
                           <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => printDisciplineReportA4(rec, meta.repeatCount)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-tx text-xs font-semibold cursor-pointer"
+                              title="In Biên bản A4"
+                            >
+                              <Printer size={13} />
+                              <span>In A4</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleToggleDisciplineStatus(rec)}
@@ -894,7 +1057,7 @@ export default function SecurityDisciplineClient() {
                   <tr>
                     <th className="px-4 py-3">Ngày</th>
                     <th className="px-4 py-3">Công nhân & Vị trí</th>
-                    <th className="px-4 py-3">Nhóm & Mức độ</th>
+                    <th className="px-4 py-3">Quy định & Mức độ</th>
                     <th className="px-4 py-3">Nội dung & Biện pháp</th>
                     <th className="px-4 py-3">Trạng thái</th>
                     <th className="px-4 py-3 text-right">Thao tác</th>
@@ -904,6 +1067,9 @@ export default function SecurityDisciplineClient() {
                   {filteredDisciplines.map(rec => {
                     const sev = DISCIPLINE_SEVERITY_META[rec.severity];
                     const cat = DISCIPLINE_CATEGORY_META[rec.category];
+                    const meta = extractDisciplineMeta(rec);
+                    const groupTone =
+                      meta.ruleGroup === 1 ? 'text-dgr' : meta.ruleGroup === 2 ? 'text-wn' : 'text-lnk';
                     return (
                       <tr key={rec.id} className="hover:bg-act/40 transition-colors">
                         <td className="px-4 py-3 font-tabular text-mu whitespace-nowrap">
@@ -911,7 +1077,7 @@ export default function SecurityDisciplineClient() {
                         </td>
                         <td className="px-4 py-3">
                           <div className="font-bold text-tx">{rec.ho_va_ten}</div>
-                          <div className="text-[11px] text-mu mt-0.5">
+                          <div className="text-[11px] text-mu mt-0.5 font-tabular">
                             {rec.cccd ? `CCCD: ${rec.cccd}` : 'Chưa có CCCD'}
                             {rec.don_vi ? ` · ${rec.don_vi}` : ''}
                           </div>
@@ -927,13 +1093,32 @@ export default function SecurityDisciplineClient() {
                               {sev.label}
                             </StatusTag>
                             <div className="text-[11px] text-mu">{cat?.shortLabel || rec.category}</div>
+                            {meta.ruleCode && (
+                              <div className="text-[11px] font-tabular">
+                                {meta.ruleGroup && (
+                                  <span className={`font-bold ${groupTone}`}>Nhóm {meta.ruleGroup} · </span>
+                                )}
+                                <span className="font-mono text-mu">{meta.ruleCode}</span>
+                              </div>
+                            )}
+                            {meta.repeatCount > 0 && (
+                              <div className="text-[11px] font-bold text-dgr font-tabular">
+                                Tái phạm (lần {meta.repeatCount + 1})
+                              </div>
+                            )}
                           </div>
                         </td>
                         <td className="px-4 py-3 max-w-md">
                           <div className="font-semibold text-tx">{rec.title}</div>
-                          {rec.description && <p className="text-mu mt-0.5 line-clamp-2">{rec.description}</p>}
+                          {meta.cleanDescription && <p className="text-mu mt-0.5 line-clamp-2">{meta.cleanDescription}</p>}
                           {rec.action_taken && (
                             <p className="text-[11px] text-lnk mt-1">Xử lý: {rec.action_taken}</p>
+                          )}
+                          {(meta.refusedToSign || meta.witnessName) && (
+                            <p className="text-[11px] text-wn mt-0.5">
+                              {meta.refusedToSign ? 'Từ chối ký biên bản (N2-STT17)' : 'Người làm chứng'}
+                              {meta.witnessName ? `: ${meta.witnessName}` : ''}
+                            </p>
                           )}
                           <p className="text-[10px] text-mu mt-1">Ghi nhận bởi: {rec.recorded_by}</p>
                         </td>
@@ -946,6 +1131,14 @@ export default function SecurityDisciplineClient() {
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => printDisciplineReportA4(rec, meta.repeatCount)}
+                              title="In Biên bản vi phạm A4"
+                              className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-lnk transition-colors cursor-pointer"
+                            >
+                              <Printer size={15} />
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleToggleDisciplineStatus(rec)}
@@ -974,6 +1167,13 @@ export default function SecurityDisciplineClient() {
               </>
             )}
           </div>
+        )}
+
+        {/* Tab 1B: Internal Regulations Lookup (274 situations) */}
+        {activeTab === 'regulations' && (
+          <RegulationLookupTab
+            onSelectSituation={sit => applyRegulationSituation(sit, true)}
+          />
         )}
 
         {/* Tab 2: Blacklist */}
@@ -1380,9 +1580,180 @@ export default function SecurityDisciplineClient() {
                 </div>
               </div>
 
+              {/* Inline Searchable Regulation Situation Picker (274 Vincons Rules) */}
+              <div className="rounded-xl bg-bg/70 border border-bdr2 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-tx flex items-center gap-1.5">
+                    <Scale size={13} className="text-lnk" />
+                    <span>Chọn tình huống theo Quy định Nội bộ chung (274 tình huống)</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[11px] text-mu cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rulePickerKtxOnly}
+                      onChange={e => setRulePickerKtxOnly(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Ưu tiên lỗi KTX</span>
+                  </label>
+                </div>
+
+                <div className="relative">
+                  <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
+                  <input
+                    type="text"
+                    value={rulePickerQuery}
+                    onChange={e => setRulePickerQuery(e.target.value)}
+                    placeholder="Gõ hành vi hoặc số tình huống (VD: nấu ăn, rượu bia, đánh bạc, #100, người nhà)..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-surf border border-bdr2 rounded-lg text-tx focus:outline-none focus:ring-2 focus:ring-pri2/40"
+                  />
+                  {rulePickerMatches.length > 0 && (
+                    <div className="absolute z-30 left-0 right-0 mt-1 rounded-xl bg-surf border border-bdr2 shadow-xl max-h-60 overflow-y-auto divide-y divide-bdr">
+                      {rulePickerMatches.map(sit => {
+                        const grpColor =
+                          sit.article.group === 1
+                            ? 'text-dgr'
+                            : sit.article.group === 2
+                            ? 'text-wn'
+                            : 'text-lnk';
+                        return (
+                          <button
+                            key={sit.code}
+                            type="button"
+                            onClick={() => applyRegulationSituation(sit, false)}
+                            className="w-full px-3 py-2 text-left text-xs hover:bg-act transition-colors cursor-pointer space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`text-[11px] font-bold font-tabular ${grpColor}`}>
+                                Nhóm {sit.article.group} · STT {sit.article.stt} · #{sit.situation.num}
+                              </span>
+                              <span className="text-[10.5px] text-mu truncate">{sit.article.title}</span>
+                            </div>
+                            <p className="text-tx leading-snug line-clamp-2">{sit.situation.text}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {selectedRegulationArticle && (
+                  <div className="rounded-lg bg-surf border border-bdr p-2.5 space-y-1.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] font-tabular">
+                          <span
+                            className={`font-extrabold ${
+                              selectedRegulationArticle.group === 1
+                                ? 'text-dgr'
+                                : selectedRegulationArticle.group === 2
+                                ? 'text-wn'
+                                : 'text-lnk'
+                            }`}
+                          >
+                            {REGULATION_GROUP_META[selectedRegulationArticle.group].shortName}
+                          </span>
+                          <span className="text-mu">·</span>
+                          <span className="font-mono font-semibold text-tx">{discForm.rule_code}</span>
+                          <span className="text-mu">·</span>
+                          <span className="font-semibold text-tx">{selectedRegulationArticle.title}</span>
+                        </div>
+                        {selectedRegulationSit && (
+                          <p className="text-[11.5px] text-mu mt-1 leading-relaxed">
+                            {selectedRegulationSit.situation.text}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDiscForm(f => ({
+                            ...f,
+                            rule_code: '',
+                            rule_group: null,
+                            rule_article_id: '',
+                            rule_title: '',
+                          }))
+                        }
+                        className="p-1 rounded-md text-mu hover:text-tx hover:bg-act cursor-pointer shrink-0"
+                        title="Bỏ chọn điều khoản"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+
+                    {selectedRegulationArticle.notes.length > 0 && (
+                      <div className="pt-1.5 border-t border-bdr text-[11px] text-wn space-y-0.5">
+                        <p className="font-bold flex items-center gap-1">
+                          <AlertCircle size={11} />
+                          <span>Lưu ý phân ranh:</span>
+                        </p>
+                        {selectedRegulationArticle.notes.map((n, i) => (
+                          <p key={i} className="text-tx/85 leading-snug">
+                            • {n}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Automatic Repeat-Offender Detection & Escalation Alert */}
+              {liveRepeatAnalysis.isRepeat && (
+                <div
+                  className={`rounded-xl p-3 space-y-2 border text-xs ${
+                    liveRepeatAnalysis.escalationLevel === 'critical'
+                      ? 'tint-dgr border-dgr/40'
+                      : 'tint-wn border-wn/40'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div
+                      className={`flex items-start gap-2 font-bold ${
+                        liveRepeatAnalysis.escalationLevel === 'critical' ? 'text-dgr' : 'text-wn'
+                      }`}
+                    >
+                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                      <span>{liveRepeatAnalysis.escalationHeadline}</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 text-[11px] text-tx/90">
+                    {liveRepeatAnalysis.priorRecords.slice(0, 3).map(pr => {
+                      const pm = extractDisciplineMeta(pr);
+                      return (
+                        <div key={pr.id} className="flex items-center justify-between gap-2 font-tabular">
+                          <span className="truncate">
+                            • {pr.incident_date}: <strong>{pr.title}</strong>
+                            {pm.ruleCode ? ` (${pm.ruleCode})` : ''}
+                          </span>
+                          <span className="text-mu shrink-0">
+                            {DISCIPLINE_SEVERITY_META[pr.severity]?.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-1.5 border-t border-current/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <p className="text-[11px] text-tx">
+                      <strong>Khung tăng nặng gợi ý:</strong> {liveRepeatAnalysis.suggestedPenalty}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleApplyEscalation}
+                      className="px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-tx text-[11px] font-bold hover:bg-act cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      Áp dụng khung tăng nặng
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-mu mb-1">Nhóm vi phạm</label>
+                  <label className="block text-xs font-semibold text-mu mb-1">Nhóm vi phạm KTX</label>
                   <select
                     value={discForm.category}
                     onChange={e => setDiscForm(f => ({ ...f, category: e.target.value as DisciplineCategory }))}
@@ -1437,13 +1808,40 @@ export default function SecurityDisciplineClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-mu mb-1">Biện pháp xử lý / Cam kết</label>
+                <label className="block text-xs font-semibold text-mu mb-1">Biện pháp xử lý / Đề xuất chế tài</label>
                 <input
                   value={discForm.action_taken}
                   onChange={e => setDiscForm(f => ({ ...f, action_taken: e.target.value }))}
                   className="w-full px-3 py-2 text-xs bg-bg border border-bdr2 rounded-lg text-tx"
                   placeholder="VD: Thu giữ thiết bị, thông báo Tổ trưởng ký cam kết..."
                 />
+              </div>
+
+              {/* Witness & Refusal-to-sign procedural tracking (Nhóm 2 - STT 17) */}
+              <div className="rounded-xl bg-bg/70 border border-bdr p-3 space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <div>
+                    <label className="block text-xs font-semibold text-mu mb-1">Người làm chứng / Tổ trưởng</label>
+                    <input
+                      value={discForm.witness_name}
+                      onChange={e => setDiscForm(f => ({ ...f, witness_name: e.target.value }))}
+                      className="w-full px-3 py-1.5 text-xs bg-surf border border-bdr2 rounded-lg text-tx"
+                      placeholder="Họ tên người chứng kiến (nếu có)"
+                    />
+                  </div>
+                  <label className="flex items-start gap-2 text-xs font-semibold text-tx cursor-pointer pt-1 sm:pt-4">
+                    <input
+                      type="checkbox"
+                      checked={discForm.refused_to_sign}
+                      onChange={e => setDiscForm(f => ({ ...f, refused_to_sign: e.target.checked }))}
+                      className="rounded mt-0.5"
+                    />
+                    <span className="leading-snug">
+                      Công nhân từ chối ký biên bản{' '}
+                      <span className="text-mu font-normal">(mời làm chứng theo N2-STT17)</span>
+                    </span>
+                  </label>
+                </div>
               </div>
 
               {/* Direct Blacklist escalation option */}

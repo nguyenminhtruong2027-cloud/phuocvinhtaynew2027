@@ -126,6 +126,7 @@ export function suggestOptimalRooms(
 
   for (const w of workers) {
     if (target.id && w.id === target.id) continue;
+    if ((w.ngayRaKTX || '').trim()) continue;
     const k = (w.ktx || '').trim();
     const d = (w.day || '').trim();
     const r = normalizeRoomLabel(w.phongSo || '');
@@ -320,6 +321,7 @@ export interface BatchAssignmentPlanItem {
     bed: string;
     reasons: string[];
     isManualOverride?: boolean;
+    keptExistingRoom?: boolean;
   } | null;
 }
 
@@ -329,6 +331,8 @@ export interface BatchSmartAssignOptions {
   targetKtx?: string;
   preferEmptyRooms?: boolean;
   strictAvoidIssues?: boolean;
+  /** When true (default in auto mode), workers who already have a valid room stay in that room and only get assigned a free bed. */
+  keepExistingRoom?: boolean;
   manualRoomOverrides?: Record<string, { ktx: string; day: string; room: string }>;
   lockedRoomKeys?: Set<string>;
   /** Explicit pinned target rooms (filled in listed order before/instead of auto-search). */
@@ -361,7 +365,9 @@ export function planBatchSmartAssignments(
   options: BatchSmartAssignOptions = {}
 ): BatchAssignmentPlanItem[] {
   const targetIdSet = new Set(targets.map(t => t.id));
-  const baselineWorkers = allWorkers.filter(w => !targetIdSet.has(w.id));
+  const baselineWorkers = allWorkers.filter(
+    w => !targetIdSet.has(w.id) && !(w.ngayRaKTX || '').trim()
+  );
 
   const extraOccupiedByRoom = new Map<string, number>();
   const extraOccupiedBeds = new Map<string, Set<string>>();
@@ -369,12 +375,47 @@ export function planBatchSmartAssignments(
   const preferredDayByUnit = new Map<string, string>();
 
   const overrides = options.manualRoomOverrides || {};
+  const hasDirectTargets = Boolean(options.directTargetRooms && options.directTargetRooms.length > 0);
+  const keepExisting = options.keepExistingRoom ?? !hasDirectTargets;
 
-  // Process manually overridden workers first so auto-assigned workers never steal their beds
+  const normalizeDayKey = (d?: string | null) => {
+    const t = normalizeText(d);
+    const m = t.match(/(\d+)/);
+    return m ? `day_${parseInt(m[1], 10)}` : t;
+  };
+
+  const findExistingFacility = (item: { ktx?: string; day?: string; phongSo?: string }): FacilityItem | null => {
+    const rawDay = (item.day || '').trim();
+    const normRoom = normalizeRoomLabel(item.phongSo || '');
+    if (!rawDay || !normRoom) return null;
+    const targetDayKey = normalizeDayKey(rawDay);
+    const targetKtxNorm = normalizeText(item.ktx);
+
+    const matchingRoom = facilities.filter(f => {
+      if ((f.room_type || 'accommodation') !== 'accommodation') return false;
+      if (f.is_visible === false) return false;
+      if (normalizeDayKey(f.day) !== targetDayKey) return false;
+      return normalizeRoomLabel(f.phong_khu_vuc || '') === normRoom;
+    });
+
+    if (matchingRoom.length === 0) return null;
+    if (targetKtxNorm) {
+      const exactKtx = matchingRoom.find(f => normalizeText(f.ktx) === targetKtxNorm);
+      if (exactKtx) return exactKtx;
+    }
+    return matchingRoom[0];
+  };
+
+  // Process manually overridden workers first, then workers keeping their existing room so outside workers never steal their beds
   const ordered = [...targets].sort((a, b) => {
     const aOv = overrides[a.id] ? 0 : 1;
     const bOv = overrides[b.id] ? 0 : 1;
     if (aOv !== bOv) return aOv - bOv;
+    if (keepExisting) {
+      const aKeep = Boolean((a.day || '').trim() && normalizeRoomLabel(a.phongSo || '')) ? 0 : 1;
+      const bKeep = Boolean((b.day || '').trim() && normalizeRoomLabel(b.phongSo || '')) ? 0 : 1;
+      if (aKeep !== bKeep) return aKeep - bKeep;
+    }
     const gCmp = (a.gioiTinh || '').localeCompare(b.gioiTinh || '', 'vi');
     if (gCmp !== 0) return gCmp;
     const uCmp = (a.donVi || '').localeCompare(b.donVi || '', 'vi');
@@ -382,7 +423,6 @@ export function planBatchSmartAssignments(
     return (a.hoVaTen || '').localeCompare(b.hoVaTen || '', 'vi');
   });
 
-  const virtualWorkers: Worker[] = [...baselineWorkers];
   const results: BatchAssignmentPlanItem[] = [];
 
   for (const item of ordered) {
@@ -391,6 +431,7 @@ export function planBatchSmartAssignments(
 
     let chosen: RoomAssignmentCandidate | null = null;
     let isManual = false;
+    let keptExistingRoom = false;
 
     if (manual) {
       const manualFac = facilities.filter(
@@ -407,7 +448,7 @@ export function planBatchSmartAssignments(
           tieuDoan: item.tieuDoan,
           ktx: manual.ktx,
         },
-        virtualWorkers,
+        baselineWorkers,
         manualFac,
         roomGenderMap,
         {
@@ -422,6 +463,69 @@ export function planBatchSmartAssignments(
       if (manualCandidates[0]) {
         chosen = manualCandidates[0];
         isManual = true;
+      }
+    }
+
+    // Keep workers who already have a room in that exact room, only assigning a free bed
+    if (!chosen && keepExisting && !hasDirectTargets) {
+      const existingFac = findExistingFacility(item);
+      if (existingFac) {
+        const facKtx = existingFac.ktx.trim();
+        const facDay = existingFac.day.trim();
+        const normRoom = normalizeRoomLabel(existingFac.phong_khu_vuc);
+        const cap = Math.max(0, Math.floor(Number(existingFac.giuong || 0)));
+        const roomKey = `${facKtx}||${facDay}||${normRoom}`;
+
+        const inRoom = baselineWorkers.filter(
+          w =>
+            w.id !== item.id &&
+            (w.ktx || '').trim() === facKtx &&
+            (w.day || '').trim() === facDay &&
+            normalizeRoomLabel(w.phongSo || '') === normRoom
+        );
+        const extraCount = extraOccupiedByRoom.get(roomKey) || 0;
+        const currentCount = inRoom.length + extraCount;
+
+        if (cap > 0 && currentCount < cap) {
+          const usedBeds = new Set<string>();
+          inRoom.forEach(w => {
+            const b = normalizeBedLabel(w.giuong || '');
+            if (b) usedBeds.add(b);
+          });
+          const batchBeds = extraOccupiedBeds.get(roomKey);
+          if (batchBeds) {
+            batchBeds.forEach(b => usedBeds.add(b));
+          }
+
+          const existingBedNorm = normalizeBedLabel(item.giuong || '');
+          const chosenBed =
+            existingBedNorm && !usedBeds.has(existingBedNorm)
+              ? existingBedNorm
+              : findFirstAvailableBed(cap, usedBeds);
+
+          const rawKey = `${facKtx}||${facDay}||${existingFac.phong_khu_vuc.trim()}`;
+          const adminGender = roomGenderMap[rawKey] || roomGenderMap[roomKey];
+          const overrideLabel = adminGender === 'male' ? 'Nam' : adminGender === 'female' ? 'Nữ' : null;
+          const gInfo = getRoomGenderInfo(inRoom, overrideLabel);
+
+          chosen = {
+            ktx: facKtx,
+            day: facDay,
+            room: normRoom,
+            capacity: cap,
+            currentCount,
+            availableSlots: cap - currentCount,
+            firstFreeBed: chosenBed,
+            genderType: gInfo.gender,
+            sameUnitCount: 0,
+            samePlatoonCount: 0,
+            hasIssue: hasFacilityIssueNote(existingFac.ghi_chu),
+            isPhase1: isPhase1Day(facDay),
+            score: 9999,
+            reasons: ['Giữ nguyên phòng hiện tại (chỉ xếp giường)'],
+          };
+          keptExistingRoom = true;
+        }
       }
     }
 
@@ -442,7 +546,7 @@ export function planBatchSmartAssignments(
             tieuDoan: item.tieuDoan,
             ktx: pinned.ktx,
           },
-          virtualWorkers,
+          baselineWorkers,
           pinnedFac,
           roomGenderMap,
           {
@@ -475,7 +579,7 @@ export function planBatchSmartAssignments(
           tieuDoan: item.tieuDoan,
           ktx: options.targetKtx || undefined,
         },
-        virtualWorkers,
+        baselineWorkers,
         facilities,
         roomGenderMap,
         {
@@ -531,31 +635,6 @@ export function planBatchSmartAssignments(
       preferredDayByUnit.set(unitKey, chosen.day);
     }
 
-    virtualWorkers.push({
-      id: item.id,
-      stt: 0,
-      hoVaTen: item.hoVaTen,
-      maNV: item.maNV || '',
-      cccd: '',
-      soDienThoai: '',
-      gioiTinh: item.gioiTinh || '',
-      ngaySinh: '',
-      hoKhauTinh: '',
-      ktx: chosen.ktx,
-      day: chosen.day,
-      phongSo: chosen.room,
-      giuong: chosen.firstFreeBed,
-      donVi: item.donVi || '',
-      tieuDoan: item.tieuDoan || '',
-      toTruong: item.toTruong || '',
-      sdtToTruong: '',
-      ngayVaoKTX: '',
-      ngayRaKTX: '',
-      khoaTraCuu: `${chosen.ktx}|${chosen.day}|${chosen.room}`,
-      ghiChu: '',
-      tamTruStatus: 'unregistered',
-    });
-
     results.push({
       workerId: item.id,
       workerName: item.hoVaTen,
@@ -572,6 +651,7 @@ export function planBatchSmartAssignments(
         bed: chosen.firstFreeBed,
         reasons: isManual ? ['Chỉ định thủ công', ...chosen.reasons] : chosen.reasons,
         isManualOverride: isManual,
+        keptExistingRoom,
       },
     });
   }

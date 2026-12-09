@@ -37,6 +37,127 @@ export interface DisciplineRecord {
   recorded_by: string;
   recorded_by_email?: string;
   created_at: string;
+  // Extended Internal Regulation (Quy định Nội bộ chung) fields — optional for 100% backward compatibility
+  rule_code?: string | null;
+  rule_group?: 1 | 2 | 3 | null;
+  rule_article_id?: string | null;
+  rule_title?: string | null;
+  repeat_count?: number | null;
+  witness_name?: string | null;
+  refused_to_sign?: boolean | null;
+}
+
+export interface ExtractedDisciplineMeta {
+  ruleCode: string;
+  ruleGroup: 1 | 2 | 3 | null;
+  ruleArticleId: string;
+  ruleTitle: string;
+  repeatCount: number;
+  witnessName: string;
+  refusedToSign: boolean;
+  cleanDescription: string;
+}
+
+const NBC_META_REGEX = /\n?\[\[NBC_META:(\{[\s\S]*?\})\]\]\s*$/;
+
+interface CompactMetaPayload {
+  rc?: string;
+  rg?: 1 | 2 | 3;
+  ra?: string;
+  rt?: string;
+  rp?: number;
+  wn?: string;
+  rs?: boolean;
+}
+
+function encodeDescriptionWithMeta(
+  rawDescription: string,
+  meta: {
+    rule_code?: string | null;
+    rule_group?: 1 | 2 | 3 | null;
+    rule_article_id?: string | null;
+    rule_title?: string | null;
+    repeat_count?: number | null;
+    witness_name?: string | null;
+    refused_to_sign?: boolean | null;
+  }
+): string {
+  const clean = (rawDescription || '').replace(NBC_META_REGEX, '').trim();
+  const compact: CompactMetaPayload = {};
+  if (meta.rule_code) compact.rc = meta.rule_code;
+  if (meta.rule_group === 1 || meta.rule_group === 2 || meta.rule_group === 3) compact.rg = meta.rule_group;
+  if (meta.rule_article_id) compact.ra = meta.rule_article_id;
+  if (meta.rule_title) compact.rt = meta.rule_title;
+  if (typeof meta.repeat_count === 'number' && meta.repeat_count > 0) compact.rp = meta.repeat_count;
+  if (meta.witness_name && meta.witness_name.trim()) compact.wn = meta.witness_name.trim();
+  if (meta.refused_to_sign) compact.rs = true;
+
+  if (Object.keys(compact).length === 0) return clean;
+  const tag = `[[NBC_META:${JSON.stringify(compact)}]]`;
+  return clean ? `${clean}\n${tag}` : tag;
+}
+
+export function extractDisciplineMeta(record: Partial<DisciplineRecord>): ExtractedDisciplineMeta {
+  const rawDesc = record.description || '';
+  let parsed: CompactMetaPayload = {};
+  let cleanDescription = rawDesc;
+
+  const match = rawDesc.match(NBC_META_REGEX);
+  if (match && match[1]) {
+    cleanDescription = rawDesc.replace(NBC_META_REGEX, '').trim();
+    try {
+      const obj = JSON.parse(match[1]);
+      if (obj && typeof obj === 'object') {
+        parsed = obj as CompactMetaPayload;
+      }
+    } catch {
+      // ignore malformed tag
+    }
+  }
+
+  const ruleCode = (record.rule_code || parsed.rc || '').trim();
+  const rawGroup = record.rule_group ?? parsed.rg ?? null;
+  const ruleGroup: 1 | 2 | 3 | null =
+    rawGroup === 1 || rawGroup === 2 || rawGroup === 3 ? rawGroup : null;
+  const ruleArticleId = (
+    record.rule_article_id ||
+    parsed.ra ||
+    (ruleCode ? ruleCode.split('-#')[0] : '')
+  ).trim();
+  const ruleTitle = (record.rule_title || parsed.rt || '').trim();
+  const repeatCount =
+    typeof record.repeat_count === 'number'
+      ? record.repeat_count
+      : typeof parsed.rp === 'number'
+      ? parsed.rp
+      : 0;
+  const witnessName = (record.witness_name || parsed.wn || '').trim();
+  const refusedToSign = Boolean(record.refused_to_sign ?? parsed.rs ?? false);
+
+  return {
+    ruleCode,
+    ruleGroup,
+    ruleArticleId,
+    ruleTitle,
+    repeatCount,
+    witnessName,
+    refusedToSign,
+    cleanDescription,
+  };
+}
+
+function hydrateDisciplineRecord(rec: DisciplineRecord): DisciplineRecord {
+  const meta = extractDisciplineMeta(rec);
+  return {
+    ...rec,
+    rule_code: meta.ruleCode || null,
+    rule_group: meta.ruleGroup,
+    rule_article_id: meta.ruleArticleId || null,
+    rule_title: meta.ruleTitle || null,
+    repeat_count: meta.repeatCount,
+    witness_name: meta.witnessName || null,
+    refused_to_sign: meta.refusedToSign,
+  };
 }
 
 export interface BlacklistRecord {
@@ -72,6 +193,202 @@ export interface GhostWorkerCandidate {
   consecutiveMissed: number;
   lastPresentDate: string | null;
   riskLevel: 'high' | 'medium';
+}
+
+export interface RepeatOffenseAnalysis {
+  totalPriorCount: number;
+  sameFamilyPriorCount: number;
+  group3Last30DaysCount: number;
+  isRepeat: boolean;
+  escalationLevel: 'none' | 'warning' | 'critical';
+  escalationHeadline: string;
+  suggestedPenalty: string;
+  suggestedSeverity: DisciplineSeverity | null;
+  suggestBlacklist: boolean;
+  priorRecords: DisciplineRecord[];
+}
+
+// Paired STT families in Quy định Nội bộ chung where first-offense & repeat-offense sit in adjacent STTs
+const PAIRED_OFFENSE_FAMILIES: string[][] = [
+  ['N2-STT2', 'N2-STT3', 'N1-STT6'], // Gây rối, cãi vã -> xô xát -> đánh nhau
+  ['N2-STT5', 'N2-STT6'], // Đánh bạc, cá độ, chất cấm
+  ['N2-STT7', 'N2-STT8', 'N2-STT9', 'N1-STT4'], // Không tuân thủ phân công / chống lệnh
+  ['N2-STT10', 'N2-STT11'], // Hư hỏng, thất thoát vật tư vượt định mức
+  ['N3-STT1', 'N3-STT2'], // Chấm công sai, đi muộn / về sớm
+  ['N3-STT3', 'N3-STT4'], // Đồng phục / BHLĐ
+];
+
+function getArticleFamily(articleId: string): Set<string> {
+  const clean = articleId.split('-#')[0];
+  for (const fam of PAIRED_OFFENSE_FAMILIES) {
+    if (fam.includes(clean)) return new Set(fam);
+  }
+  return new Set([clean]);
+}
+
+function isSameWorkerTarget(
+  rec: DisciplineRecord,
+  target: { worker_id?: string | null; cccd?: string | null; ma_nv?: string | null; ho_va_ten?: string | null }
+): boolean {
+  if (target.worker_id && rec.worker_id && target.worker_id === rec.worker_id) return true;
+  const tCccd = normalizeIdCode(target.cccd);
+  const rCccd = normalizeIdCode(rec.cccd);
+  if (tCccd && rCccd && tCccd === rCccd) return true;
+  const tMa = normalizeMaNvKey(target.ma_nv);
+  const rMa = normalizeMaNvKey(rec.ma_nv);
+  if (tMa && rMa && tMa === rMa) return true;
+  // Fallback exact name match only if neither CCCD nor MaNV was supplied on target
+  if (!tCccd && !tMa && !target.worker_id) {
+    const tName = (target.ho_va_ten || '').trim().toLowerCase();
+    const rName = (rec.ho_va_ten || '').trim().toLowerCase();
+    if (tName.length >= 4 && rName === tName) return true;
+  }
+  return false;
+}
+
+export function analyzeRepeatOffense(
+  disciplines: DisciplineRecord[],
+  target: { worker_id?: string | null; cccd?: string | null; ma_nv?: string | null; ho_va_ten?: string | null },
+  options?: {
+    articleId?: string | null;
+    ruleGroup?: 1 | 2 | 3 | null;
+    repeatOffensePenalty?: string;
+  }
+): RepeatOffenseAnalysis {
+  const empty: RepeatOffenseAnalysis = {
+    totalPriorCount: 0,
+    sameFamilyPriorCount: 0,
+    group3Last30DaysCount: 0,
+    isRepeat: false,
+    escalationLevel: 'none',
+    escalationHeadline: '',
+    suggestedPenalty: '',
+    suggestedSeverity: null,
+    suggestBlacklist: false,
+    priorRecords: [],
+  };
+
+  if (
+    !target.worker_id &&
+    !normalizeIdCode(target.cccd) &&
+    !normalizeMaNvKey(target.ma_nv) &&
+    !(target.ho_va_ten || '').trim()
+  ) {
+    return empty;
+  }
+
+  const matched = disciplines.filter(rec => isSameWorkerTarget(rec, target));
+  if (matched.length === 0) return empty;
+
+  const targetArticle = (options?.articleId || '').split('-#')[0];
+  const familySet = targetArticle ? getArticleFamily(targetArticle) : null;
+  const nowMs = Date.now();
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+  let sameFamilyPriorCount = 0;
+  let group3Last30DaysCount = 0;
+
+  for (const rec of matched) {
+    const meta = extractDisciplineMeta(rec);
+    if (familySet && meta.ruleArticleId && familySet.has(meta.ruleArticleId)) {
+      sameFamilyPriorCount++;
+    }
+    const recDate = parseVNDateSafe(rec.incident_date || rec.created_at);
+    const isWithin30d = recDate ? nowMs - recDate.getTime() <= THIRTY_DAYS_MS : false;
+    if (isWithin30d && (meta.ruleGroup === 3 || rec.severity === 'reminder')) {
+      group3Last30DaysCount++;
+    }
+  }
+
+  const ruleGroup = options?.ruleGroup ?? null;
+  const totalPriorCount = matched.length;
+
+  // Determine escalation tier according to Vincons Quy định Nội bộ chung
+  if (ruleGroup === 1) {
+    return {
+      totalPriorCount,
+      sameFamilyPriorCount,
+      group3Last30DaysCount,
+      isRepeat: true,
+      escalationLevel: 'critical',
+      escalationHeadline: `TÁI PHẠM NGHIÊM TRỌNG (Nhóm 1): Công nhân đã có ${totalPriorCount} hồ sơ vi phạm trước đó${
+        sameFamilyPriorCount > 0 ? ` (${sameFamilyPriorCount} lần cùng nhóm hành vi)` : ''
+      }.`,
+      suggestedPenalty:
+        options?.repeatOffensePenalty ||
+        'Tái phạm lỗi Nhóm 1: Đề xuất Sa thải / Chấm dứt HĐLĐ, buộc rời KTX và đưa vào Danh sách Đen.',
+      suggestedSeverity: 'expulsion',
+      suggestBlacklist: true,
+      priorRecords: matched,
+    };
+  }
+
+  if (ruleGroup === 2 && (sameFamilyPriorCount > 0 || totalPriorCount >= 2)) {
+    return {
+      totalPriorCount,
+      sameFamilyPriorCount,
+      group3Last30DaysCount,
+      isRepeat: true,
+      escalationLevel: 'critical',
+      escalationHeadline: `TÁI PHẠM NHÓM 2: Đã vi phạm ${totalPriorCount} lần trước đó${
+        sameFamilyPriorCount > 0 ? ` (${sameFamilyPriorCount} lần cùng nhóm lỗi)` : ''
+      } — Có thể nâng khung lên Sa thải / Buộc rời KTX.`,
+      suggestedPenalty:
+        options?.repeatOffensePenalty ||
+        'Tái phạm Nhóm 2: Trừ 1.000.000đ Thưởng YTCLCV / Chậm nâng lương 06 tháng hoặc đề xuất Sa thải (Điều 38.2).',
+      suggestedSeverity: sameFamilyPriorCount >= 1 ? 'expulsion' : 'record',
+      suggestBlacklist: sameFamilyPriorCount >= 1,
+      priorRecords: matched,
+    };
+  }
+
+  if (ruleGroup === 3 && group3Last30DaysCount >= 2) {
+    return {
+      totalPriorCount,
+      sameFamilyPriorCount,
+      group3Last30DaysCount,
+      isRepeat: true,
+      escalationLevel: 'critical',
+      escalationHeadline: `VƯỢT NGƯỠNG 3 LẦN/THÁNG (Nhóm 3): Đã có ${group3Last30DaysCount} lỗi Nhóm 3 trong 30 ngày qua — Tự động nâng khung sang Nhóm 2!`,
+      suggestedPenalty:
+        'Vi phạm 03 lần trong tháng (Nhóm 3 nâng khung Nhóm 2): Trừ thưởng YTCLCV & đề xuất kéo dài thời hạn nâng lương không quá 06 tháng.',
+      suggestedSeverity: 'record',
+      suggestBlacklist: false,
+      priorRecords: matched,
+    };
+  }
+
+  if (ruleGroup === 3 && sameFamilyPriorCount > 0) {
+    return {
+      totalPriorCount,
+      sameFamilyPriorCount,
+      group3Last30DaysCount,
+      isRepeat: true,
+      escalationLevel: 'warning',
+      escalationHeadline: `TÁI PHẠM NHÓM 3 (Lần ${sameFamilyPriorCount + 1} cùng lỗi): Không áp dụng nhắc nhở — Chuyển mức trừ thưởng.`,
+      suggestedPenalty:
+        options?.repeatOffensePenalty ||
+        'Tái phạm Nhóm 3: Trừ 100.000đ Thưởng YTCLCV/lần vi phạm; lập biên bản theo dõi.',
+      suggestedSeverity: 'warning',
+      suggestBlacklist: false,
+      priorRecords: matched,
+    };
+  }
+
+  return {
+    totalPriorCount,
+    sameFamilyPriorCount,
+    group3Last30DaysCount,
+    isRepeat: true,
+    escalationLevel: 'warning',
+    escalationHeadline: `Công nhân đã có ${totalPriorCount} biên bản vi phạm trước đó trong hệ thống — Lưu ý xem xét tăng nặng chế tài.`,
+    suggestedPenalty:
+      options?.repeatOffensePenalty ||
+      'Tái phạm nội quy: Nâng mức kỷ luật lên Cảnh cáo / Lập biên bản & báo Tổ trưởng quản lý.',
+    suggestedSeverity: ruleGroup === 2 ? 'record' : 'warning',
+    suggestBlacklist: false,
+    priorRecords: matched,
+  };
 }
 
 export const DISCIPLINE_CATEGORY_META: Record<
@@ -123,6 +440,17 @@ function isMissingTableErr(err?: { message?: string; code?: string } | null): bo
   );
 }
 
+function isMissingColumnErr(err?: { message?: string; code?: string } | null): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    err.code === '42703' ||
+    err.code === 'PGRST204' ||
+    (msg.includes('column') && (msg.includes('does not exist') || msg.includes('schema cache'))) ||
+    msg.includes('could not find the')
+  );
+}
+
 function readLocal<T>(key: string): T[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -159,33 +487,74 @@ export async function fetchDisciplines(): Promise<{
   try {
     const { data, error } = await supabase
       .from('worker_disciplines')
-      .select('id, worker_id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, ktx, day, phong_so, category, severity, title, description, action_taken, incident_date, status, recorded_by, recorded_by_email, created_at')
+      .select('*')
       .order('created_at', { ascending: false })
       .limit(1000);
 
     if (error) {
       return {
-        data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY),
+        data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map(hydrateDisciplineRecord),
         tableMissing: isMissingTableErr(error),
       };
     }
 
-    const list = (data || []) as DisciplineRecord[];
+    const list = ((data || []) as DisciplineRecord[]).map(hydrateDisciplineRecord);
     writeLocal(LOCAL_DISCIPLINES_KEY, list);
     return { data: list, tableMissing: false };
   } catch {
     return {
-      data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY),
+      data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map(hydrateDisciplineRecord),
       tableMissing: false,
     };
   }
+}
+
+export async function fetchWorkerDisciplines(target: {
+  worker_id?: string | null;
+  cccd?: string | null;
+  ma_nv?: string | null;
+  ho_va_ten?: string | null;
+}): Promise<DisciplineRecord[]> {
+  const supabase = createClient();
+  const filters: string[] = [];
+  if (target.worker_id) {
+    filters.push(`worker_id.eq.${target.worker_id}`);
+  }
+  const cccd = normalizeIdCode(target.cccd);
+  if (cccd) {
+    filters.push(`cccd.eq.${cccd}`);
+  }
+  const maNv = normalizeMaNvKey(target.ma_nv);
+  if (maNv && target.ma_nv) {
+    filters.push(`ma_nv.ilike.${target.ma_nv.trim().replace(/[%_(),]/g, '')}`);
+  }
+
+  try {
+    if (filters.length > 0) {
+      const { data, error } = await supabase
+        .from('worker_disciplines')
+        .select('*')
+        .or(filters.join(','))
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (!error && Array.isArray(data)) {
+        return (data as DisciplineRecord[]).map(hydrateDisciplineRecord);
+      }
+    }
+  } catch {
+    // fallback to local cache below
+  }
+
+  const local = readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map(hydrateDisciplineRecord);
+  return local.filter(rec => isSameWorkerTarget(rec, target));
 }
 
 export async function createDisciplineRecord(
   input: Omit<DisciplineRecord, 'id' | 'created_at' | 'status'>
 ): Promise<{ record: DisciplineRecord | null; error?: string; tableMissing?: boolean }> {
   const supabase = createClient();
-  const payload = {
+  const basePayload = {
     worker_id: input.worker_id || null,
     ho_va_ten: input.ho_va_ten.trim(),
     ma_nv: (input.ma_nv || '').trim(),
@@ -206,20 +575,47 @@ export async function createDisciplineRecord(
     recorded_by_email: input.recorded_by_email || '',
   };
 
+  const extFields = {
+    rule_code: (input.rule_code || '').trim() || null,
+    rule_group: input.rule_group ?? null,
+    rule_article_id: (input.rule_article_id || '').trim() || null,
+    rule_title: (input.rule_title || '').trim() || null,
+    repeat_count: typeof input.repeat_count === 'number' ? input.repeat_count : 0,
+    witness_name: (input.witness_name || '').trim() || null,
+    refused_to_sign: Boolean(input.refused_to_sign),
+  };
+
+  const fullPayload = { ...basePayload, ...extFields };
+  const fallbackPayload = {
+    ...basePayload,
+    description: encodeDescriptionWithMeta(basePayload.description, extFields),
+  };
+
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('worker_disciplines')
-      .insert(payload)
+      .insert(fullPayload)
       .select('*')
       .single();
 
+    // Graceful fallback if optional regulation SQL migration hasn't been executed yet
+    if (error && isMissingColumnErr(error)) {
+      const retry = await supabase
+        .from('worker_disciplines')
+        .insert(fallbackPayload)
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error) {
       if (isMissingTableErr(error)) {
-        const localRec: DisciplineRecord = {
-          ...payload,
+        const localRec: DisciplineRecord = hydrateDisciplineRecord({
+          ...fullPayload,
           id: `local-disc-${Date.now()}`,
           created_at: new Date().toISOString(),
-        };
+        });
         const existing = readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY);
         writeLocal(LOCAL_DISCIPLINES_KEY, [localRec, ...existing]);
         return { record: localRec, tableMissing: true };
@@ -227,7 +623,7 @@ export async function createDisciplineRecord(
       return { record: null, error: error.message };
     }
 
-    const rec = data as DisciplineRecord;
+    const rec = hydrateDisciplineRecord(data as DisciplineRecord);
     const existing = readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY);
     writeLocal(LOCAL_DISCIPLINES_KEY, [rec, ...existing.filter(r => r.id !== rec.id)]);
     return { record: rec };
