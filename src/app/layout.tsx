@@ -7,6 +7,7 @@ import '@/styles/index.css';
 import { AuthProvider } from '@/context/AuthContext';
 import { AuditProvider } from '@/context/AuditContext';
 import { WorkerProvider } from '@/context/WorkerContext';
+import { OperationsProvider } from '@/context/OperationsContext';
 import { MotionProvider } from '@/components/ui/MotionPrimitives';
 import AppShell from '@/components/AppShell';
 
@@ -63,7 +64,9 @@ export default function RootLayout({
           <AuthProvider>
             <AuditProvider>
               <WorkerProvider>
-                <AppShell>{children}</AppShell>
+                <OperationsProvider>
+                  <AppShell>{children}</AppShell>
+                </OperationsProvider>
               </WorkerProvider>
             </AuditProvider>
           </AuthProvider>

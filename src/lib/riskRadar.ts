@@ -16,6 +16,7 @@ import type { MaintenanceTicket } from '@/lib/maintenanceTickets';
 import { getTicketSlaStatus } from '@/lib/maintenanceTickets';
 import type { BlacklistRecord, DisciplineRecord } from '@/lib/disciplineService';
 import { isBlacklistRecordEffective } from '@/lib/disciplineService';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export type RiskSeverity = 'critical' | 'high' | 'medium';
 
@@ -122,7 +123,10 @@ export function computeOperationalRisks(input: {
 
   const risks: OperationalRiskItem[] = [];
 
-  // 1. Temporary residence compliance (Legal risk)
+  // 1. Temporary residence compliance (Legal risk — unified threshold from operationalConfig)
+  const policy = loadOperationalPolicy();
+  const overdueDays = policy.tamTruOverdueDays;
+  const warnDays = policy.tamTruWarnDays;
   let overdueTamTruCount = 0;
   let approachingTamTruCount = 0;
   let incompleteProfilesCount = 0;
@@ -132,8 +136,8 @@ export function computeOperationalRisks(input: {
   activeWorkers.forEach(w => {
     const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
     if (w.tamTruStatus !== 'registered' && stayDays !== null) {
-      if (stayDays > 7) overdueTamTruCount++;
-      else if (stayDays >= 5) approachingTamTruCount++;
+      if (stayDays > overdueDays) overdueTamTruCount++;
+      else if (stayDays >= warnDays) approachingTamTruCount++;
     }
     if (getProfileStatus(w) === 'incomplete') {
       incompleteProfilesCount++;
@@ -151,11 +155,11 @@ export function computeOperationalRisks(input: {
       severity: 'critical',
       category: 'legal',
       categoryLabel: 'Pháp lý tạm trú',
-      title: `${overdueTamTruCount} công nhân quá hạn 7 ngày chưa khai báo tạm trú`,
+      title: `${overdueTamTruCount} công nhân quá hạn ${overdueDays} ngày chưa khai báo tạm trú`,
       detail: 'Nguy cơ bị xử phạt hành chính khi Công an địa phương kiểm tra đột xuất. Cần xuất file khai báo và nộp ngay.',
       metricValue: `${overdueTamTruCount} hồ sơ`,
       actionLabel: 'Lọc hồ sơ quá hạn',
-      href: '/worker-management?tamTru=unregistered',
+      href: '/worker-management?tab=tam_tru&overdue=1',
     });
   }
 
@@ -165,11 +169,11 @@ export function computeOperationalRisks(input: {
       severity: 'high',
       category: 'legal',
       categoryLabel: 'Pháp lý tạm trú',
-      title: `${approachingTamTruCount} công nhân sắp chạm mốc 7 ngày tạm trú (ngày 5–7)`,
-      detail: 'Cần đôn đốc thu thập CCCD và chốt khai báo trong 48 giờ tới trước khi chuyển sang quá hạn.',
+      title: `${approachingTamTruCount} công nhân sắp chạm mốc ${overdueDays} ngày tạm trú (ngày ${warnDays}–${overdueDays})`,
+      detail: 'Cần đôn đốc thu thập CCCD và chốt khai báo trước khi chuyển sang quá hạn.',
       metricValue: `${approachingTamTruCount} hồ sơ`,
       actionLabel: 'Xem danh sách',
-      href: '/worker-management?tamTru=unregistered',
+      href: '/worker-management?tab=tam_tru',
     });
   }
 
@@ -392,7 +396,7 @@ export function computeOperationalRisks(input: {
   });
 
   const repeatFailureRooms: RepeatFailureRoom[] = Array.from(ticketsByRoom30d.values())
-    .filter(r => r.count >= 2)
+    .filter(r => r.count >= policy.repeatMaintenanceThreshold)
     .sort((a, b) => b.count - a.count)
     .map(r => ({
       ktx: r.ktx,
@@ -413,7 +417,7 @@ export function computeOperationalRisks(input: {
       detail: 'Phiếu Khẩn cấp quá 2 giờ hoặc phiếu Thường quá 24 giờ chưa xử lý xong. Cần đôn đốc Kỹ thuật viên.',
       metricValue: `${overdueSlaCount} phiếu`,
       actionLabel: 'Xử lý bảo trì',
-      href: '/maintenance',
+      href: '/facilities?tab=maintenance',
     });
   }
 
@@ -424,11 +428,11 @@ export function computeOperationalRisks(input: {
       severity: 'high',
       category: 'maintenance',
       categoryLabel: 'Sự cố lặp lại',
-      title: `${repeatFailureRooms.length} phòng phát sinh sự cố lặp lại trong 30 ngày`,
+      title: `${repeatFailureRooms.length} phòng phát sinh ≥${policy.repeatMaintenanceThreshold} sự cố trong 30 ngày`,
       detail: `Điểm nóng nhất: ${top.day} · ${formatRoomDisplay(top.room)} (${top.ticketCount30d} lần báo hỏng/30 ngày). Cần kiểm tra tổng thể hệ thống điện/nước thay vì sửa chắp vá.`,
       metricValue: `${repeatFailureRooms.length} phòng`,
       actionLabel: 'Mở Trung tâm Kỹ thuật',
-      href: '/maintenance',
+      href: '/facilities?tab=maintenance',
     });
   }
 

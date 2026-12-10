@@ -124,28 +124,19 @@ function writeLocalStore(records: DepartedWorkerRecord[]) {
   }
 }
 
-export async function loadDepartedStore(): Promise<DepartedWorkerRecord[]> {
-  const local = readLocalStore();
-  try {
-    const remote = await fetchSystemSetting<DepartedWorkerRecord[]>(SETTINGS_KEY);
-    if (Array.isArray(remote)) {
-      writeLocalStore(remote);
-      return remote;
-    }
-  } catch {
-    // fallback to localStorage
-  }
-  return local;
-}
+let _departedTableMissing: boolean | null = null;
 
-async function saveDepartedStore(records: DepartedWorkerRecord[]): Promise<void> {
-  const trimmed = records.slice(0, MAX_STORED_RECORDS);
-  writeLocalStore(trimmed);
-  try {
-    await saveSystemSetting(SETTINGS_KEY, trimmed);
-  } catch {
-    // localStorage still updated
-  }
+function isMissingTableError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table') ||
+    msg.includes('schema cache')
+  );
 }
 
 function buildIdentityKey(hoVaTen: string, maNV: string, cccd: string): string {
@@ -154,6 +145,141 @@ function buildIdentityKey(hoVaTen: string, maNV: string, cccd: string): string {
   const nameNorm = removeAccents(hoVaTen || '').toLowerCase().trim();
   const codeNorm = (maNV || '').toLowerCase().trim();
   return `nc:${nameNorm}|${codeNorm}`;
+}
+
+function rowToDepartedRecord(row: Record<string, unknown>): DepartedWorkerRecord {
+  const reasonRaw = String(row.reason || 'nghi_viec') as DepartureReason;
+  const reason: DepartureReason =
+    reasonRaw === 'nghi_viec' || reasonRaw === 'dieu_chuyen' || reasonRaw === 'ra_ngoai_o' || reasonRaw === 'khac'
+      ? reasonRaw
+      : 'nghi_viec';
+  return {
+    id: String(row.id || ''),
+    workerId: row.worker_id ? String(row.worker_id) : undefined,
+    hoVaTen: String(row.ho_va_ten || ''),
+    maNV: String(row.ma_nv || ''),
+    ktx: String(row.ktx || ''),
+    day: String(row.day || ''),
+    phongSo: String(row.phong_so || ''),
+    giuong: row.giuong ? String(row.giuong) : undefined,
+    donVi: String(row.don_vi || ''),
+    tieuDoan: String(row.tieu_doan || ''),
+    gioiTinh: String(row.gioi_tinh || 'Nam'),
+    ngaySinh: String(row.ngay_sinh || ''),
+    cccd: String(row.cccd || ''),
+    soDienThoai: String(row.so_dien_thoai || ''),
+    hoKhauTinh: String(row.ho_khau_tinh || ''),
+    toTruong: String(row.to_truong || ''),
+    sdtToTruong: String(row.sdt_to_truong || ''),
+    ngayVaoKTX: String(row.ngay_vao_ktx || ''),
+    cccdNgayCap: row.cccd_ngay_cap ? String(row.cccd_ngay_cap) : undefined,
+    cccdNgayHetHan: row.cccd_ngay_het_han ? String(row.cccd_ngay_het_han) : undefined,
+    cccdNoiCap: row.cccd_noi_cap ? String(row.cccd_noi_cap) : undefined,
+    cmndCu: row.cmnd_cu ? String(row.cmnd_cu) : undefined,
+    danToc: row.dan_toc ? String(row.dan_toc) : undefined,
+    quocTich: row.quoc_tich ? String(row.quoc_tich) : undefined,
+    queQuan: row.que_quan ? String(row.que_quan) : undefined,
+    ngheNghiep: row.nghe_nghiep ? String(row.nghe_nghiep) : undefined,
+    reason,
+    note: row.note ? String(row.note) : undefined,
+    departedDate: String(row.departed_date || getVNDateString()),
+    departedAt: String(row.departed_at || row.departed_date || new Date().toISOString()),
+    departedBy: row.departed_by ? String(row.departed_by) : undefined,
+    restoredAt: row.restored_at ? String(row.restored_at) : undefined,
+    source: 'departed_store',
+  };
+}
+
+function departedRecordToRow(rec: DepartedWorkerRecord): Record<string, unknown> {
+  return {
+    id: rec.id,
+    identity_key: buildIdentityKey(rec.hoVaTen, rec.maNV, rec.cccd),
+    worker_id: rec.workerId || null,
+    ho_va_ten: rec.hoVaTen,
+    ma_nv: rec.maNV,
+    ktx: rec.ktx,
+    day: rec.day,
+    phong_so: rec.phongSo,
+    giuong: rec.giuong || '',
+    don_vi: rec.donVi,
+    tieu_doan: rec.tieuDoan,
+    gioi_tinh: rec.gioiTinh || 'Nam',
+    ngay_sinh: rec.ngaySinh,
+    cccd: rec.cccd,
+    so_dien_thoai: rec.soDienThoai,
+    ho_khau_tinh: rec.hoKhauTinh,
+    to_truong: rec.toTruong,
+    sdt_to_truong: rec.sdtToTruong,
+    ngay_vao_ktx: rec.ngayVaoKTX,
+    cccd_ngay_cap: rec.cccdNgayCap || '',
+    cccd_ngay_het_han: rec.cccdNgayHetHan || '',
+    cccd_noi_cap: rec.cccdNoiCap || '',
+    cmnd_cu: rec.cmndCu || '',
+    dan_toc: rec.danToc || '',
+    quoc_tich: rec.quocTich || '',
+    que_quan: rec.queQuan || '',
+    nghe_nghiep: rec.ngheNghiep || '',
+    reason: rec.reason,
+    note: rec.note || null,
+    departed_date: rec.departedDate,
+    departed_at: rec.departedAt,
+    departed_by: rec.departedBy || null,
+    restored_at: rec.restoredAt || null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export async function loadDepartedStore(): Promise<DepartedWorkerRecord[]> {
+  const local = readLocalStore();
+
+  // 1. Primary path: normalized SQL table (atomic, zero Read-Modify-Write race condition)
+  if (_departedTableMissing !== true) {
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('departed_workers')
+        .select('*')
+        .is('restored_at', null)
+        .order('departed_at', { ascending: false })
+        .limit(MAX_STORED_RECORDS);
+
+      if (!error && Array.isArray(data)) {
+        _departedTableMissing = false;
+        const rows = (data as Record<string, unknown>[]).map(rowToDepartedRecord);
+        // Merge any legacy system_settings entries if table was just created and still empty
+        if (rows.length > 0) {
+          writeLocalStore(rows);
+          return rows;
+        }
+      } else if (isMissingTableError(error)) {
+        _departedTableMissing = true;
+      }
+    } catch {
+      // fall through to system_settings
+    }
+  }
+
+  // 2. Legacy fallback: system_settings JSON blob (properly unwrapping { found, value })
+  try {
+    const remote = await fetchSystemSetting<DepartedWorkerRecord[]>(SETTINGS_KEY);
+    if (remote.found && Array.isArray(remote.value)) {
+      writeLocalStore(remote.value);
+      return remote.value;
+    }
+  } catch {
+    // fallback to localStorage
+  }
+  return local;
+}
+
+async function saveDepartedStoreFallback(records: DepartedWorkerRecord[]): Promise<void> {
+  const trimmed = records.slice(0, MAX_STORED_RECORDS);
+  writeLocalStore(trimmed);
+  try {
+    await saveSystemSetting(SETTINGS_KEY, trimmed);
+  } catch {
+    // localStorage still updated
+  }
 }
 
 export async function recordDepartedWorkers(
@@ -166,7 +292,6 @@ export async function recordDepartedWorkers(
   }
 ): Promise<DepartedWorkerRecord[]> {
   if (!workers || workers.length === 0) return [];
-  const existing = await loadDepartedStore();
   const nowIso = new Date().toISOString();
   const departedDate = opts.departedDate || getVNDateString();
   const cleanNote = (opts.note || '').trim();
@@ -206,24 +331,91 @@ export async function recordDepartedWorkers(
     source: 'departed_store',
   }));
 
-  // Deduplicate against older active entries for the same person
-  const newKeys = new Set(newEntries.map(e => buildIdentityKey(e.hoVaTen, e.maNV, e.cccd)));
+  // Deduplicate within the incoming batch by identity_key
+  const dedupedBatchMap = new Map<string, DepartedWorkerRecord>();
+  for (const entry of newEntries) {
+    dedupedBatchMap.set(buildIdentityKey(entry.hoVaTen, entry.maNV, entry.cccd), entry);
+  }
+  const dedupedEntries = Array.from(dedupedBatchMap.values());
+
+  // 1. Primary path: atomic per-row upsert into public.departed_workers (zero race condition)
+  let savedToSqlTable = false;
+  if (_departedTableMissing !== true) {
+    try {
+      const supabase = createClient();
+      const payload = dedupedEntries.map(departedRecordToRow);
+      const { error } = await supabase
+        .from('departed_workers')
+        .upsert(payload, { onConflict: 'identity_key' });
+      if (!error) {
+        _departedTableMissing = false;
+        savedToSqlTable = true;
+      } else if (isMissingTableError(error)) {
+        _departedTableMissing = true;
+      }
+    } catch {
+      // fall through to fallback
+    }
+  }
+
+  // Update local cache immediately and emit update event
+  const localExisting = readLocalStore();
+  const newKeys = new Set(dedupedEntries.map(e => buildIdentityKey(e.hoVaTen, e.maNV, e.cccd)));
+  const filteredLocal = localExisting.filter(
+    e => !newKeys.has(buildIdentityKey(e.hoVaTen, e.maNV, e.cccd))
+  );
+  const mergedLocal = [...dedupedEntries, ...filteredLocal];
+
+  if (savedToSqlTable) {
+    writeLocalStore(mergedLocal);
+    return dedupedEntries;
+  }
+
+  // 2. Fallback path: system_settings JSON blob + localStorage
+  const existing = await loadDepartedStore();
   const filteredExisting = existing.filter(
     e => !newKeys.has(buildIdentityKey(e.hoVaTen, e.maNV, e.cccd))
   );
-
-  const merged = [...newEntries, ...filteredExisting];
-  await saveDepartedStore(merged);
-  return newEntries;
+  await saveDepartedStoreFallback([...dedupedEntries, ...filteredExisting]);
+  return dedupedEntries;
 }
 
 export async function markDepartedWorkersRestored(recordIds: string[]): Promise<void> {
   if (recordIds.length === 0) return;
   const idSet = new Set(recordIds);
+  const nowIso = new Date().toISOString();
+
+  // 1. Primary path: atomic update on public.departed_workers
+  let updatedInSql = false;
+  if (_departedTableMissing !== true) {
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('departed_workers')
+        .update({ restored_at: nowIso, updated_at: nowIso })
+        .in('id', recordIds);
+      if (!error) {
+        _departedTableMissing = false;
+        updatedInSql = true;
+      } else if (isMissingTableError(error)) {
+        _departedTableMissing = true;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const localNext = readLocalStore().filter(r => !idSet.has(r.id));
+  if (updatedInSql) {
+    writeLocalStore(localNext);
+    return;
+  }
+
+  // 2. Legacy fallback
   const existing = await loadDepartedStore();
   const next = existing.filter(r => !idSet.has(r.id));
   if (next.length !== existing.length) {
-    await saveDepartedStore(next);
+    await saveDepartedStoreFallback(next);
   } else {
     writeLocalStore(next);
   }

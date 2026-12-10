@@ -8,10 +8,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
-import { createClient } from '@/lib/supabase/client';
-import { subscribeTableChanges } from '@/lib/realtimeHub';
-import { fetchShiftHandovers } from '@/lib/shiftHandover';
-import { calcRemainingRetentionDays, DEPARTED_WORKERS_UPDATED_EVENT, loadDepartedStore } from '@/lib/departedWorkers';
+import { useOperations } from '@/context/OperationsContext';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
@@ -216,8 +213,14 @@ export default function Sidebar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
-  const { currentUser, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, signOut } = useAuth();
+  const { currentUser, isAdmin, isTechnician, signOut } = useAuth();
   const { workers: allWorkers, workerCount, refreshWorkers, refreshing } = useWorkers();
+  const {
+    departedCount,
+    pendingQrCount,
+    pendingMaintenanceCount,
+    pendingHandoverCount,
+  } = useOperations();
   const unbeddedCount = React.useMemo(
     () =>
       (allWorkers || []).filter(
@@ -225,150 +228,10 @@ export default function Sidebar() {
       ).length,
     [allWorkers]
   );
-  const [departedCount, setDepartedCount] = useState(0);
-  const [pendingQrCount, setPendingQrCount] = useState(0);
-  const [pendingMaintenanceCount, setPendingMaintenanceCount] = useState(0);
-  const [pendingHandoverCount, setPendingHandoverCount] = useState(0);
-
-  useEffect(() => {
-    if (!currentUser || isTechnician) {
-      setDepartedCount(0);
-      return;
-    }
-    let active = true;
-    const loadCount = async () => {
-      try {
-        const list = await loadDepartedStore();
-        if (!active) return;
-        const count = list.filter(
-          r => !r.restoredAt && calcRemainingRetentionDays(r.departedAt || r.departedDate) > 0
-        ).length;
-        setDepartedCount(count);
-      } catch {
-        // non-blocking
-      }
-    };
-    void loadCount();
-    const onUpdated = () => void loadCount();
-    window.addEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
-    return () => {
-      active = false;
-      window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
-    };
-  }, [currentUser, isTechnician]);
 
   useEffect(() => {
     setMobileOpen(false);
   }, [pathname]);
-
-  useEffect(() => {
-    if (!currentUser || isTechnician) {
-      setPendingQrCount(0);
-      return;
-    }
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const supabase = createClient();
-
-    const loadPending = async () => {
-      try {
-        const { data, error } = await supabase
-          .from('worker_registrations')
-          .select('id, day, ktx')
-          .eq('status', 'pending');
-        if (!active || error || !data) return;
-        const count = data.filter(r => isAdmin || canWriteBlock(r.day, r.ktx)).length;
-        setPendingQrCount(count);
-      } catch {
-        // non-blocking
-      }
-    };
-
-    const scheduleLoad = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (active) void loadPending();
-      }, 450);
-    };
-
-    void loadPending();
-    const unsubscribe = subscribeTableChanges('worker_registrations', scheduleLoad);
-
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [currentUser, isAdmin, isTechnician, canWriteBlock]);
-
-  useEffect(() => {
-    if (!currentUser) {
-      setPendingMaintenanceCount(0);
-      return;
-    }
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const supabase = createClient();
-
-    const loadMaintenancePending = async () => {
-      try {
-        const { data, error } = await supabase
-          .from('maintenance_tickets')
-          .select('id, ktx, day, status')
-          .in('status', ['open', 'in_progress']);
-        if (!active || error || !data) return;
-        const count = data.filter(t => isAdmin || canAccessMaintenanceBlock(t.day, t.ktx)).length;
-        setPendingMaintenanceCount(count);
-      } catch {
-        // Table may not be migrated yet; fail silently
-      }
-    };
-
-    const scheduleLoad = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (active) void loadMaintenancePending();
-      }, 450);
-    };
-
-    void loadMaintenancePending();
-    const unsubscribe = subscribeTableChanges('maintenance_tickets', scheduleLoad);
-
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [currentUser, isAdmin, canAccessMaintenanceBlock]);
-
-  useEffect(() => {
-    if (!currentUser) {
-      setPendingHandoverCount(0);
-      return;
-    }
-    let active = true;
-    const loadPendingHandovers = async () => {
-      try {
-        const res = await fetchShiftHandovers(30);
-        if (!active) return;
-        const count = res.data.filter(l => l.status === 'pending_ack').length;
-        setPendingHandoverCount(count);
-      } catch {
-        // non-blocking
-      }
-    };
-
-    void loadPendingHandovers();
-    const onUpdated = () => { void loadPendingHandovers(); };
-    window.addEventListener('ktx_shift_handover_updated', onUpdated);
-    const unsubscribe = subscribeTableChanges('shift_handover_logs', onUpdated);
-
-    return () => {
-      active = false;
-      window.removeEventListener('ktx_shift_handover_updated', onUpdated);
-      unsubscribe();
-    };
-  }, [currentUser]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

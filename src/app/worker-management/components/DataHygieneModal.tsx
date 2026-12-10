@@ -20,6 +20,7 @@ import {
 import { toast } from 'sonner';
 import { Worker, removeAccents } from '@/data/workers';
 import { daysSinceVN } from '@/lib/vnDate';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
 import { createClient } from '@/lib/supabase/client';
@@ -99,7 +100,10 @@ export interface HygieneSummary {
   totalIssues: number;
 }
 
-export function analyzeWorkerHygiene(workers: Worker[]): HygieneSummary {
+export function analyzeWorkerHygiene(
+  workers: Worker[],
+  tamTruOverdueDaysOverride?: number
+): HygieneSummary {
   const cccdMap = new Map<string, Worker[]>();
   const phoneMap = new Map<string, Worker[]>();
   const roomGenderBuckets = new Map<string, { males: Worker[]; females: Worker[] }>();
@@ -112,6 +116,7 @@ export function analyzeWorkerHygiene(workers: Worker[]): HygieneSummary {
   const autoFixProposals: AutoFixProposal[] = [];
 
   const roomGenderMap = typeof window !== 'undefined' ? loadSavedRoomGenderMap() : {};
+  const tamTruOverdueDays = tamTruOverdueDaysOverride ?? loadOperationalPolicy().tamTruOverdueDays;
 
   for (const w of workers) {
     if (w.ngayRaKTX || w.ghiChu?.includes('[Đã Check-out') || w.ghiChu?.includes('[CHECKOUT]')) continue;
@@ -136,7 +141,7 @@ export function analyzeWorkerHygiene(workers: Worker[]): HygieneSummary {
 
     if (w.tamTruStatus !== 'registered') {
       const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      if (d !== null && d > 7) {
+      if (d !== null && d > tamTruOverdueDays) {
         overdueTamTru.push(w);
       }
     }

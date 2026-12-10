@@ -164,6 +164,7 @@ export default function SecurityDisciplineClient() {
   const [workerPickerQuery, setWorkerPickerQuery] = useState('');
   const [rulePickerQuery, setRulePickerQuery] = useState('');
   const [rulePickerKtxOnly, setRulePickerKtxOnly] = useState(true);
+  const [regInitialQuery, setRegInitialQuery] = useState('');
   const [discForm, setDiscForm] = useState(EMPTY_DISC_FORM);
   const handledDeepLinkRef = useRef<string>('');
 
@@ -247,18 +248,66 @@ export default function SecurityDisciplineClient() {
     void loadData(hasWarm);
   }, [loadData]);
 
-  // Handle deep links from WorkerDetailModal: ?search=... or ?recordWorker={id}
+  // Handle deep links from WorkerDetailModal & Command Palette:
+  // ?search=..., ?recordWorker={id}, ?subtab=regulations|blacklist|disciplines|ghost, ?ruleCode=..., ?action=new
   useEffect(() => {
     const qSearch = (searchParams?.get('search') || '').trim();
     const recordWorkerId = (searchParams?.get('recordWorker') || '').trim();
-    const linkKey = `${qSearch}|${recordWorkerId}`;
-    if (!qSearch && !recordWorkerId) return;
+    const subtab = (searchParams?.get('subtab') || '').trim() as SecurityTab | '';
+    const ruleCode = (searchParams?.get('ruleCode') || '').trim();
+    const action = (searchParams?.get('action') || '').trim();
+    const linkKey = `${qSearch}|${recordWorkerId}|${subtab}|${ruleCode}|${action}`;
+    if (!qSearch && !recordWorkerId && !subtab && !ruleCode && !action) return;
 
-    if (qSearch && handledDeepLinkRef.current !== linkKey) {
-      setActiveTab('disciplines');
-      setSearchQuery(qSearch);
-      if (!recordWorkerId) {
+    if (handledDeepLinkRef.current !== linkKey) {
+      if (subtab === 'regulations' || ruleCode) {
+        setActiveTab('regulations');
+        if (ruleCode) {
+          // Extract situation number (e.g. "N1-STT1-#12" -> "#12") or pass full code
+          const numMatch = ruleCode.match(/#\d+/);
+          setRegInitialQuery(numMatch ? numMatch[0] : ruleCode);
+        }
         handledDeepLinkRef.current = linkKey;
+        return;
+      }
+
+      if (subtab === 'blacklist') {
+        setActiveTab('blacklist');
+        if (qSearch) setSearchQuery(qSearch);
+        handledDeepLinkRef.current = linkKey;
+        return;
+      }
+
+      if (subtab === 'ghost') {
+        setActiveTab('ghost');
+        handledDeepLinkRef.current = linkKey;
+        return;
+      }
+
+      if (action === 'new') {
+        handledDeepLinkRef.current = linkKey;
+        setActiveTab('disciplines');
+        setEditingRecord(null);
+        setWorkerPickerQuery('');
+        setRulePickerQuery('');
+        setDiscForm(EMPTY_DISC_FORM());
+        setShowDisciplineModal(true);
+        if (typeof window !== 'undefined') {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('action');
+            window.history.replaceState(null, '', url.toString());
+          } catch {}
+        }
+        return;
+      }
+
+      if (qSearch) {
+        setActiveTab('disciplines');
+        setSearchQuery(qSearch);
+        if (!recordWorkerId) {
+          handledDeepLinkRef.current = linkKey;
+        }
       }
     }
 
@@ -1582,6 +1631,7 @@ export default function SecurityDisciplineClient() {
         {/* Tab 1B: Internal Regulations Lookup (274 situations) */}
         {activeTab === 'regulations' && (
           <RegulationLookupTab
+            initialQuery={regInitialQuery}
             onSelectSituation={sit => applyRegulationSituation(sit, true)}
           />
         )}

@@ -19,6 +19,16 @@ import {
   type ThreeNightAbsenceAlert,
 } from '@/lib/roomAttendance';
 import { daysSinceVN } from '@/lib/vnDate';
+import {
+  loadOperationalPolicy,
+  OPERATIONAL_POLICY_UPDATED_EVENT,
+  type OperationalPolicy,
+} from '@/lib/operationalConfig';
+
+function isAllKtxScope(ktx?: string | null): boolean {
+  const norm = (ktx || '').trim().toLowerCase();
+  return !norm || norm === 'all' || norm === 'tất cả' || norm === 'tat ca';
+}
 
 interface ShiftActionInboxProps {
   workers: Worker[];
@@ -46,6 +56,15 @@ export default function ShiftActionInbox({
 }: ShiftActionInboxProps) {
   const router = useRouter();
   const [absenceAlerts, setAbsenceAlerts] = useState<ThreeNightAbsenceAlert[]>([]);
+  const [policy, setPolicy] = useState<OperationalPolicy>(() => loadOperationalPolicy());
+
+  useEffect(() => {
+    const onPolicyUpdated = () => setPolicy(loadOperationalPolicy());
+    window.addEventListener(OPERATIONAL_POLICY_UPDATED_EVENT, onPolicyUpdated);
+    return () => window.removeEventListener(OPERATIONAL_POLICY_UPDATED_EVENT, onPolicyUpdated);
+  }, []);
+
+  const allKtx = isAllKtxScope(selectedKtx);
 
   useEffect(() => {
     let alive = true;
@@ -57,10 +76,9 @@ export default function ShiftActionInbox({
     fetchRoomAttendanceLogs(7)
       .then((logs) => {
         if (!alive) return;
-        const scoped =
-          selectedKtx && selectedKtx !== 'Tất cả'
-            ? activeWorkers.filter((w) => w.ktx === selectedKtx)
-            : activeWorkers;
+        const scoped = allKtx
+          ? activeWorkers
+          : activeWorkers.filter((w) => (w.ktx || '').trim() === selectedKtx.trim());
         setAbsenceAlerts(computeThreeNightAbsenceAlerts(logs, scoped));
       })
       .catch(() => {
@@ -69,11 +87,11 @@ export default function ShiftActionInbox({
     return () => {
       alive = false;
     };
-  }, [workers, selectedKtx]);
+  }, [workers, selectedKtx, allKtx]);
 
   const items = useMemo<InboxItem[]>(() => {
     const activeWorkers = workers.filter(
-      (w) => !w.ngayRaKTX && (!selectedKtx || selectedKtx === 'Tất cả' || w.ktx === selectedKtx)
+      (w) => !w.ngayRaKTX && (allKtx || (w.ktx || '').trim() === selectedKtx.trim())
     );
 
     const unassignedCount = activeWorkers.filter(
@@ -83,7 +101,7 @@ export default function ShiftActionInbox({
     const overdueTamTruCount = activeWorkers.filter((w) => {
       if ((w.tamTruStatus || 'unregistered') === 'registered') return false;
       const days = daysSinceVN(w.ngayVaoKTX || w.createdAt || '');
-      return days !== null && days > 3;
+      return days !== null && days > policy.tamTruOverdueDays;
     }).length;
 
     const pendingQrCount =
@@ -92,7 +110,7 @@ export default function ShiftActionInbox({
     const openTickets = (maintenanceTickets || []).filter(
       (t) =>
         (t.status === 'open' || t.status === 'in_progress') &&
-        (!selectedKtx || selectedKtx === 'Tất cả' || !t.ktx || t.ktx === selectedKtx)
+        (allKtx || !t.ktx || t.ktx.trim() === selectedKtx.trim())
     );
     const urgentTickets = openTickets.filter((t) => t.priority === 'urgent');
 
@@ -111,7 +129,7 @@ export default function ShiftActionInbox({
       },
       {
         id: 'tam_tru_overdue',
-        label: 'Quá hạn tạm trú >3 ngày',
+        label: `Quá hạn tạm trú >${policy.tamTruOverdueDays} ngày`,
         count: overdueTamTruCount,
         unit: 'CN',
         detail: overdueTamTruCount > 0 ? 'Cần chốt đợt khai báo CA' : 'Đúng hạn khai báo',
@@ -163,7 +181,7 @@ export default function ShiftActionInbox({
         icon: Wrench,
       },
     ];
-  }, [workers, selectedKtx, pendingQrSummary, maintenanceTickets, absenceAlerts]);
+  }, [workers, selectedKtx, allKtx, pendingQrSummary, maintenanceTickets, absenceAlerts, policy.tamTruOverdueDays]);
 
   const totalActionable = items.reduce((sum, item) => sum + item.count, 0);
 

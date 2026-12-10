@@ -30,6 +30,9 @@ import {
   Gauge,
   Radio,
   Wand2,
+  SlidersHorizontal,
+  RotateCcw,
+  Save,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -40,6 +43,13 @@ import { getVNDateString } from '@/lib/vnDate';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { StatusTag } from '@/components/ui/StatusTag';
 import { getActiveRealtimeChannelCount } from '@/lib/realtimeHub';
+import {
+  DEFAULT_OPERATIONAL_POLICY,
+  fetchOperationalPolicy,
+  loadOperationalPolicy,
+  saveOperationalPolicy,
+  type OperationalPolicy,
+} from '@/lib/operationalConfig';
 import {
   DatabaseHealthAuditReport,
   DatabaseStorageTelemetry,
@@ -64,7 +74,7 @@ import {
   searchWorkerStayHistoryFast,
 } from '@/lib/databaseUpgrade';
 
-type TabKey = 'security' | 'integrity' | 'storage' | 'history';
+type TabKey = 'security' | 'integrity' | 'storage' | 'history' | 'policy';
 
 const SECURITY_CHECK_META: Array<{
   key: keyof DatabaseHealthAuditReport['security_checks'];
@@ -253,6 +263,45 @@ export default function DbHealthClient() {
   const [snapshotKtxFilter, setSnapshotKtxFilter] = useState<string>('Tất cả KTX');
   const [historySearch, setHistorySearch] = useState('');
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [policyDraft, setPolicyDraft] = useState<OperationalPolicy>(() => loadOperationalPolicy());
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchOperationalPolicy(false)
+      .then(p => {
+        if (active) setPolicyDraft(p);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSavePolicy = async () => {
+    setSavingPolicy(true);
+    try {
+      const saved = await saveOperationalPolicy(
+        policyDraft,
+        currentUser?.name || currentUser?.email || 'Admin'
+      );
+      setPolicyDraft(saved);
+      addLog(
+        currentUser?.email || currentUser?.name || 'Admin',
+        'UPDATE',
+        `Cập nhật Ngưỡng vận hành: Tạm trú >${saved.tamTruOverdueDays} ngày (cảnh báo ${saved.tamTruWarnDays}n), Bào chữa ${saved.defenseDeadlineDays}n, Vắng đêm ${saved.absenceAlertNights} đêm, Giờ giới nghiêm ${saved.curfewHour}h, Lặp lỗi BT ≥${saved.repeatMaintenanceThreshold}`
+      );
+      toast.success('Đã lưu ngưỡng vận hành và đồng bộ toàn hệ thống.');
+    } catch {
+      toast.error('Không thể lưu cấu hình ngưỡng vận hành.');
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const handleResetPolicyDefaults = () => {
+    setPolicyDraft({ ...DEFAULT_OPERATIONAL_POLICY });
+  };
 
   const loadAll = useCallback(async (showToast = false) => {
     setLoading(true);
@@ -828,6 +877,7 @@ export default function DbHealthClient() {
           },
           { key: 'storage' as TabKey, label: 'Dung lượng & Hiệu năng', icon: HardDrive },
           { key: 'history' as TabKey, label: 'Snapshot & Lịch sử lưu trú', icon: History },
+          { key: 'policy' as TabKey, label: 'Ngưỡng vận hành', icon: SlidersHorizontal },
         ].map(tab => {
           const Icon = tab.icon;
           const active = activeTab === tab.key;
@@ -1713,6 +1763,156 @@ export default function DbHealthClient() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* TAB 5: UNIFIED OPERATIONAL POLICY THRESHOLDS */}
+      {activeTab === 'policy' && (
+        <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-bdr">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-tx flex items-center gap-2">
+                <SlidersHorizontal size={16} className="text-lnk" />
+                <span>Cấu hình Ngưỡng Vận Hành Chuẩn (Đồng bộ toàn hệ thống)</span>
+              </h2>
+              <p className="text-xs text-mu mt-1">
+                Một nguồn chuẩn duy nhất áp dụng đồng thời cho Trang Tổng quan, Hộp việc đầu ca, Radar rủi ro và Chuông thông báo.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetPolicyDefaults}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-page hover:bg-act border border-bdr2 text-xs font-semibold text-mu hover:text-tx transition-colors cursor-pointer"
+              >
+                <RotateCcw size={13} />
+                <span>Mặc định</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePolicy}
+                disabled={savingPolicy}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-pri text-white text-xs font-bold hover:opacity-95 disabled:opacity-60 transition-opacity cursor-pointer"
+              >
+                {savingPolicy ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                <span>Lưu &amp; Áp dụng ngay</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="p-3.5 rounded-xl bg-page/70 border border-bdr space-y-2">
+              <label className="block text-xs font-bold text-tx">Quá hạn đăng ký tạm trú (ngày)</label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={policyDraft.tamTruOverdueDays}
+                onChange={e =>
+                  setPolicyDraft(p => ({ ...p, tamTruOverdueDays: Number(e.target.value) || 1 }))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-surf border border-bdr2 text-sm font-mono font-tabular font-bold text-tx"
+              />
+              <p className="text-[11px] text-mu leading-relaxed">
+                Công nhân ở KTX vượt quá số ngày này mà chưa đăng ký tạm trú sẽ bật cảnh báo đỏ trên toàn hệ thống.
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-page/70 border border-bdr space-y-2">
+              <label className="block text-xs font-bold text-tx">Cảnh báo sớm tạm trú (từ ngày)</label>
+              <input
+                type="number"
+                min={1}
+                max={29}
+                value={policyDraft.tamTruWarnDays}
+                onChange={e =>
+                  setPolicyDraft(p => ({ ...p, tamTruWarnDays: Number(e.target.value) || 1 }))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-surf border border-bdr2 text-sm font-mono font-tabular font-bold text-tx"
+              />
+              <p className="text-[11px] text-mu leading-relaxed">
+                Gắn cờ nhắc sớm trước khi chạm hạn (tự động giới hạn nhỏ hơn mốc quá hạn).
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-page/70 border border-bdr space-y-2">
+              <label className="block text-xs font-bold text-tx">Hạn tự bào chữa biên bản kỷ luật (ngày)</label>
+              <input
+                type="number"
+                min={3}
+                max={30}
+                value={policyDraft.defenseDeadlineDays}
+                onChange={e =>
+                  setPolicyDraft(p => ({ ...p, defenseDeadlineDays: Number(e.target.value) || 10 }))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-surf border border-bdr2 text-sm font-mono font-tabular font-bold text-tx"
+              />
+              <p className="text-[11px] text-mu leading-relaxed">
+                Mặc định 10 ngày theo Quy định NBC (Nhóm 2 - STT 17) cho biên bản đang mở.
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-page/70 border border-bdr space-y-2">
+              <label className="block text-xs font-bold text-tx">Cảnh báo vắng không phép liên tiếp (đêm)</label>
+              <input
+                type="number"
+                min={2}
+                max={14}
+                value={policyDraft.absenceAlertNights}
+                onChange={e =>
+                  setPolicyDraft(p => ({ ...p, absenceAlertNights: Number(e.target.value) || 3 }))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-surf border border-bdr2 text-sm font-mono font-tabular font-bold text-tx"
+              />
+              <p className="text-[11px] text-mu leading-relaxed">
+                Số đêm vắng không phép liên tiếp để đưa vào danh sách rà soát công nhân bỏ KTX.
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-page/70 border border-bdr space-y-2">
+              <label className="block text-xs font-bold text-tx">Ngưỡng phòng lặp lỗi bảo trì (lần / 30 ngày)</label>
+              <input
+                type="number"
+                min={2}
+                max={10}
+                value={policyDraft.repeatMaintenanceThreshold}
+                onChange={e =>
+                  setPolicyDraft(p => ({
+                    ...p,
+                    repeatMaintenanceThreshold: Number(e.target.value) || 3,
+                  }))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-surf border border-bdr2 text-sm font-mono font-tabular font-bold text-tx"
+              />
+              <p className="text-[11px] text-mu leading-relaxed">
+                Phòng phát sinh từ ngưỡng này trở lên trong 30 ngày sẽ hiện lên Radar rủi ro.
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-page/70 border border-bdr space-y-2">
+              <label className="block text-xs font-bold text-tx">Giờ giới nghiêm KTX (0–23h)</label>
+              <input
+                type="number"
+                min={18}
+                max={23}
+                value={policyDraft.curfewHour}
+                onChange={e =>
+                  setPolicyDraft(p => ({ ...p, curfewHour: Number(e.target.value) || 22 }))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-surf border border-bdr2 text-sm font-mono font-tabular font-bold text-tx"
+              />
+              <p className="text-[11px] text-mu leading-relaxed">
+                Mốc giờ chuẩn dùng để đối chiếu trật tự ban đêm và trực ban giao ca 24/7.
+              </p>
+            </div>
+          </div>
+
+          {policyDraft.updatedAt && (
+            <p className="text-[11px] text-mu font-tabular">
+              Cập nhật gần nhất: {new Date(policyDraft.updatedAt).toLocaleString('vi-VN')}
+              {policyDraft.updatedBy ? ` · Bởi ${policyDraft.updatedBy}` : ''}
+            </p>
+          )}
         </div>
       )}
     </div>

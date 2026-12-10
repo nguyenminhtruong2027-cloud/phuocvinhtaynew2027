@@ -21,6 +21,7 @@ import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
 import { useSearchParams } from 'next/navigation';
 import { useKtxStructure, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { formatAssignedBlocksSummary } from '@/lib/blockScope';
@@ -2258,6 +2259,7 @@ export function WorkerManagementClient() {
 
   const { currentUser, canDeleteSingle, canBulkDelete, canDeleteAll, isAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
+  const { policy } = useOperations();
   const [roomCapacities, setRoomCapacities] = useState<RoomCapacityMap>(() => getCachedData<RoomCapacityMap>(CACHE_KEYS.BEDS_CAPACITIES) ?? {});
   const [facilitiesCatalog, setFacilitiesCatalog] = useState<FacilityItem[]>(() => getCachedData<FacilityItem[]>(CACHE_KEYS.BEDS_FACILITIES) ?? []);
   const [showBatchSmartAssign, setShowBatchSmartAssign] = useState(false);
@@ -2647,7 +2649,7 @@ export function WorkerManagementClient() {
       list = list.filter(w => {
         if (w.ngayRaKTX || (w.tamTruStatus || 'unregistered') === 'registered') return false;
         const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-        return days !== null && days > 3;
+        return days !== null && days > policy.tamTruOverdueDays;
       });
     } else if (hubTab === 'tam_tru' && (tamTruCardFilter === 'expiring' || tamTruCardFilter === 'expired')) {
       list = list.filter(w => {
@@ -2661,7 +2663,7 @@ export function WorkerManagementClient() {
       list = list.filter(w => {
         if ((w.tamTruStatus || 'unregistered') === 'registered' || w.ngayRaKTX) return false;
         const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-        return days !== null && days > 7;
+        return days !== null && days > policy.tamTruOverdueDays;
       });
     } else if (quickChip === 'missing_cccd_phone') {
       list = list.filter(w => {
@@ -2691,9 +2693,12 @@ export function WorkerManagementClient() {
       return sortDir === 'asc' ? cmp : -cmp;
     });
     return list;
-  }, [workers, searchIndexById, deferredSearch, filters.ktx, filters.building, filters.room, filters.platoon, filters.profileStatus, filters.toTruong, filters.province, filters.tamTruStatus, quickChip, sortKey, sortDir, hubTab, tamTruCardFilter]);
+  }, [workers, searchIndexById, deferredSearch, filters.ktx, filters.building, filters.room, filters.platoon, filters.profileStatus, filters.toTruong, filters.province, filters.tamTruStatus, quickChip, sortKey, sortDir, hubTab, tamTruCardFilter, policy.tamTruOverdueDays]);
 
-  const hygieneStats = useMemo(() => analyzeWorkerHygiene(workers), [workers]);
+  const hygieneStats = useMemo(
+    () => analyzeWorkerHygiene(workers, policy.tamTruOverdueDays),
+    [workers, policy.tamTruOverdueDays]
+  );
   const enteredTodayCount = useMemo(
     () => workers.filter(w => !w.ngayRaKTX && daysSinceVN(w.ngayVaoKTX || w.createdAt) === 0).length,
     [workers]
@@ -3714,7 +3719,7 @@ export function WorkerManagementClient() {
             }`}
           >
             <Clock size={13} className={hygieneStats.overdueTamTru.length > 0 ? 'text-wn' : ''} />
-            <span>Quá hạn tạm trú &gt;7 ngày</span>
+            <span>Quá hạn tạm trú &gt;{policy.tamTruOverdueDays} ngày</span>
             <span className="font-tabular font-bold">{hygieneStats.overdueTamTru.length}</span>
           </button>
 

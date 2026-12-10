@@ -312,46 +312,94 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     try {
       const tombstonesPromise = fetchAuthoritativeDeletedTombstones(supabase, 168, isRefresh);
       const allRows: Worker[] = [];
-      let from = 0;
-      let hasMore = true;
 
-      while (hasMore) {
-        const to = from + FETCH_PAGE_SIZE - 1;
+      const fetchPage = async (from: number, to: number, includeCount = false) => {
         const selectCols: string = supportsExtendedSchemaRef.current
           ? WORKER_LIST_COLUMNS_EXTENDED
           : WORKER_LIST_COLUMNS_BASE;
 
-        const primaryRes = await supabase
-          .from('workers')
-          .select(selectCols)
-          .order('id', { ascending: true })
-          .range(from, to);
+        const primaryRes = includeCount
+          ? await supabase
+              .from('workers')
+              .select(selectCols, { count: 'exact' })
+              .order('id', { ascending: true })
+              .range(from, to)
+          : await supabase
+              .from('workers')
+              .select(selectCols)
+              .order('id', { ascending: true })
+              .range(from, to);
 
         let rowsData: Record<string, unknown>[] = ((primaryRes.data ?? []) as unknown as Record<string, unknown>[]);
         let queryError = primaryRes.error;
+        let exactCount = includeCount ? primaryRes.count : null;
 
         if (queryError && supportsExtendedSchemaRef.current && isMissingColumnError(queryError)) {
           supportsExtendedSchemaRef.current = false;
-          const fallback = await supabase
-            .from('workers')
-            .select(WORKER_LIST_COLUMNS_BASE)
-            .order('id', { ascending: true })
-            .range(from, to);
+          const fallback = includeCount
+            ? await supabase
+                .from('workers')
+                .select(WORKER_LIST_COLUMNS_BASE, { count: 'exact' })
+                .order('id', { ascending: true })
+                .range(from, to)
+            : await supabase
+                .from('workers')
+                .select(WORKER_LIST_COLUMNS_BASE)
+                .order('id', { ascending: true })
+                .range(from, to);
           rowsData = ((fallback.data ?? []) as unknown as Record<string, unknown>[]);
           queryError = fallback.error;
+          exactCount = includeCount ? fallback.count : null;
         }
 
         if (queryError) {
           throw new Error(queryError.message);
         }
 
-        const batch = rowsData.map(dbRowToWorker);
-        allRows.push(...batch);
+        return {
+          batch: rowsData.map(dbRowToWorker),
+          count: exactCount,
+        };
+      };
 
-        if (batch.length < FETCH_PAGE_SIZE) {
-          hasMore = false;
+      // Page 0: verify schema support, fetch first 1,000 rows, AND learn exact total row count in 1 round-trip
+      const firstPage = await fetchPage(0, FETCH_PAGE_SIZE - 1, true);
+      allRows.push(...firstPage.batch);
+
+      if (firstPage.batch.length >= FETCH_PAGE_SIZE) {
+        const totalExpected = typeof firstPage.count === 'number' ? firstPage.count : null;
+
+        if (totalExpected !== null && totalExpected > FETCH_PAGE_SIZE) {
+          // Parallel batched waves (concurrency = 4) for 3-4x faster cold sync at 6,000+ workers
+          const remainingOffsets: number[] = [];
+          for (let offset = FETCH_PAGE_SIZE; offset < totalExpected; offset += FETCH_PAGE_SIZE) {
+            remainingOffsets.push(offset);
+          }
+          const PARALLEL_CONCURRENCY = 4;
+          for (let i = 0; i < remainingOffsets.length; i += PARALLEL_CONCURRENCY) {
+            if (seq !== fetchSeqRef.current) return;
+            const waveOffsets = remainingOffsets.slice(i, i + PARALLEL_CONCURRENCY);
+            const waveResults = await Promise.all(
+              waveOffsets.map(offset => fetchPage(offset, offset + FETCH_PAGE_SIZE - 1, false))
+            );
+            for (const res of waveResults) {
+              allRows.push(...res.batch);
+            }
+          }
         } else {
-          from += FETCH_PAGE_SIZE;
+          // Fallback sequential loop if exact count was unavailable
+          let from = FETCH_PAGE_SIZE;
+          let hasMore = true;
+          while (hasMore) {
+            if (seq !== fetchSeqRef.current) return;
+            const res = await fetchPage(from, from + FETCH_PAGE_SIZE - 1, false);
+            allRows.push(...res.batch);
+            if (res.batch.length < FETCH_PAGE_SIZE) {
+              hasMore = false;
+            } else {
+              from += FETCH_PAGE_SIZE;
+            }
+          }
         }
       }
 

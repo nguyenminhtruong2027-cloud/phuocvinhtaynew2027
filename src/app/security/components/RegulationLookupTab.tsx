@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   FileText,
@@ -24,6 +24,7 @@ import {
 
 interface RegulationLookupTabProps {
   onSelectSituation: (sit: FlattenedRegulationSituation) => void;
+  initialQuery?: string;
 }
 
 const GROUP_TEXT_CLASS: Record<RegulationGroup, string> = {
@@ -51,11 +52,18 @@ const QUICK_KEYWORDS = [
   'vệ sinh',
 ];
 
-export default function RegulationLookupTab({ onSelectSituation }: RegulationLookupTabProps) {
-  const [query, setQuery] = useState('');
+export default function RegulationLookupTab({ onSelectSituation, initialQuery }: RegulationLookupTabProps) {
+  const [query, setQuery] = useState(initialQuery || '');
   const [groupFilter, setGroupFilter] = useState<'all' | RegulationGroup>('all');
-  const [ktxOnly, setKtxOnly] = useState(true);
+  const [ktxOnly, setKtxOnly] = useState(!initialQuery);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (initialQuery && initialQuery.trim()) {
+      setQuery(initialQuery.trim());
+      setKtxOnly(false);
+    }
+  }, [initialQuery]);
 
   const situationByKey = useMemo(() => {
     const map = new Map<string, FlattenedRegulationSituation>();

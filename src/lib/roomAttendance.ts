@@ -99,7 +99,53 @@ export function loadLocalRoomLeaders(): RoomLeaderMap {
   }
 }
 
+let _leadersTableMissing: boolean | null = null;
+
 export async function fetchRoomLeaders(): Promise<RoomLeaderMap> {
+  // 1. Primary path: normalized public.room_leaders table
+  if (_leadersTableMissing !== true) {
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('room_leaders')
+        .select('room_key, worker_id, leader_name, leader_phone, updated_at');
+
+      if (!error && Array.isArray(data)) {
+        _leadersTableMissing = false;
+        const map: RoomLeaderMap = {};
+        for (const row of data as Array<{
+          room_key: string;
+          worker_id: string;
+          leader_name: string;
+          leader_phone?: string | null;
+          updated_at?: string | null;
+        }>) {
+          if (row.room_key && row.worker_id) {
+            map[row.room_key] = {
+              workerId: row.worker_id,
+              name: row.leader_name || '',
+              phone: row.leader_phone || undefined,
+              updatedAt: row.updated_at || new Date().toISOString(),
+            };
+          }
+        }
+        if (Object.keys(map).length > 0) {
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.setItem(LEADERS_LOCAL_KEY, JSON.stringify(map));
+            } catch {}
+          }
+          return map;
+        }
+      } else if (isMissingTableErr(error)) {
+        _leadersTableMissing = true;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Legacy fallback: system_settings
   try {
     const remote = await fetchSystemSetting<RoomLeaderMap>(LEADERS_SETTING_KEY);
     if (remote.found && remote.value && typeof remote.value === 'object') {
@@ -135,7 +181,49 @@ export async function saveRoomLeader(
       window.localStorage.setItem(LEADERS_LOCAL_KEY, JSON.stringify(next));
     } catch {}
   }
-  await saveSystemSetting(LEADERS_SETTING_KEY, next);
+
+  // 1. Primary path: atomic upsert/delete in public.room_leaders
+  let savedToSql = false;
+  if (_leadersTableMissing !== true) {
+    try {
+      const supabase = createClient();
+      if (leader) {
+        const { error } = await supabase.from('room_leaders').upsert(
+          {
+            room_key: key,
+            ktx: (ktx || '').trim(),
+            day: (day || '').trim(),
+            phong_so: normalizeRoomLabel(room || ''),
+            worker_id: leader.workerId,
+            leader_name: leader.name,
+            leader_phone: leader.phone || '',
+            updated_at: leader.updatedAt || new Date().toISOString(),
+          },
+          { onConflict: 'room_key' }
+        );
+        if (!error) {
+          _leadersTableMissing = false;
+          savedToSql = true;
+        } else if (isMissingTableErr(error)) {
+          _leadersTableMissing = true;
+        }
+      } else {
+        const { error } = await supabase.from('room_leaders').delete().eq('room_key', key);
+        if (!error) {
+          _leadersTableMissing = false;
+          savedToSql = true;
+        } else if (isMissingTableErr(error)) {
+          _leadersTableMissing = true;
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  if (!savedToSql) {
+    await saveSystemSetting(LEADERS_SETTING_KEY, next);
+  }
   return next;
 }
 

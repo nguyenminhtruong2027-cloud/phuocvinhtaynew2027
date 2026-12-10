@@ -18,18 +18,16 @@ import {
   X,
   Trash2,
   RotateCcw,
+  ClipboardCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { createClient } from '@/lib/supabase/client';
-import { subscribeTablesChanges } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
 import {
-  MaintenanceTicket,
-  fetchMaintenanceTickets,
   getTicketCategoryShortLabel,
   getTicketSlaStatus,
-  playUrgentAlertChime,
 } from '@/lib/maintenanceTickets';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { daysSinceVN } from '@/lib/vnDate';
@@ -49,10 +47,8 @@ interface ActionAlertItem {
   href: string;
 }
 
-const SOUND_PREF_KEY = 'ktx_urgent_sound_enabled';
 const DISMISSED_STORAGE_PREFIX = 'ktx_dismissed_notifications_v1_';
 const DISMISSED_SYNC_EVENT = 'ktx_notifications_dismissed_updated';
-const alertedUrgentTicketIds = new Set<string>();
 
 type DismissedMap = Record<string, string>;
 
@@ -95,29 +91,26 @@ export default function NotificationCenter({
   collapsed = false,
 }: NotificationCenterProps) {
   const router = useRouter();
-  const { currentUser, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock } = useAuth();
+  const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
   const { workers } = useWorkers();
-  const supabase = useMemo(() => createClient(), []);
+  const {
+    loading,
+    policy,
+    activeTickets,
+    pendingRegCount,
+    pendingCheckoutCount,
+    pendingHandoverCount,
+    overdueDefenseCount,
+    soundEnabled,
+    toggleSound,
+    refreshOperations,
+  } = useOperations();
 
   const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [activeTickets, setActiveTickets] = useState<MaintenanceTicket[]>([]);
-  const [pendingRegCount, setPendingRegCount] = useState(0);
-  const [pendingCheckoutCount, setPendingCheckoutCount] = useState(0);
   const [dismissedMap, setDismissedMap] = useState<DismissedMap>({});
-  const initialLoadedRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const loadAlertsRef = useRef<() => Promise<void>>(async () => {});
   const [popoverPos, setPopoverPos] = useState<{ top: number; left?: number; right?: number } | null>(null);
-
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(SOUND_PREF_KEY);
-      if (saved === '0') setSoundEnabled(false);
-    } catch {}
-  }, []);
 
   useEffect(() => {
     const uid = currentUser?.id;
@@ -133,112 +126,6 @@ export default function NotificationCenter({
       window.removeEventListener(DISMISSED_SYNC_EVENT, onSync);
     };
   }, [currentUser?.id]);
-
-  const toggleSound = () => {
-    setSoundEnabled(prev => {
-      const next = !prev;
-      try {
-        localStorage.setItem(SOUND_PREF_KEY, next ? '1' : '0');
-      } catch {}
-      if (next) playUrgentAlertChime();
-      return next;
-    });
-  };
-
-  const loadAlerts = useCallback(async () => {
-    if (!currentUser) return;
-    setLoading(true);
-    try {
-      const ticketPromise = fetchMaintenanceTickets({ activeOnly: true }).catch(() => ({
-        tickets: [] as MaintenanceTicket[],
-        tableMissing: true,
-      }));
-
-      const qrPromise = isTechnician
-        ? Promise.resolve({ data: null as null | Array<{ id: string; ktx: string; day: string; ghi_chu: string | null }>, error: null })
-        : supabase
-            .from('worker_registrations')
-            .select('id, ktx, day, ghi_chu')
-            .eq('status', 'pending');
-
-      const [ticketRes, qrRes] = await Promise.all([ticketPromise, qrPromise]);
-
-      const scopedTickets = ticketRes.tickets.filter(
-        t => isAdmin || (isTechnician ? canAccessMaintenanceBlock(t.day, t.ktx) : canWriteBlock(t.day, t.ktx) || true)
-      );
-      setActiveTickets(scopedTickets);
-
-      // Alert on newly arrived urgent ticket after initial load (deduplicated across Desktop + Mobile instances)
-      const urgentTickets = scopedTickets.filter(t => t.priority === 'urgent' && t.status === 'open');
-      if (initialLoadedRef.current) {
-        const newlyArrived = urgentTickets.filter(t => !alertedUrgentTicketIds.has(t.id));
-        if (newlyArrived.length > 0) {
-          newlyArrived.forEach(t => alertedUrgentTicketIds.add(t.id));
-          const latest = newlyArrived[0];
-          if (soundEnabled) playUrgentAlertChime();
-          toast.error(
-            `Phiếu KHẨN CẤP mới: ${latest.day} · ${formatRoomDisplay(latest.phong_so)} (${getTicketCategoryShortLabel(latest.category)})`,
-            {
-              description: latest.description,
-              duration: 7000,
-              action: {
-                label: 'Xem ngay',
-                onClick: () => router.push('/maintenance'),
-              },
-            }
-          );
-        }
-      } else {
-        urgentTickets.forEach(t => alertedUrgentTicketIds.add(t.id));
-      }
-      initialLoadedRef.current = true;
-
-      if (!isTechnician && !qrRes.error && qrRes.data) {
-        let reg = 0;
-        let chk = 0;
-        for (const r of qrRes.data) {
-          if (!(isAdmin || canWriteBlock(r.day, r.ktx))) continue;
-          if (r.ghi_chu?.startsWith('[CHECKOUT]')) chk += 1;
-          else reg += 1;
-        }
-        setPendingRegCount(reg);
-        setPendingCheckoutCount(chk);
-      } else {
-        setPendingRegCount(0);
-        setPendingCheckoutCount(0);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [currentUser, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, supabase, soundEnabled, router]);
-
-  useEffect(() => {
-    loadAlertsRef.current = loadAlerts;
-  }, [loadAlerts]);
-
-  useEffect(() => {
-    if (!currentUser) return;
-    void loadAlertsRef.current();
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const schedule = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        void loadAlertsRef.current();
-      }, 400);
-    };
-
-    const watchedTables = isTechnician
-      ? ['maintenance_tickets']
-      : ['maintenance_tickets', 'worker_registrations'];
-
-    const unsubscribe = subscribeTablesChanges(watchedTables, schedule);
-
-    return () => {
-      if (timer) clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [currentUser, isTechnician]);
 
   // Compute floating portal position so sidebar overflow never clips the popover
   const updatePopoverPosition = useCallback(() => {
@@ -288,7 +175,7 @@ export default function NotificationCenter({
     };
   }, [open, updatePopoverPosition]);
 
-  // Overdue temporary residence (> 7 days) for Admin & Staff
+  // Overdue temporary residence using unified operational policy threshold
   const overdueTamTruCount = useMemo(() => {
     if (isTechnician || workers.length === 0) return 0;
     let count = 0;
@@ -297,10 +184,10 @@ export default function NotificationCenter({
       if (w.tamTruStatus === 'registered') continue;
       if (!isAdmin && !canWriteBlock(w.day, w.ktx)) continue;
       const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      if (days !== null && days > 7) count += 1;
+      if (days !== null && days > policy.tamTruOverdueDays) count += 1;
     }
     return count;
-  }, [isTechnician, isAdmin, canWriteBlock, workers]);
+  }, [isTechnician, isAdmin, canWriteBlock, workers, policy.tamTruOverdueDays]);
 
   const urgentTickets = useMemo(
     () => activeTickets.filter(t => t.priority === 'urgent'),
@@ -326,7 +213,7 @@ export default function NotificationCenter({
           .map(t => `${t.day} ${formatRoomDisplay(t.phong_so)} (${getTicketCategoryShortLabel(t.category)})`)
           .join(' · '),
         count: urgentTickets.length,
-        href: '/maintenance',
+        href: '/facilities?tab=maintenance',
       });
     }
 
@@ -338,7 +225,7 @@ export default function NotificationCenter({
         title: `${slaOverdueTickets.length} phiếu bảo trì quá hạn SLA`,
         subtitle: 'Khẩn cấp > 2 giờ hoặc thường > 24 giờ chưa hoàn thành',
         count: slaOverdueTickets.length,
-        href: '/maintenance',
+        href: '/facilities?tab=maintenance',
       });
     }
 
@@ -351,7 +238,7 @@ export default function NotificationCenter({
         title: `${normalOpen} phiếu báo hỏng đang chờ / đang sửa`,
         subtitle: 'Nhấn để mở Trung tâm Kỹ thuật & Bảo trì',
         count: normalOpen,
-        href: '/maintenance',
+        href: '/facilities?tab=maintenance',
       });
     }
 
@@ -379,15 +266,39 @@ export default function NotificationCenter({
       });
     }
 
+    if (pendingHandoverCount > 0) {
+      list.push({
+        id: 'shift-handover-pending',
+        tone: 'warning',
+        icon: ClipboardCheck,
+        title: `${pendingHandoverCount} biên bản giao ca chờ ký nhận`,
+        subtitle: 'Cần xác nhận bàn giao để chốt ca trực 24/7',
+        count: pendingHandoverCount,
+        href: '/shift-handover?tab=handover',
+      });
+    }
+
+    if (!isTechnician && overdueDefenseCount > 0) {
+      list.push({
+        id: 'discipline-overdue-defense',
+        tone: 'danger',
+        icon: ShieldAlert,
+        title: `${overdueDefenseCount} biên bản kỷ luật quá hạn ${policy.defenseDeadlineDays} ngày bào chữa`,
+        subtitle: 'Biên bản đang mở đã hết thời hạn giải trình cần chốt xử lý',
+        count: overdueDefenseCount,
+        href: '/shift-handover?tab=security',
+      });
+    }
+
     if (!isTechnician && overdueTamTruCount > 0) {
       list.push({
         id: 'overdue-tamtru',
         tone: 'info',
         icon: Clock,
-        title: `${overdueTamTruCount} công nhân quá hạn tạm trú (> 7 ngày)`,
+        title: `${overdueTamTruCount} công nhân quá hạn tạm trú (> ${policy.tamTruOverdueDays} ngày)`,
         subtitle: 'Cần bổ sung đăng ký tạm trú theo quy định',
         count: overdueTamTruCount,
-        href: '/report-dashboard',
+        href: '/worker-management?tab=tam_tru&overdue=1',
       });
     }
 
@@ -399,7 +310,11 @@ export default function NotificationCenter({
     isTechnician,
     pendingRegCount,
     pendingCheckoutCount,
+    pendingHandoverCount,
+    overdueDefenseCount,
     overdueTamTruCount,
+    policy.tamTruOverdueDays,
+    policy.defenseDeadlineDays,
   ]);
 
   const visibleItems = useMemo(
@@ -564,7 +479,7 @@ export default function NotificationCenter({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void loadAlerts()}
+                  onClick={() => void refreshOperations()}
                   disabled={loading}
                   title="Làm mới thông báo"
                   className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer disabled:opacity-50"
