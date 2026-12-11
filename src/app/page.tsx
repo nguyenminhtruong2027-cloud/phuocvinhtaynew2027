@@ -1834,17 +1834,17 @@ export default function OccupancyDashboardPage() {
         <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 max-w-screen-2xl mx-auto space-y-4 w-full overflow-x-clip">
 
           {/* ── 1. Executive Command Header ── */}
-          <div className="pb-3 border-b border-bdr space-y-2.5">
+          <div className="pb-2.5 border-b border-bdr space-y-2">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3 w-full">
               {/* Title Section */}
               <div className="flex items-center justify-between gap-2.5 min-w-0 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <CraftIconBadge icon={Building2} tone="blue" size="sm" />
                   <div className="min-w-0">
-                    <h1 className="text-base sm:text-lg font-extrabold text-tx tracking-tight truncate leading-tight">
+                    <h1 className="text-base sm:text-[18px] font-extrabold text-tx tracking-tight truncate leading-tight">
                       Trung Tâm Điều Hành KTX
                     </h1>
-                    <p className="text-[11px] text-mu font-medium truncate">
+                    <p className="text-[11.5px] text-mu font-medium truncate mt-0.5 font-tabular">
                       {selectedKTX === 'all' ? `${totalKTXAll} khu KTX` : selectedKTX} · {kpiWorkers.toLocaleString('vi-VN')} CN · {kpiRooms}P
                     </p>
                   </div>
@@ -1858,12 +1858,12 @@ export default function OccupancyDashboardPage() {
                   <button
                     type="button"
                     onClick={() => setShowQuickAdd(true)}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 rounded-lg btn-glow-primary text-xs font-bold cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
                   >
                     <UserPlus size={14} />
                     <span>Xếp phòng</span>
                     {missingData > 0 && (
-                      <span className="bg-white/20 text-white text-[11px] font-bold rounded-md px-1.5 py-0.5 leading-none font-tabular">
+                      <span className="bg-white/20 text-white text-[11px] font-bold rounded px-1.5 py-0.5 leading-none font-tabular">
                         {missingData}
                       </span>
                     )}
@@ -1876,12 +1876,12 @@ export default function OccupancyDashboardPage() {
                 <button
                   type="button"
                   onClick={() => setShowQuickAdd(true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-lg btn-glow-primary text-xs font-bold cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
                 >
                   <UserPlus size={14} />
                   <span>Xếp phòng nhanh</span>
                   {missingData > 0 && (
-                    <span className="bg-white/20 text-white text-[11px] font-bold rounded-md px-1.5 py-0.5 leading-none font-tabular">
+                    <span className="bg-white/20 text-white text-[11px] font-bold rounded px-1.5 py-0.5 leading-none font-tabular">
                       {missingData}
                     </span>
                   )}
@@ -1889,7 +1889,7 @@ export default function OccupancyDashboardPage() {
               </div>
             </div>
 
-            {/* Row 2: Executive Tab Switcher + Clean Consolidated Action Menu */}
+            {/* Row 2: Executive Tab Switcher + Clean Consolidated Action Strip */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="min-w-0 flex-1 overflow-x-auto scrollbar-thin">
                 <SlidingTabs
@@ -1933,7 +1933,7 @@ export default function OccupancyDashboardPage() {
                   <button
                     type="button"
                     onClick={() => setShowHallwayInspector(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-ok2/45 bg-okbg/40 text-ok hover:bg-okbg/70 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-ok/30 bg-okbg/70 text-ok hover:bg-okbg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     title="Kiểm phòng hành lang từng phòng P101 → P102 → P103 (quân số, điện nước, báo hỏng & xuất Zalo)"
                   >
                     <ClipboardCheck size={14} />
@@ -1944,7 +1944,7 @@ export default function OccupancyDashboardPage() {
                 <button
                   type="button"
                   onClick={() => setShowBriefingModal(true)}
-                  className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-bdr2 bg-surf text-tx hover:bg-act text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-nav hover:text-tx hover:bg-act hover:border-bdr2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   title="Tạo bản tin giao ban cuối ngày gửi Zalo Ban Chỉ Huy hoặc in PDF 1 trang"
                 >
                   <FileText size={14} className="text-lnk" />
@@ -1954,7 +1954,7 @@ export default function OccupancyDashboardPage() {
                 <button
                   type="button"
                   onClick={handlePrintExecutiveA4}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-bdr2 bg-surf text-tx hover:bg-act text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-nav hover:text-tx hover:bg-act hover:border-bdr2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   title="Xuất & In Báo cáo Lãnh đạo Trình ký khổ A4 chuẩn văn bản hành chính"
                 >
                   <Printer size={14} className="text-pri2" />
@@ -1965,10 +1965,10 @@ export default function OccupancyDashboardPage() {
                   <button
                     type="button"
                     onClick={() => setShowToolsMenu(prev => !prev)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       showToolsMenu
                         ? 'bg-act border-pri2/50 text-tx'
-                        : 'bg-surf border-bdr2 text-tx hover:bg-act'
+                        : 'bg-surf border-bdr text-nav hover:text-tx hover:bg-act hover:border-bdr2'
                     }`}
                     aria-expanded={showToolsMenu}
                     aria-label="Mở công cụ báo cáo và xuất dữ liệu"
@@ -2041,27 +2041,27 @@ export default function OccupancyDashboardPage() {
           {/* ══════════════════ TAB 1: ĐIỀU HÀNH NHANH (1-VIEWPORT COMMAND CENTER) ══════════════════ */}
           {dashboardTab === 'overview' && (
           <>
-          {/* ── Row 1: 4-Metric Executive Strip (Single-Elevation Hairline Cards) ── */}
+          {/* ── Row 1: 4-Metric Executive Strip (Single-Elevation Architectural Cards) ── */}
           <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-3 w-full">
             {/* KPI 1: Đang lưu trú */}
             <StaggerItem>
-              <div className="rounded-xl border border-bdr bg-surf p-3.5 h-full flex flex-col justify-between gap-2">
+              <div className="surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+                  <span className="text-xs font-semibold text-mu truncate">
                     Đang lưu trú
                   </span>
                   <Users size={15} className="text-lnk shrink-0" />
                 </div>
                 <div>
-                  <div className="text-2xl font-extrabold tracking-tight font-mono tabular-nums text-tx leading-none">
+                  <div className="text-[26px] font-extrabold tracking-tight font-mono tabular-nums text-tx leading-none">
                     <AnimatedNumber value={kpiWorkers} />
                   </div>
-                  <p className="text-[11px] text-mu font-medium mt-1.5 truncate font-tabular">
-                    Nam <strong className="text-tx">{genderStats.male.toLocaleString('vi-VN')}</strong> · Nữ{' '}
-                    <strong className="text-tx">{genderStats.female.toLocaleString('vi-VN')}</strong>
+                  <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate font-tabular">
+                    Nam <strong className="text-tx font-semibold">{genderStats.male.toLocaleString('vi-VN')}</strong> · Nữ{' '}
+                    <strong className="text-tx font-semibold">{genderStats.female.toLocaleString('vi-VN')}</strong>
                   </p>
                 </div>
-                <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] text-mu gap-1">
+                <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] text-mu gap-1">
                   <span className="truncate">
                     {selectedKTX !== 'all' ? `${selectedKTX} · ${kpiBuildings} dãy` : `${totalKTXAll} KTX · ${kpiBuildings} dãy`}
                   </span>
@@ -2072,21 +2072,21 @@ export default function OccupancyDashboardPage() {
 
             {/* KPI 2: Công suất & Chỗ trống */}
             <StaggerItem>
-              <div className="rounded-xl border border-bdr bg-surf p-3 sm:p-3.5 h-full flex flex-col justify-between gap-2">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+              <div className="surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-semibold text-mu truncate">
                     Công suất lấp đầy
                   </span>
                   <div
-                    className="inline-flex items-center self-start sm:self-auto p-0.5 rounded-md bg-act border border-bdr shrink-0"
+                    className="inline-flex items-center p-0.5 rounded-md bg-page/80 border border-bdr shrink-0"
                     role="group"
                     aria-label="Chế độ tính công suất"
                   >
                     <button
                       type="button"
                       onClick={() => handleChangeCapacityMode('design')}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                        capacityMode === 'design' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                      className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        capacityMode === 'design' ? 'bg-pri text-primary-foreground shadow-sm' : 'text-mu hover:text-tx'
                       }`}
                       title={`Định mức chuẩn ${DEFAULT_ROOM_CAPACITY} chỗ/phòng`}
                     >
@@ -2095,8 +2095,8 @@ export default function OccupancyDashboardPage() {
                     <button
                       type="button"
                       onClick={() => handleChangeCapacityMode('actual')}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                        capacityMode === 'actual' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                      className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        capacityMode === 'actual' ? 'bg-pri text-primary-foreground shadow-sm' : 'text-mu hover:text-tx'
                       }`}
                       title="Giường thực tế đã lắp đặt (CSVC)"
                     >
@@ -2108,17 +2108,17 @@ export default function OccupancyDashboardPage() {
                 <div>
                   <div className="flex items-baseline justify-between gap-2">
                     <span
-                      className={`text-2xl font-extrabold tracking-tight font-mono tabular-nums leading-none ${
+                      className={`text-[26px] font-extrabold tracking-tight font-mono tabular-nums leading-none ${
                         kpiFillRate > 100 ? 'text-dgr' : kpiFillRate >= 90 ? 'text-wn' : 'text-tx'
                       }`}
                     >
                       <AnimatedNumber value={kpiFillRate} format={n => `${Math.round(n)}%`} />
                     </span>
-                    <span className="text-xs font-semibold font-mono tabular-nums text-ok whitespace-nowrap">
+                    <span className="text-[11.5px] font-semibold font-mono tabular-nums text-ok whitespace-nowrap">
                       Trống {(hasCapacityTierGap ? (capacityMode === 'design' ? kpiDesignVacant : kpiReadyVacant) : kpiVacant).toLocaleString('vi-VN')}
                     </span>
                   </div>
-                  <div className="w-full h-1.5 bg-bdr rounded-full overflow-hidden mt-2">
+                  <div className="w-full h-1.5 bg-act rounded-full overflow-hidden mt-2">
                     <div
                       className={`h-full rounded-full transition-all duration-500 ${
                         kpiFillRate > 100 ? 'bg-dgr' : kpiFillRate >= 90 ? 'bg-wn' : 'bg-ok2'
@@ -2128,7 +2128,7 @@ export default function OccupancyDashboardPage() {
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] text-mu gap-1.5 font-tabular">
+                <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] text-mu gap-1.5 font-tabular">
                   <span className="truncate">
                     {kpiWithRoom.toLocaleString('vi-VN')}/{kpiCapacity.toLocaleString('vi-VN')} chỗ
                   </span>
@@ -2139,7 +2139,7 @@ export default function OccupancyDashboardPage() {
                         setRoomFilterMode('uninstalled');
                         setDashboardTab('heatmap');
                       }}
-                      className="text-wn font-bold hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      className="text-wn font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {kpiUninstalledRooms}P 0G
                     </button>
@@ -2147,7 +2147,7 @@ export default function OccupancyDashboardPage() {
                     <button
                       type="button"
                       onClick={() => router.push('/facilities?filter=nonstandard')}
-                      className="text-dgr font-bold hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      className="text-dgr font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {kpiUnderEquippedRooms}P thiếu G
                     </button>
@@ -2163,28 +2163,28 @@ export default function OccupancyDashboardPage() {
               <button
                 type="button"
                 onClick={() => router.push('/report-dashboard?tab=bien-dong')}
-                className="w-full text-left rounded-xl border border-bdr hover:border-bdr2 bg-surf hover:bg-act/30 p-3.5 h-full flex flex-col justify-between gap-2 transition-colors cursor-pointer"
+                className="w-full text-left surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+                  <span className="text-xs font-semibold text-mu truncate">
                     Biến động hôm nay
                   </span>
                   <Layers size={15} className="text-ok shrink-0" />
                 </div>
                 <div>
                   <div className="flex items-baseline gap-3 font-mono tabular-nums leading-none">
-                    <span className="inline-flex items-center gap-1 text-2xl font-extrabold text-ok">
+                    <span className="inline-flex items-center gap-1 text-[26px] font-extrabold text-ok">
                       <TrendingUp size={16} />+{todayStats.entered}
                     </span>
                     <span className="inline-flex items-center gap-1 text-lg font-bold text-wn">
                       <TrendingDown size={14} />-{todayStats.left}
                     </span>
                   </div>
-                  <p className="text-[11px] text-mu font-medium mt-1.5 truncate">
+                  <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate">
                     Vào mới · Rời KTX trong ngày
                   </p>
                 </div>
-                <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] text-mu gap-1 font-tabular">
+                <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] text-mu gap-1 font-tabular">
                   <span className="truncate">
                     {kpiUninstalledRooms > 0
                       ? `${kpiReadyEmptyRooms} phòng trống sẵn`
@@ -2211,12 +2211,12 @@ export default function OccupancyDashboardPage() {
                         ? (setShowOverloadedModal(true), setRoomFilterMode('overloaded'), setDashboardTab('heatmap'))
                         : router.push('/qr-portal')
                     }
-                    className={`w-full text-left rounded-xl border bg-surf hover:bg-act/30 p-3.5 h-full flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
-                      isDanger ? 'border-dgr/45' : urgentTotal > 0 ? 'border-wn/45' : 'border-bdr hover:border-bdr2'
+                    className={`w-full text-left surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer ${
+                      isDanger ? '!border-dgr/45' : urgentTotal > 0 ? '!border-wn/45' : ''
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+                      <span className="text-xs font-semibold text-mu truncate">
                         Cần xử lý ngay
                       </span>
                       {isDanger ? (
@@ -2227,17 +2227,17 @@ export default function OccupancyDashboardPage() {
                     </div>
                     <div>
                       <div
-                        className={`text-2xl font-extrabold tracking-tight font-mono tabular-nums leading-none ${
+                        className={`text-[26px] font-extrabold tracking-tight font-mono tabular-nums leading-none ${
                           isDanger ? 'text-dgr' : urgentTotal > 0 ? 'text-wn' : 'text-ok'
                         }`}
                       >
                         <AnimatedNumber value={urgentTotal} />
                       </div>
-                      <p className="text-[11px] text-mu font-medium mt-1.5 truncate font-tabular">
+                      <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate font-tabular">
                         {totalMaintenanceCount} CSVC · {overloadedRooms} quá tải · {pendingQrTotal} QR
                       </p>
                     </div>
-                    <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] gap-1">
+                    <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] gap-1">
                       <span className={`font-semibold truncate ${isDanger ? 'text-dgr' : urgentTotal > 0 ? 'text-wn' : 'text-ok'}`}>
                         {isDanger ? 'Có mục khẩn / quá tải' : urgentTotal > 0 ? 'Đang chờ tiếp nhận' : 'Vận hành ổn định'}
                       </span>

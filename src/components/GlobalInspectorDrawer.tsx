@@ -24,6 +24,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Printer,
   ShieldAlert,
   User,
   UserPlus,
@@ -72,6 +73,7 @@ import {
 } from '@/lib/vnAddress2025';
 import { fetchRoomBedAvailability, type RoomBedAvailability } from '@/lib/workerHierarchy';
 import { isActiveResident, isUnbeddedResident, matchesKtxScope } from '@/lib/operationalTruth';
+import { printWorkerProfileA4 } from '@/lib/workerProfilePrint';
 import ParallelAddressAssistant from '@/components/ParallelAddressAssistant';
 
 function sameText(a?: string | null, b?: string | null): boolean {
@@ -1943,6 +1945,20 @@ export default function GlobalInspectorDrawer() {
                 >
                   <ExternalLink size={13} />
                   <span>Hồ sơ đầy đủ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    printWorkerProfileA4({
+                      worker: currentWorker,
+                      printedBy: currentUser?.name || currentUser?.email || '',
+                    })
+                  }
+                  title="In phiếu hồ sơ lưu trú A4 có chữ ký xác nhận"
+                  className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl border border-bdr2 bg-surf hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
+                >
+                  <Printer size={13} className="text-lnk" />
+                  <span>In phiếu</span>
                 </button>
                 {currentWorker.phongSo && (
                   <button

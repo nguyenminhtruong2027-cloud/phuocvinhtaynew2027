@@ -1,13 +1,14 @@
 import * as THREE from 'three';
-import type {
-  CampusBuildingNode,
-  CampusColorMode,
-  CampusKtxNode,
-  CampusRoomNode,
-  FunctionalAreaNode,
-  SceneTheme,
-  SiteLandmarkNode,
-  UnitXRayFilter,
+import {
+  isDaylightSceneTheme,
+  type CampusBuildingNode,
+  type CampusColorMode,
+  type CampusKtxNode,
+  type CampusRoomNode,
+  type FunctionalAreaNode,
+  type SceneTheme,
+  type SiteLandmarkNode,
+  type UnitXRayFilter,
 } from '../types';
 import {
   findBuildingBlueprint,
@@ -425,7 +426,7 @@ export function buildVinconsCampusScene(
   const functionalZoneTransforms: Record<string, FunctionalZoneTransform> = {};
   const plaqueTexCache = new Map<string, THREE.CanvasTexture>();
   const roomPlaqueMatCache = new Map<string, THREE.MeshStandardMaterial>();
-  const isLight = theme === 'light';
+  const isLight = isDaylightSceneTheme(theme);
 
   // Invisible raycast proxy material (transparent opacity:0, never visible:false so Raycaster hits it cleanly)
   const landmarkHitMat = new THREE.MeshBasicMaterial({

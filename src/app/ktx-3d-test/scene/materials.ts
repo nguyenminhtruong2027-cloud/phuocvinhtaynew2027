@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SceneTheme } from '../types';
+import { isDaylightSceneTheme, type SceneTheme } from '../types';
 
 /**
  * Procedural PBR textures & crisp canvas signage for the 3D KTX digital twin.
@@ -16,8 +16,9 @@ export function createGroundTileTexture(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  const isLight = theme === 'light';
-  ctx.fillStyle = isLight ? '#d8e1ec' : '#1b2436';
+  const isExecutive = theme === 'executive';
+  const isLight = isDaylightSceneTheme(theme);
+  ctx.fillStyle = isExecutive ? '#d4e0dc' : isLight ? '#d8e1ec' : '#1b2436';
   ctx.fillRect(0, 0, size, size);
 
   // Subtle speckle noise
@@ -71,16 +72,17 @@ export function createRoadTexture(
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = theme === 'light' ? '#475569' : '#232c3d';
+  const isLight = isDaylightSceneTheme(theme);
+  ctx.fillStyle = isLight ? '#475569' : '#232c3d';
   ctx.fillRect(0, 0, 256, 512);
 
   // Road edges
-  ctx.fillStyle = theme === 'light' ? 'rgba(248, 250, 252, 0.6)' : 'rgba(226, 232, 240, 0.28)';
+  ctx.fillStyle = isLight ? 'rgba(248, 250, 252, 0.6)' : 'rgba(226, 232, 240, 0.28)';
   ctx.fillRect(8, 0, 4, 512);
   ctx.fillRect(244, 0, 4, 512);
 
   // Dashed center line
-  ctx.fillStyle = theme === 'light' ? 'rgba(250, 204, 21, 0.8)' : 'rgba(250, 204, 21, 0.45)';
+  ctx.fillStyle = isLight ? 'rgba(250, 204, 21, 0.8)' : 'rgba(250, 204, 21, 0.45)';
   for (let y = 16; y < 512; y += 64) {
     ctx.fillRect(125, y, 6, 34);
   }
@@ -378,8 +380,9 @@ export function createConcreteYardTexture(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  const isLight = theme === 'light';
-  ctx.fillStyle = isLight ? '#cfd8e3' : '#263244';
+  const isExecutive = theme === 'executive';
+  const isLight = isDaylightSceneTheme(theme);
+  ctx.fillStyle = isExecutive ? '#cbd8d3' : isLight ? '#cfd8e3' : '#263244';
   ctx.fillRect(0, 0, size, size);
 
   // Subtle poured-slab tone variation per bay
@@ -445,7 +448,7 @@ export function createCorrugatedFenceTexture(
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  const isLight = theme === 'light';
+  const isLight = isDaylightSceneTheme(theme);
   ctx.fillStyle = isLight ? '#94a3b8' : '#3b4a62';
   ctx.fillRect(0, 0, w, h);
 
@@ -596,7 +599,7 @@ export function createRoofInfoBoardTexture(
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d')!;
-  const isLight = spec.theme === 'light';
+  const isLight = isDaylightSceneTheme(spec.theme);
   const fontStack = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
   ctx.clearRect(0, 0, W, H);

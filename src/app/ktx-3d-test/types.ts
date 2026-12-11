@@ -21,7 +21,11 @@ export type AlertCategory =
   | 'unassigned_bed'
   | 'maintenance_issue';
 
-export type SceneTheme = 'dark' | 'light';
+export type SceneTheme = 'dark' | 'light' | 'executive';
+
+export function isDaylightSceneTheme(theme?: SceneTheme): boolean {
+  return theme === 'light' || theme === 'executive';
+}
 
 export type BedTierFilter = 'all' | 'bottom' | 'top';
 

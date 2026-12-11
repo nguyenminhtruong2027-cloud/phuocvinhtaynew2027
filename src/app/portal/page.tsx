@@ -22,14 +22,13 @@ import {
   Loader2,
   X,
   ImagePlus,
-  Sun,
-  Moon,
   Calendar,
   Briefcase,
   Maximize2,
   Info,
 } from 'lucide-react';
 import { QrCodeImage } from '@/components/QrCodeImage';
+import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
 import {
@@ -386,7 +385,6 @@ function RequestStatusRow({
 
 export default function WorkerPortalPage() {
   const [hydrated, setHydrated] = useState(false);
-  const [theme, setTheme] = useState<'midnight' | 'light'>('midnight');
   const [posterKtx, setPosterKtx] = useState('');
   const [posterDay, setPosterDay] = useState('');
 
@@ -438,13 +436,10 @@ export default function WorkerPortalPage() {
     }
   }, []);
 
-  // Hydrate theme, URL hints, and remembered device identity
+  // Hydrate URL hints and remembered device identity
   useEffect(() => {
     setHydrated(true);
     try {
-      const curTheme = document.documentElement.getAttribute('data-theme');
-      setTheme(curTheme === 'light' ? 'light' : 'midnight');
-
       const params = new URLSearchParams(window.location.search);
       const qKtx = (params.get('ktx') || '').trim();
       const qDay = (params.get('day') || '').trim();
@@ -462,17 +457,6 @@ export default function WorkerPortalPage() {
       // ignore
     }
   }, [runLookup]);
-
-  const toggleTheme = () => {
-    const next = theme === 'light' ? 'midnight' : 'light';
-    setTheme(next);
-    try {
-      document.documentElement.setAttribute('data-theme', next);
-      window.localStorage.setItem('ktx-theme', next);
-    } catch {
-      // ignore
-    }
-  };
 
   const handleSubmitLookup = (e: React.FormEvent) => {
     e.preventDefault();
@@ -576,7 +560,7 @@ export default function WorkerPortalPage() {
   return (
     <div className="min-h-screen bg-page text-tx flex flex-col">
       {/* Compact Sticky Mobile Top Bar (52px — well within 15% mobile sticky cap) */}
-      <header className="sticky top-0 z-30 h-[52px] bg-surf/90 backdrop-blur-md border-b border-bdr">
+      <header className="theme-sidebar-surface sticky top-0 z-30 h-[52px] bg-side/95 backdrop-blur-md border-b border-bdr">
         <div className="max-w-5xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-pri/15 border border-pri/30 flex items-center justify-center shrink-0">
@@ -617,14 +601,7 @@ export default function WorkerPortalPage() {
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Đổi giao diện sáng tối"
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer"
-            >
-              {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
-            </button>
+            <ThemeSwitcher compact placement="down" align="right" />
           </div>
         </div>
       </header>

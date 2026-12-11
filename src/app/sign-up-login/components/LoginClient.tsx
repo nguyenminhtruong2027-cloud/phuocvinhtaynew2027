@@ -111,7 +111,7 @@ export default function LoginClient() {
     <div className="min-h-screen flex bg-architectural relative" suppressHydrationWarning>
       {/* Top-right theme switcher */}
       <div className="fixed top-4 right-4 z-30">
-        <ThemeSwitcher compact />
+        <ThemeSwitcher compact placement="down" align="right" />
       </div>
 
       {/* Left architectural brand panel */}

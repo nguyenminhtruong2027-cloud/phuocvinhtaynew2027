@@ -1,13 +1,14 @@
 import * as THREE from 'three';
-import type {
-  CampusBuildingNode,
-  CampusColorMode,
-  CampusKtxNode,
-  CampusRoomNode,
-  FunctionalAreaNode,
-  SceneTheme,
-  SiteLandmarkNode,
-  UnitXRayFilter,
+import {
+  isDaylightSceneTheme,
+  type CampusBuildingNode,
+  type CampusColorMode,
+  type CampusKtxNode,
+  type CampusRoomNode,
+  type FunctionalAreaNode,
+  type SceneTheme,
+  type SiteLandmarkNode,
+  type UnitXRayFilter,
 } from '../types';
 import {
   CAMPUS_BLUEPRINT_CONFIG,
@@ -138,16 +139,17 @@ export function resolveRoomColor(
   const isOverloaded = room.occupied > room.capacity;
   const isFull = room.occupied >= room.capacity && room.capacity > 0;
   const isEmpty = room.occupied === 0;
-  const ghostColor = theme === 'light' ? PALETTE.ghostLight : PALETTE.ghostDark;
-  const ghostOpacity = theme === 'light' ? 0.28 : 0.22;
+  const isDay = isDaylightSceneTheme(theme);
+  const ghostColor = isDay ? PALETTE.ghostLight : PALETTE.ghostDark;
+  const ghostOpacity = isDay ? 0.28 : 0.22;
 
   // Hidden rooms render as architectural translucent slate bays so managers can observe & restore them without shifting layout
   if (!room.isVisible) {
     return {
-      color: theme === 'light' ? 0x94a3b8 : 0x334155,
+      color: isDay ? 0x94a3b8 : 0x334155,
       emissive: 0x000000,
       emissiveIntensity: 0,
-      opacity: theme === 'light' ? 0.34 : 0.28,
+      opacity: isDay ? 0.34 : 0.28,
     };
   }
 
@@ -175,7 +177,7 @@ export function resolveRoomColor(
       color: ghostColor,
       emissive: 0x000000,
       emissiveIntensity: 0,
-      opacity: theme === 'light' ? 0.3 : 0.24,
+      opacity: isDay ? 0.3 : 0.24,
     };
   }
 
@@ -440,7 +442,7 @@ export function applyCampusColorMode(
       isSwapSource || isHovered || isFocused
         ? 1
         : isOtherBuildingDimmed
-          ? Math.min(spec.opacity, theme === 'light' ? 0.24 : 0.18)
+          ? Math.min(spec.opacity, isDaylightSceneTheme(theme) ? 0.24 : 0.18)
           : spec.opacity;
 
     handle.bodyMat.color.setHex(isSwapSource ? 0xf59e0b : spec.color);
@@ -623,7 +625,7 @@ export function buildCampusScene(
   const buildingVisuals = new Map<string, BuildingVisualHandle>();
   const plaqueTexCache = new Map<string, THREE.CanvasTexture>();
   const roomPlaqueMatCache = new Map<string, THREE.MeshStandardMaterial>();
-  const isLight = theme === 'light';
+  const isLight = isDaylightSceneTheme(theme);
 
   // Dimensions
   const ROOM_W = 2.6;

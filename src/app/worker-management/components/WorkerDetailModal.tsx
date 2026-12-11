@@ -35,11 +35,12 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
+import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace, makeWorkerWorkspaceKey } from '@/context/WorkspaceContext';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
-import { escapeHtml, printHtmlViaIframe } from '@/lib/printHtml';
+import { printWorkerProfileA4 } from '@/lib/workerProfilePrint';
 import { exportToExcel } from '@/lib/exportExcel';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { getVNDateString } from '@/lib/vnDate';
@@ -205,6 +206,7 @@ export default function WorkerDetailModal({
   positionLabel,
 }: Props) {
   const router = useRouter();
+  const { currentUser } = useAuth();
   const { updateTamTruStatus, updateTamTruDetails } = useWorkers();
   const { activeTickets } = useOperations();
   const { openRoom360, togglePin, isPinned, recordRecent } = useWorkspace();
@@ -679,60 +681,17 @@ export default function WorkerDetailModal({
   };
 
   const handlePrintProfile = () => {
-    const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Phiếu hồ sơ - ${escapeHtml(
-      w.hoVaTen
-    )}</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#111;font-size:13px}h1{font-size:18px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:14px}td{border:1px solid #cbd5e1;padding:7px 10px}td.lbl{width:24%;font-weight:700;background:#f8fafc}</style></head><body><h1>PHIẾU HỒ SƠ LƯU TRÚ CÔNG NHÂN</h1><p style="margin:0;color:#475569">Ký túc xá Phước Vĩnh Tây · Ngày in: ${escapeHtml(
-      getTodayDDMMYYYY()
-    )}</p><table><tr><td class="lbl">Họ và tên</td><td>${escapeHtml(w.hoVaTen)}</td><td class="lbl">Mã nhân viên</td><td>${escapeHtml(
-      w.maNV || 'Chờ mã'
-    )}</td></tr><tr><td class="lbl">Ngày sinh</td><td>${escapeHtml(
-      formatShortDate(w.ngaySinh)
-    )}</td><td class="lbl">Giới tính</td><td>${escapeHtml(w.gioiTinh || '—')}</td></tr><tr><td class="lbl">Dân tộc</td><td>${escapeHtml(
-      (w.danToc || '').trim() || 'Kinh'
-    )}</td><td class="lbl">Quốc tịch</td><td>${escapeHtml(
-      (w.quocTich || '').trim() || 'Việt Nam'
-    )}</td></tr><tr><td class="lbl">Số CCCD / ĐDCN</td><td>${escapeHtml(
-      w.cccd || w.soCCCD || '—'
-    )}</td><td class="lbl">Số CMND cũ</td><td>${escapeHtml(
-      w.cmndCu || '—'
-    )}</td></tr><tr><td class="lbl">Ngày cấp CCCD</td><td>${escapeHtml(
-      formatShortDate(w.cccdNgayCap)
-    )}</td><td class="lbl">Có giá trị đến</td><td>${escapeHtml(
-      w.cccdNgayHetHan ? formatShortDate(w.cccdNgayHetHan) : '—'
-    )}</td></tr><tr><td class="lbl">Nơi cấp CCCD</td><td colspan="3">${escapeHtml(
-      w.cccdNoiCap || '—'
-    )}</td></tr><tr><td class="lbl">Quê quán (theo CCCD)</td><td colspan="3">${escapeHtml(
-      w.queQuan || '—'
-    )}</td></tr><tr><td class="lbl">Nơi thường trú (theo CCCD)</td><td colspan="3">${escapeHtml(
-      w.hoKhauTinh || '—'
-    )}</td></tr><tr><td class="lbl">Địa chỉ sau sáp nhập (2025)</td><td colspan="3">${escapeHtml(
-      postMergerAddr.address || '—'
-    )}</td></tr><tr><td class="lbl">Số điện thoại</td><td>${escapeHtml(
-      w.soDienThoai || '—'
-    )}</td><td class="lbl">Nghề nghiệp</td><td>${escapeHtml(
-      w.ngheNghiep || '—'
-    )}</td></tr><tr><td class="lbl">Vị trí KTX</td><td>${escapeHtml(
-      [w.ktx, w.day, w.phongSo ? `Phòng ${w.phongSo}` : '', w.giuong ? `Giường ${normalizeBedLabel(w.giuong)}` : '']
-        .filter(Boolean)
-        .join(' · ') || 'Chưa xếp'
-    )}</td><td class="lbl">Đơn vị / Tiểu đoàn</td><td>${escapeHtml(
-      [w.donVi, w.tieuDoan].filter(Boolean).join(' · ') || '—'
-    )}</td></tr><tr><td class="lbl">Tổ trưởng</td><td>${escapeHtml(
-      w.toTruong || '—'
-    )}</td><td class="lbl">SĐT Tổ trưởng</td><td>${escapeHtml(w.sdtToTruong || '—')}</td></tr><tr><td class="lbl">Ngày vào KTX</td><td>${escapeHtml(
-      formatShortDate(w.ngayVaoKTX)
-    )}</td><td class="lbl">Số ngày lưu trú</td><td>${stayDays} ngày</td></tr><tr><td class="lbl">Loại hình &amp; Tạm trú</td><td colspan="3">${escapeHtml(
-      getTamTruLoaiLabel(localTamTruLoai)
-    )} · ${
-      localTamTru === 'registered'
-        ? `Đã đăng ký${localTamTruNgayDK ? ` (Ngày ĐK: ${escapeHtml(localTamTruNgayDK)})` : ''}${
-            localTamTruHetHan ? ` · Hạn: ${escapeHtml(localTamTruHetHan)}` : ''
-          }${localTamTruMaHoSo ? ` · Mã HS: ${escapeHtml(localTamTruMaHoSo)}` : ''}`
-        : 'Chưa đăng ký'
-    }</td></tr>${
-      w.ghiChu ? `<tr><td class="lbl">Ghi chú</td><td colspan="3">${escapeHtml(w.ghiChu)}</td></tr>` : ''
-    }</table></body></html>`;
-    printHtmlViaIframe(html);
+    printWorkerProfileA4({
+      worker: w,
+      avatar: lazyAvatar,
+      tamTruStatus: localTamTru,
+      tamTruLoai: localTamTruLoai,
+      tamTruNgayDK: localTamTruNgayDK,
+      tamTruHetHan: localTamTruHetHan,
+      tamTruMaHoSo: localTamTruMaHoSo,
+      postMergerAddress: postMergerAddr.address,
+      printedBy: currentUser?.name || currentUser?.email || '',
+    });
   };
 
   const handleExportResidencyHistory = () => {

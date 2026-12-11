@@ -3,30 +3,30 @@
 @tailwind utilities;
 
 :root {
-  /* ─── Semantic design tokens (Tối Midnight / Sáng Light) — mặc định: Midnight ─── */
-  --bg: #090E1B;
-  --side: #0D1426;
-  --surf: #121B30;
-  --bdr: #1E2942;
-  --bdr2: #273554;
-  --bdr3: #33456E;
-  --act: #17223E;
-  --tx: #EDF1FA;
-  --mu: #94A3C0;
-  --nav: #B7C3DB;
-  --ic: #637396;
-  --pri: #3B66F0;
-  --pri-fg: #ffffff;
-  --pri2: #527DFF;
-  --lnk: #A0B7FF;
-  --bdg: #1A2952;
-  --ok: #5EEAD4;
-  --okbg: #0E2928;
-  --ok2: #2DD4BF;
+  /* ─── Semantic design tokens (Tối Midnight / Sáng Light / Hai Tông Executive) — mặc định: Midnight ─── */
+  --bg: #090E1B; --bg-rgb: 9 14 27;
+  --side: #0D1426; --side-rgb: 13 20 38;
+  --surf: #121B30; --surf-rgb: 18 27 48;
+  --bdr: #1E2942; --bdr-rgb: 30 41 66;
+  --bdr2: #273554; --bdr2-rgb: 39 53 84;
+  --bdr3: #33456E; --bdr3-rgb: 51 69 110;
+  --act: #17223E; --act-rgb: 23 34 62;
+  --tx: #EDF1FA; --tx-rgb: 237 241 250;
+  --mu: #94A3C0; --mu-rgb: 148 163 192;
+  --nav: #B7C3DB; --nav-rgb: 183 195 219;
+  --ic: #637396; --ic-rgb: 99 115 150;
+  --pri: #3B66F0; --pri-rgb: 59 102 240;
+  --pri-fg: #ffffff; --pri-fg-rgb: 255 255 255;
+  --pri2: #527DFF; --pri2-rgb: 82 125 255;
+  --lnk: #A0B7FF; --lnk-rgb: 160 183 255;
+  --bdg: #1A2952; --bdg-rgb: 26 41 82;
+  --ok: #5EEAD4; --ok-rgb: 94 234 212;
+  --okbg: #0E2928; --okbg-rgb: 14 41 40;
+  --ok2: #2DD4BF; --ok2-rgb: 45 212 191;
   --ok2-fg: #081312;
-  --wn: #F5B83D;
+  --wn: #F5B83D; --wn-rgb: 245 184 61;
   --wn-fg: #0B0F17;
-  --dgr: #EF4444;
+  --dgr: #EF4444; --dgr-rgb: 239 68 68;
   --dgrbg: rgba(239, 68, 68, 0.12);
   --pink-fg: #F472B6;
   --pink-bg: rgba(236, 72, 153, 0.13);
@@ -60,12 +60,30 @@
 }
 
 :root[data-theme='light'] {
-  --bg: #F5F7FB; --side: #FFFFFF; --surf: #FFFFFF;
-  --bdr: #E5EAF3; --bdr2: #D6DFEE; --bdr3: #C2CEE2;
-  --act: #EEF2F9; --tx: #0F172A; --mu: #5A667E; --nav: #334155; --ic: #8896AE;
-  --pri: #2F5BEA; --pri2: #244FD8; --lnk: #244FD8; --bdg: #E6EDFF;
-  --ok: #0F766E; --okbg: #E2F7F2; --ok2: #14B8A6; --ok2-fg: #042F2E; --wn: #B45309; --wn-fg: #FFFFFF;
-  --dgr: #DC2626; --dgrbg: rgba(220, 38, 38, 0.075);
+  --bg: #F5F7FB; --bg-rgb: 245 247 251;
+  --side: #FFFFFF; --side-rgb: 255 255 255;
+  --surf: #FFFFFF; --surf-rgb: 255 255 255;
+  --bdr: #E5EAF3; --bdr-rgb: 229 234 243;
+  --bdr2: #D6DFEE; --bdr2-rgb: 214 223 238;
+  --bdr3: #C2CEE2; --bdr3-rgb: 194 206 226;
+  --act: #EEF2F9; --act-rgb: 238 242 249;
+  --tx: #0F172A; --tx-rgb: 15 23 42;
+  --mu: #5A667E; --mu-rgb: 90 102 126;
+  --nav: #334155; --nav-rgb: 51 65 85;
+  --ic: #8896AE; --ic-rgb: 136 150 174;
+  --pri: #2F5BEA; --pri-rgb: 47 91 234;
+  --pri-fg: #FFFFFF; --pri-fg-rgb: 255 255 255;
+  --pri2: #244FD8; --pri2-rgb: 36 79 216;
+  --lnk: #244FD8; --lnk-rgb: 36 79 216;
+  --bdg: #E6EDFF; --bdg-rgb: 230 237 255;
+  --ok: #0F766E; --ok-rgb: 15 118 110;
+  --okbg: #E2F7F2; --okbg-rgb: 226 247 242;
+  --ok2: #14B8A6; --ok2-rgb: 20 184 166;
+  --ok2-fg: #042F2E;
+  --wn: #B45309; --wn-rgb: 180 83 9;
+  --wn-fg: #FFFFFF;
+  --dgr: #DC2626; --dgr-rgb: 220 38 38;
+  --dgrbg: rgba(220, 38, 38, 0.075);
   --pink-fg: #BE185D;
   --pink-bg: rgba(236, 72, 153, 0.085);
   --pink-bdr: rgba(219, 39, 119, 0.28);
@@ -73,6 +91,106 @@
   --grid-line: rgba(15, 23, 42, 0.02);
   --sh: rgba(15, 23, 42, 0.065);
   color-scheme: light;
+}
+
+/* ─── Giao diện Điều hành Hai Tông (Executive Split: Sidebar + Header Mobile tối Xanh Thông, vùng làm việc & thanh đáy/TopBar sáng sắc nét) ─── */
+:root[data-theme='executive'] {
+  --bg: #EAEFED; --bg-rgb: 234 239 237;
+  --side: #FFFFFF; --side-rgb: 255 255 255;
+  --surf: #FFFFFF; --surf-rgb: 255 255 255;
+  --bdr: #CFDAD5; --bdr-rgb: 207 218 213;
+  --bdr2: #BACAC3; --bdr2-rgb: 186 202 195;
+  --bdr3: #9CB3AA; --bdr3-rgb: 156 179 170;
+  --act: #E1EAE6; --act-rgb: 225 234 230;
+  --tx: #0D1E1B; --tx-rgb: 13 30 27;
+  --mu: #536B65; --mu-rgb: 83 107 101;
+  --nav: #26403B; --nav-rgb: 38 64 59;
+  --ic: #728C85; --ic-rgb: 114 140 133;
+  --pri: #0D6E5C; --pri-rgb: 13 110 92;
+  --pri-fg: #FFFFFF; --pri-fg-rgb: 255 255 255;
+  --pri2: #095547; --pri2-rgb: 9 85 71;
+  --lnk: #0A5E4E; --lnk-rgb: 10 94 78;
+  --bdg: #D8F0EA; --bdg-rgb: 216 240 234;
+  --ok: #15803D; --ok-rgb: 21 128 61;
+  --okbg: #DCFCE7; --okbg-rgb: 220 252 231;
+  --ok2: #22C55E; --ok2-rgb: 34 197 94;
+  --ok2-fg: #052E16;
+  --wn: #C2610C; --wn-rgb: 194 97 12;
+  --wn-fg: #FFFFFF;
+  --dgr: #DC2626; --dgr-rgb: 220 38 38;
+  --dgrbg: rgba(220, 38, 38, 0.08);
+  --pink-fg: #B81D63;
+  --pink-bg: rgba(184, 29, 99, 0.085);
+  --pink-bdr: rgba(184, 29, 99, 0.28);
+  --specular: rgba(255, 255, 255, 0.95);
+  --grid-line: rgba(13, 30, 27, 0.032);
+  --sh: rgba(12, 31, 28, 0.09);
+  --radius: 10px;
+  color-scheme: light;
+}
+
+/* Tái định nghĩa cục bộ biến màu tối cho Khung điều hướng chủ đạo (Sidebar Desktop, Header Mobile, Drawer Mobile, Portal Header) */
+:root[data-theme='executive'] .theme-sidebar-surface {
+  --bg: #0A1715; --bg-rgb: 10 23 21;
+  --side: #0E1F1C; --side-rgb: 14 31 28;
+  --surf: #152B27; --surf-rgb: 21 43 39;
+  --bdr: #1F3D37; --bdr-rgb: 31 61 55;
+  --bdr2: #295048; --bdr2-rgb: 41 80 72;
+  --bdr3: #35665C; --bdr3-rgb: 53 102 92;
+  --act: #1B3631; --act-rgb: 27 54 49;
+  --tx: #F0F7F5; --tx-rgb: 240 247 245;
+  --mu: #82A39A; --mu-rgb: 130 163 154;
+  --nav: #C4DAD4; --nav-rgb: 196 218 212;
+  --ic: #7CA398; --ic-rgb: 124 163 152;
+  --pri: #10B981; --pri-rgb: 16 185 129;
+  --pri-fg: #041712; --pri-fg-rgb: 4 23 18;
+  --pri2: #34D399; --pri2-rgb: 52 211 153;
+  --lnk: #5EEAD4; --lnk-rgb: 94 234 212;
+  --bdg: #163A33; --bdg-rgb: 22 58 51;
+  --ok: #4ADE80; --ok-rgb: 74 222 128;
+  --okbg: #113323; --okbg-rgb: 17 51 35;
+  --ok2: #22C55E; --ok2-rgb: 34 197 94;
+  --ok2-fg: #052E16;
+  --wn: #FBBF24; --wn-rgb: 251 191 36;
+  --wn-fg: #1C1404;
+  --dgr: #F87171; --dgr-rgb: 248 113 113;
+  --dgrbg: rgba(248, 113, 113, 0.14);
+  --specular: rgba(255, 255, 255, 0.07);
+  --sh: rgba(2, 10, 8, 0.45);
+  --background: var(--bg);
+  --foreground: var(--tx);
+  --primary: var(--pri);
+  --primary-foreground: var(--pri-fg);
+  --secondary: var(--act);
+  --secondary-foreground: var(--nav);
+  --muted: var(--act);
+  --muted-foreground: var(--mu);
+  --card: var(--surf);
+  --card-foreground: var(--tx);
+  --border: var(--bdr);
+  --input: var(--surf);
+  color-scheme: dark;
+}
+
+/* Chất liệu thẻ sắc cạnh & nút mờ lì kiến trúc riêng cho giao diện Hai Tông */
+:root[data-theme='executive'] .surface-elevated,
+:root[data-theme='executive'] .card {
+  box-shadow: 0 2px 10px -4px rgba(12, 31, 28, 0.09), 0 1px 2px rgba(12, 31, 28, 0.04);
+}
+
+:root[data-theme='executive'] .surface-elevated:hover {
+  border-color: color-mix(in srgb, var(--pri) 42%, var(--bdr2));
+  box-shadow: 0 8px 20px -8px rgba(12, 31, 28, 0.14), 0 1px 3px rgba(12, 31, 28, 0.05);
+}
+
+:root[data-theme='executive'] .btn-glow-primary {
+  background: linear-gradient(180deg, #10806B 0%, #0A5E4E 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px -2px rgba(10, 94, 78, 0.36);
+}
+
+:root[data-theme='executive'] .btn-glow-primary:hover {
+  filter: brightness(1.05);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 6px 16px -4px rgba(10, 94, 78, 0.46);
 }
 
 @layer base {

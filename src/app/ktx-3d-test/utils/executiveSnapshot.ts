@@ -9,7 +9,7 @@ export interface ExecutiveSnapshotOptions {
   webglDataUrl: string;
   scopeTitle: string;
   modeLabel: string;
-  theme: 'dark' | 'light';
+  theme: 'dark' | 'light' | 'executive';
   stats: {
     occupied: number;
     capacity: number;
@@ -57,7 +57,8 @@ export async function composeExecutive3DSnapshot(
   opts: ExecutiveSnapshotOptions
 ): Promise<string> {
   const img = await loadImage(opts.webglDataUrl);
-  const isLight = opts.theme === 'light';
+  const isExecutive = opts.theme === 'executive';
+  const isLight = opts.theme === 'light' || isExecutive;
 
   const pad = 28;
   const headerH = 84;
@@ -75,19 +76,25 @@ export async function composeExecutive3DSnapshot(
   if (!ctx) return opts.webglDataUrl;
 
   // Palette
-  const bg = isLight ? '#F4F6FB' : '#0B1020';
-  const cardBg = isLight ? '#FFFFFF' : '#121A30';
-  const border = isLight ? '#D5DCEA' : '#26334F';
-  const textPrimary = isLight ? '#0F172A' : '#E8ECF6';
-  const textMuted = isLight ? '#5B6780' : '#93A0BC';
-  const accent = isLight ? '#2550DC' : '#4F7CFF';
+  const bg = isExecutive ? '#EAEFED' : isLight ? '#F4F6FB' : '#0B1020';
+  const cardBg = isExecutive ? '#FFFFFF' : isLight ? '#FFFFFF' : '#121A30';
+  const border = isExecutive ? '#BACAC3' : isLight ? '#D5DCEA' : '#26334F';
+  const textPrimary = isExecutive ? '#0D1E1B' : isLight ? '#0F172A' : '#E8ECF6';
+  const textMuted = isExecutive ? '#536B65' : isLight ? '#5B6780' : '#93A0BC';
+  const accent = isExecutive ? '#0D6E5C' : isLight ? '#2550DC' : '#4F7CFF';
 
   // Background fill
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, targetW, totalH);
 
+  // Two-tone Deep Pine header band for Executive theme
+  if (isExecutive) {
+    ctx.fillStyle = '#0E1F1C';
+    ctx.fillRect(0, 0, targetW, pad + headerH - 22);
+  }
+
   // Subtle architectural header accent line
-  ctx.fillStyle = accent;
+  ctx.fillStyle = isExecutive ? '#10B981' : accent;
   ctx.fillRect(0, 0, targetW, 4);
 
   // ── Header Band ──
@@ -100,12 +107,12 @@ export async function composeExecutive3DSnapshot(
     minute: '2-digit',
   });
 
-  ctx.fillStyle = textPrimary;
+  ctx.fillStyle = isExecutive ? '#F0F7F5' : textPrimary;
   ctx.font = '800 24px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
   ctx.textBaseline = 'top';
   ctx.fillText('KÝ TÚC XÁ PHƯỚC VĨNH TÂY — BÁO CÁO HIỆN TRẠNG 3D', pad, pad + 2);
 
-  ctx.fillStyle = textMuted;
+  ctx.fillStyle = isExecutive ? '#82A39A' : textMuted;
   ctx.font = '600 14px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
   ctx.fillText(
     `Phạm vi: ${opts.scopeTitle}   ·   Chế độ hiển thị: ${opts.modeLabel}   ·   Xuất lúc: ${nowStr}`,
@@ -120,12 +127,12 @@ export async function composeExecutive3DSnapshot(
   const badgeX = targetW - pad - badgeW;
   const badgeY = pad + 8;
   drawRoundedRect(ctx, badgeX, badgeY, badgeW, 34, 10);
-  ctx.fillStyle = isLight ? '#E0E8FF' : '#1B2A55';
+  ctx.fillStyle = isExecutive ? '#163A33' : isLight ? '#E0E8FF' : '#1B2A55';
   ctx.fill();
-  ctx.strokeStyle = isLight ? '#93B4FF' : '#3B66F0';
+  ctx.strokeStyle = isExecutive ? '#10B981' : isLight ? '#93B4FF' : '#3B66F0';
   ctx.lineWidth = 1.25;
   ctx.stroke();
-  ctx.fillStyle = isLight ? '#1D4ED8' : '#9DB4FF';
+  ctx.fillStyle = isExecutive ? '#5EEAD4' : isLight ? '#1D4ED8' : '#9DB4FF';
   ctx.textBaseline = 'middle';
   ctx.fillText(badgeText, badgeX + 14, badgeY + 17);
 
@@ -150,7 +157,7 @@ export async function composeExecutive3DSnapshot(
     {
       label: 'QUÂN SỐ HIỆN DIỆN',
       value: `${opts.stats.occupied.toLocaleString('vi-VN')} người`,
-      color: isLight ? '#2550DC' : '#9DB4FF',
+      color: isExecutive ? '#0D6E5C' : isLight ? '#2550DC' : '#9DB4FF',
     },
     {
       label: 'TỔNG SỨC CHỨA',

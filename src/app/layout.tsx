@@ -53,7 +53,7 @@ export const metadata: Metadata = {
 export const dynamic = 'force-dynamic';
 
 // Áp data-theme trước khi render để không bị nháy sai màu (no-flash).
-const THEME_NO_FLASH_SCRIPT = `(function(){try{var raw=localStorage.getItem('ktx-theme');var t=(raw==='light'||raw==='midnight')?raw:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'midnight');if(raw&&raw!==t){localStorage.setItem('ktx-theme',t);}document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','midnight');}})();`;
+const THEME_NO_FLASH_SCRIPT = `(function(){try{var raw=localStorage.getItem('ktx-theme');if(raw==='paper')raw='executive';var t=(raw==='light'||raw==='midnight'||raw==='executive')?raw:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'midnight');if(raw&&raw!==t||localStorage.getItem('ktx-theme')==='paper'){localStorage.setItem('ktx-theme',t);}document.documentElement.setAttribute('data-theme',t);var mc={midnight:'#090E1B',light:'#F5F7FB',executive:'#0E1F1C'}[t]||'#090E1B';var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',mc);}catch(e){document.documentElement.setAttribute('data-theme','midnight');}})();`;
 
 export default function RootLayout({
   children,

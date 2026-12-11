@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   BedDouble,
+  PanelLeft,
   Box,
   Building2,
   Camera,
@@ -54,6 +55,12 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getVNDateString } from '@/lib/vnDate';
+import {
+  applyTheme,
+  getCurrentTheme,
+  subscribeThemeChange,
+  type ThemeMode,
+} from '@/lib/themeConfig';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -363,13 +370,14 @@ export default function Ktx3DTestClient() {
     }
   }, [isTechnician]);
 
-  // Sync initial sceneTheme cleanly with app's active Light/Dark mode
+  // Sync sceneTheme live with app's active Midnight / Light / Executive mode
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const isLightDom =
-      document.documentElement.classList.contains('light') ||
-      document.documentElement.getAttribute('data-theme') === 'light';
-    if (isLightDom) setSceneTheme('light');
+    const mapAppToScene = (t: ThemeMode): SceneTheme =>
+      t === 'executive' ? 'executive' : t === 'light' ? 'light' : 'dark';
+    setSceneTheme(mapAppToScene(getCurrentTheme()));
+    return subscribeThemeChange((nextTheme) => {
+      setSceneTheme(mapAppToScene(nextTheme));
+    });
   }, []);
 
   // Track Fullscreen API state
@@ -2986,48 +2994,63 @@ export default function Ktx3DTestClient() {
   };
 
   const isLoading = workersLoading || metaLoading;
+  const isExecutive = sceneTheme === 'executive';
   const isLight = sceneTheme === 'light';
 
-  // Crisp theme-adaptive HUD surfaces (solid rgba, ZERO backdrop-filter over WebGL)
-  const hudCard = isLight
-    ? 'bg-white/95 border-slate-300 text-slate-900 shadow-lg'
-    : 'bg-[#0f172a]/94 border-slate-700/80 text-slate-100 shadow-2xl';
-  const hudMuted = isLight ? 'text-slate-600' : 'text-slate-400';
-  const hudSubtleBtn = isLight
-    ? 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
-    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200';
-  const hudSelect = isLight
-    ? 'bg-slate-50 border-slate-300 text-slate-900'
-    : 'bg-slate-900 border-slate-700 text-slate-100';
-  const hudDivider = isLight ? 'border-slate-200' : 'border-slate-800';
+  // Crisp theme-adaptive HUD surfaces (Two-Tone Executive: Deep Pine dark HUD framing bright daylight 3D model)
+  const hudCard = isExecutive
+    ? 'bg-[#0E1F1C]/95 border-[#295048] text-[#F0F7F5] shadow-2xl'
+    : isLight
+      ? 'bg-white/95 border-slate-300 text-slate-900 shadow-lg'
+      : 'bg-[#0f172a]/94 border-slate-700/80 text-slate-100 shadow-2xl';
+  const hudMuted = isExecutive
+    ? 'text-[#82A39A]'
+    : isLight
+      ? 'text-slate-600'
+      : 'text-slate-400';
+  const hudSubtleBtn = isExecutive
+    ? 'bg-[#152B27] hover:bg-[#1B3631] border-[#295048] text-[#C4DAD4]'
+    : isLight
+      ? 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
+      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200';
+  const hudSelect = isExecutive
+    ? 'bg-[#152B27] border-[#295048] text-[#F0F7F5]'
+    : isLight
+      ? 'bg-slate-50 border-slate-300 text-slate-900'
+      : 'bg-slate-900 border-slate-700 text-slate-100';
+  const hudDivider = isExecutive
+    ? 'border-[#1F3D37]'
+    : isLight
+      ? 'border-slate-200'
+      : 'border-slate-800';
 
   return (
     <div
       ref={containerRef}
       className={`relative w-full ${
         isFullscreen ? 'h-screen' : 'h-[calc(100vh-3.5rem)] lg:h-screen'
-      } overflow-hidden ${isLight ? 'bg-[#dbe7f5]' : 'bg-[#0b1220]'}`}
+      } overflow-hidden ${isExecutive ? 'bg-[#e2ece8]' : isLight ? 'bg-[#dbe7f5]' : 'bg-[#0b1220]'}`}
     >
       {/* ── Dedicated Isolated 3D WebGL Viewport (100% Unobstructed Center) ── */}
       {isLoading ? (
         <div
           className={`w-full h-full flex flex-col items-center justify-center gap-3 ${
-            isLight ? 'text-slate-700' : 'text-slate-300'
+            isExecutive ? 'text-[#0D1E1B]' : isLight ? 'text-slate-700' : 'text-slate-300'
           }`}
         >
-          <Loader2 size={28} className="animate-spin text-blue-500" />
+          <Loader2 size={28} className={`animate-spin ${isExecutive ? 'text-[#0D6E5C]' : 'text-blue-500'}`} />
           <p className="text-sm font-semibold">Đang tải dữ liệu Ký Túc Xá cho bản đồ 3D...</p>
-          <p className={`text-xs ${hudMuted}`}>Đồng bộ trực tiếp với Cơ sở vật chất & Danh sách công nhân</p>
+          <p className={`text-xs ${isExecutive ? 'text-[#536B65]' : hudMuted}`}>Đồng bộ trực tiếp với Cơ sở vật chất & Danh sách công nhân</p>
         </div>
       ) : allKtxNodes.length === 0 && blueprintConfig.mode !== 'vincons' ? (
         <div
           className={`w-full h-full flex flex-col items-center justify-center gap-3 p-6 text-center ${
-            isLight ? 'text-slate-700' : 'text-slate-300'
+            isExecutive ? 'text-[#0D1E1B]' : isLight ? 'text-slate-700' : 'text-slate-300'
           }`}
         >
-          <Box size={32} className="text-slate-500" />
+          <Box size={32} className={isExecutive ? 'text-[#536B65]' : 'text-slate-500'} />
           <p className="text-sm font-semibold">Chưa có dữ liệu phòng để dựng bản đồ 3D</p>
-          <p className={`text-xs max-w-md ${hudMuted}`}>
+          <p className={`text-xs max-w-md ${isExecutive ? 'text-[#536B65]' : hudMuted}`}>
             Hệ thống cần ít nhất một Khu KTX / phòng ở trong Cơ sở vật chất hoặc danh sách Công nhân để dựng sa bàn.
           </p>
         </div>
@@ -3399,12 +3422,28 @@ export default function Ktx3DTestClient() {
 
               <button
                 type="button"
-                onClick={() => setSceneTheme(prev => (prev === 'dark' ? 'light' : 'dark'))}
-                title={isLight ? 'Chuyển nền Ban đêm (Tối)' : 'Chuyển nền Ban ngày (Sáng)'}
+                onClick={() => {
+                  const nextApp: ThemeMode =
+                    sceneTheme === 'dark' ? 'light' : sceneTheme === 'light' ? 'executive' : 'midnight';
+                  applyTheme(nextApp);
+                }}
+                title={
+                  sceneTheme === 'dark'
+                    ? 'Đang bật: Tối (Midnight) · bấm chuyển Sáng'
+                    : sceneTheme === 'light'
+                      ? 'Đang bật: Sáng (Light) · bấm chuyển Hai Tông (Executive)'
+                      : 'Đang bật: Hai Tông (Executive) · bấm chuyển Tối'
+                }
                 className={`p-1.5 rounded-xl border transition-colors ${hudSubtleBtn}`}
-                aria-label="Đổi ánh sáng ban ngày / ban đêm"
+                aria-label="Đổi giao diện 3D (Tối / Sáng / Hai Tông)"
               >
-                {isLight ? <Moon size={14} /> : <Sun size={14} />}
+                {sceneTheme === 'dark' ? (
+                  <Moon size={14} />
+                ) : sceneTheme === 'light' ? (
+                  <Sun size={14} />
+                ) : (
+                  <PanelLeft size={14} />
+                )}
               </button>
 
               <button

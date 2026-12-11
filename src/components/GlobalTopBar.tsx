@@ -154,7 +154,7 @@ export default function GlobalTopBar() {
       <button
         type="button"
         onClick={openCommandPalette}
-        className="flex-1 max-w-md flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs text-mu hover:text-tx transition-colors cursor-pointer min-w-0"
+        className="flex-1 max-w-md flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-page/75 hover:bg-act border border-bdr2 text-xs text-mu hover:text-tx transition-colors cursor-pointer min-w-0"
         title="Tìm kiếm toàn hệ thống (Ctrl + K)"
       >
         <Search size={14} className="text-lnk shrink-0" />

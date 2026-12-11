@@ -297,7 +297,7 @@ export default function MobileBottomNav() {
     <>
       <nav
         aria-label="Điều hướng nhanh điện thoại"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-side/95 backdrop-blur-md border-t border-bdr pb-[env(safe-area-inset-bottom,0px)]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-side/95 backdrop-blur-md border-t border-bdr shadow-[0_-4px_18px_-6px_var(--sh)] pb-[env(safe-area-inset-bottom,0px)]"
       >
         <div className="grid grid-cols-5 h-[60px] items-center px-1">
           {leftTabs.map(renderTab)}

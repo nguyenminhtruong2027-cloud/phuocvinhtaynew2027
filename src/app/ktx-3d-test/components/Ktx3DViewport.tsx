@@ -5,23 +5,24 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AlertTriangle } from 'lucide-react';
-import type {
-  BedTierFilter,
-  CameraNavMode,
-  CameraPreset,
-  CampusBuildingNode,
-  CampusColorMode,
-  CampusKtxNode,
-  CampusRoomNode,
-  FunctionalAreaNode,
-  HoverInfo,
-  RenderPerfStats,
-  RoomBedSlot,
-  RoomEquipmentCategory,
-  SceneTheme,
-  SiteLandmarkNode,
-  UnitXRayFilter,
-  ViewLevel,
+import {
+  isDaylightSceneTheme,
+  type BedTierFilter,
+  type CameraNavMode,
+  type CameraPreset,
+  type CampusBuildingNode,
+  type CampusColorMode,
+  type CampusKtxNode,
+  type CampusRoomNode,
+  type FunctionalAreaNode,
+  type HoverInfo,
+  type RenderPerfStats,
+  type RoomBedSlot,
+  type RoomEquipmentCategory,
+  type SceneTheme,
+  type SiteLandmarkNode,
+  type UnitXRayFilter,
+  type ViewLevel,
 } from '../types';
 import {
   applyCampusColorMode,
@@ -124,6 +125,7 @@ function detectSoftwareWebGL(): { supported: boolean; isSoftwareGl: boolean } {
 }
 
 function getThemeBgHex(theme: SceneTheme): number {
+  if (theme === 'executive') return 0xe2ece8;
   return theme === 'light' ? 0xdbe7f5 : 0x0b1220;
 }
 
@@ -1128,7 +1130,16 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
       eng.scene.fog.color.setHex(bgHex);
     }
 
-    if (sceneTheme === 'light') {
+    if (sceneTheme === 'executive') {
+      eng.hemiLight.color.setHex(0xf5fbf9);
+      eng.hemiLight.groundColor.setHex(0x7c938c);
+      eng.hemiLight.intensity = 1.04;
+      eng.keyLight.color.setHex(0xffffff);
+      eng.keyLight.intensity = 1.72;
+      eng.rimLight.color.setHex(0xa7f3d0);
+      eng.rimLight.intensity = 0.38;
+      eng.renderer.toneMappingExposure = 1.06;
+    } else if (sceneTheme === 'light') {
       eng.hemiLight.color.setHex(0xffffff);
       eng.hemiLight.groundColor.setHex(0x94a3b8);
       eng.hemiLight.intensity = 1.05;
@@ -1274,7 +1285,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
       eng.boundsCenter.copy(built.boundsCenter);
       eng.boundsRadius = built.boundsRadius;
 
-      eng.scene.fog = new THREE.FogExp2(bgHex, sceneTheme === 'light' ? 0.007 : 0.011);
+      eng.scene.fog = new THREE.FogExp2(bgHex, isDaylightSceneTheme(sceneTheme) ? 0.007 : 0.011);
       const d = Math.max(10, built.boundsRadius * 1.3);
       eng.keyLight.shadow.camera.left = -d;
       eng.keyLight.shadow.camera.right = d;

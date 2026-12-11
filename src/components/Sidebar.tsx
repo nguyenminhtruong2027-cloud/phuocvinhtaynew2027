@@ -123,7 +123,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
                 : isMaintPending
                 ? 'tint-dgr text-dgr border border-dgr/35'
                 : isActive
-                ? 'bg-pri text-white'
+                ? 'bg-pri text-primary-foreground'
                 : 'bg-surf text-mu border border-bdr'
             }`}
           >
@@ -322,7 +322,7 @@ export default function Sidebar() {
   return (
     <>
       {/* ── Desktop Sidebar ── */}
-      <aside className={`hidden lg:flex flex-col bg-side border-r border-bdr h-screen sticky top-0 overflow-hidden shadow-xl transition-[width] duration-150 ease-out z-30 ${collapsed ? 'w-[70px]' : 'w-64'}`}>
+      <aside className={`theme-sidebar-surface hidden lg:flex flex-col bg-side border-r border-bdr h-screen sticky top-0 overflow-visible shadow-xl transition-[width] duration-150 ease-out z-30 ${collapsed ? 'w-[70px]' : 'w-64'}`}>
         {/* Brand Header */}
         <div className={`flex items-center border-b border-bdr px-4 py-4 ${collapsed ? 'justify-center' : 'gap-3'}`}>
           <CraftIconBadge
@@ -387,7 +387,7 @@ export default function Sidebar() {
                   <RefreshCw size={15} className={refreshing ? 'animate-spin text-pri2' : ''} />
                 </button>
               )}
-              <ThemeSwitcher compact />
+              <ThemeSwitcher compact placement="up" align="left" />
               <PWAInstallButton compact />
             </div>
 
@@ -447,7 +447,7 @@ export default function Sidebar() {
       </aside>
 
       {/* ── Mobile Top Bar (52px + safe-area-inset-top, đúng 5 điểm chạm >=44px thoáng) ── */}
-      <header className="lg:hidden fixed top-0 left-0 right-0 z-40 bg-side/95 backdrop-blur-md border-b border-bdr pt-[env(safe-area-inset-top,0px)] w-full max-w-full">
+      <header className="theme-sidebar-surface lg:hidden fixed top-0 left-0 right-0 z-40 bg-side/95 backdrop-blur-md border-b border-bdr shadow-sm pt-[env(safe-area-inset-top,0px)] w-full max-w-full">
         <div className="flex items-center justify-between gap-1.5 px-2 h-[52px]">
           {/* Left: Menu + Global KTX Scope Trigger */}
           <div className="flex items-center gap-1 min-w-0 flex-1">
@@ -768,7 +768,7 @@ export default function Sidebar() {
           />
 
           <div
-            className="fixed inset-y-0 left-0 w-80 max-w-[86vw] bg-side border-r border-bdr shadow-2xl flex flex-col z-50 animate-slide-in-left pt-[env(safe-area-inset-top,0px)]"
+            className="theme-sidebar-surface fixed inset-y-0 left-0 w-80 max-w-[86vw] bg-side border-r border-bdr shadow-2xl flex flex-col z-50 animate-slide-in-left pt-[env(safe-area-inset-top,0px)]"
           >
               <div className="flex items-center justify-between px-4 py-3.5 border-b border-bdr bg-surf/60 shrink-0">
                 <div className="flex items-center gap-2.5">
@@ -838,9 +838,9 @@ export default function Sidebar() {
                       )}
                     </button>
                   )}
-                  <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-surf/60 border border-bdr">
-                    <span className="text-xs font-semibold text-nav">Giao diện Sáng / Tối</span>
-                    <ThemeSwitcher compact />
+                  <div className="p-2.5 rounded-xl bg-surf/60 border border-bdr space-y-2">
+                    <span className="block text-xs font-semibold text-nav px-0.5">Giao diện hiển thị</span>
+                    <ThemeSwitcher variant="segmented" />
                   </div>
                   <PWAInstallButton />
                   {!isTechnician && (

@@ -14,6 +14,7 @@ import {
   ClipboardList,
   Sun,
   Moon,
+  PanelLeft,
   RefreshCw,
   ArrowRight,
   Command,
@@ -43,6 +44,13 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import {
+  applyTheme,
+  getCurrentTheme,
+  subscribeThemeChange,
+  THEME_OPTIONS,
+  type ThemeMode,
+} from '@/lib/themeConfig';
 import { MonoChip, StatusTag } from '@/components/ui/StatusTag';
 import {
   FacilityItem,
@@ -142,7 +150,7 @@ export default function CommandPalette() {
   const { activeTickets, policy, refreshOperations } = useOperations();
   const { openWorker360, openRoom360 } = useWorkspace();
 
-  const [themeMode, setThemeMode] = useState<'midnight' | 'light'>('midnight');
+  const [themeMode, setThemeMode] = useState<ThemeMode>('midnight');
   const [roomsCatalog, setRoomsCatalog] = useState<FacilityItem[]>([]);
   const [disciplines, setDisciplines] = useState<DisciplineRecord[]>([]);
   const [blacklist, setBlacklist] = useState<BlacklistRecord[]>([]);
@@ -190,24 +198,14 @@ export default function CommandPalette() {
   }, [open, roomsCatalog.length, isTechnician]);
 
   useEffect(() => {
-    const syncTheme = () => {
-      const current = document.documentElement.getAttribute('data-theme');
-      setThemeMode(current === 'light' ? 'light' : 'midnight');
-    };
-    syncTheme();
-    window.addEventListener('ktx:theme-changed', syncTheme);
-    return () => window.removeEventListener('ktx:theme-changed', syncTheme);
+    setThemeMode(getCurrentTheme());
+    return subscribeThemeChange(setThemeMode);
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    const next = themeMode === 'light' ? 'midnight' : 'light';
-    try {
-      localStorage.setItem('ktx-theme', next);
-    } catch {}
-    document.documentElement.setAttribute('data-theme', next);
+  const selectTheme = useCallback((next: ThemeMode) => {
+    applyTheme(next);
     setThemeMode(next);
-    window.dispatchEvent(new CustomEvent('ktx:theme-changed'));
-  }, [themeMode]);
+  }, []);
 
   // Global keyboard shortcut (Ctrl+K / Cmd+K) + custom trigger event
   useEffect(() => {
@@ -560,17 +558,20 @@ export default function CommandPalette() {
             },
           ]
         : []),
-      {
-        id: 'action-theme',
-        group: 'action',
-        label: themeMode === 'midnight' ? 'Chuyển sang Giao diện Sáng (Light)' : 'Chuyển sang Giao diện Tối (Midnight)',
-        sublabel: 'Thay đổi chế độ hiển thị toàn hệ thống',
-        icon: themeMode === 'midnight' ? Sun : Moon,
+      ...THEME_OPTIONS.map((opt) => ({
+        id: `action-theme-${opt.id}`,
+        group: 'action' as const,
+        label: `Giao diện: ${opt.label}`,
+        sublabel:
+          themeMode === opt.id
+            ? `Đang sử dụng · ${opt.description}`
+            : opt.description,
+        icon: opt.id === 'light' ? Sun : opt.id === 'executive' ? PanelLeft : Moon,
         onSelect: () => {
-          toggleTheme();
+          selectTheme(opt.id);
           setOpen(false);
         },
-      },
+      })),
       {
         id: 'action-sync',
         group: 'action',
@@ -584,7 +585,7 @@ export default function CommandPalette() {
         },
       },
     ],
-    [isAdmin, isTechnician, navigate, policy, themeMode, toggleTheme, refreshWorkers, refreshOperations, refreshing]
+    [isAdmin, isTechnician, navigate, policy, themeMode, selectTheme, refreshWorkers, refreshOperations, refreshing]
   );
 
   const workerMatches: CommandItem[] = useMemo(() => {
