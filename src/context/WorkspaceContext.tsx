@@ -4,6 +4,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { toast } from 'sonner';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
 
+export type WorkspaceInitialAction = 'move' | 'address' | 'checkout' | 'assign_unbedded';
+
 export type WorkspaceItem =
   | {
       type: 'worker';
@@ -11,6 +13,7 @@ export type WorkspaceItem =
       workerId: string;
       label: string;
       sublabel?: string;
+      initialAction?: WorkspaceInitialAction;
       updatedAt: number;
     }
   | {
@@ -21,6 +24,7 @@ export type WorkspaceItem =
       room: string;
       label: string;
       sublabel?: string;
+      initialAction?: WorkspaceInitialAction;
       updatedAt: number;
     };
 
@@ -69,8 +73,16 @@ interface WorkspaceContextValue {
   historyStack: WorkspaceItem[];
   pinnedItems: WorkspaceItem[];
   recentItems: WorkspaceItem[];
-  openWorker360: (workerId: string, meta?: { label?: string; sublabel?: string }) => void;
-  openRoom360: (ktx: string, day: string, room: string, meta?: { label?: string; sublabel?: string }) => void;
+  openWorker360: (
+    workerId: string,
+    meta?: { label?: string; sublabel?: string; initialAction?: WorkspaceInitialAction }
+  ) => void;
+  openRoom360: (
+    ktx: string,
+    day: string,
+    room: string,
+    meta?: { label?: string; sublabel?: string; initialAction?: WorkspaceInitialAction }
+  ) => void;
   openItem360: (item: WorkspaceItem) => void;
   goBackInspector: () => void;
   closeInspector: () => void;
@@ -111,8 +123,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
         return nextItem;
       });
+      const storedEntry = { ...nextItem, initialAction: undefined } as WorkspaceItem;
       setRecentItems(prev => {
-        const next = [nextItem, ...prev.filter(i => i.key !== nextItem.key)].slice(0, MAX_RECENT);
+        const next = [storedEntry, ...prev.filter(i => i.key !== storedEntry.key)].slice(0, MAX_RECENT);
         safeSaveList(RECENT_STORAGE_KEY, next);
         return next;
       });
@@ -121,7 +134,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const openWorker360 = useCallback(
-    (workerId: string, meta?: { label?: string; sublabel?: string }) => {
+    (workerId: string, meta?: { label?: string; sublabel?: string; initialAction?: WorkspaceInitialAction }) => {
       if (!workerId) return;
       const item: WorkspaceItem = {
         type: 'worker',
@@ -129,6 +142,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         workerId,
         label: meta?.label?.trim() || 'Hồ sơ công nhân',
         sublabel: meta?.sublabel?.trim() || undefined,
+        initialAction: meta?.initialAction,
         updatedAt: Date.now(),
       };
       openTargetInternal(item);
@@ -137,7 +151,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const openRoom360 = useCallback(
-    (ktx: string, day: string, room: string, meta?: { label?: string; sublabel?: string }) => {
+    (ktx: string, day: string, room: string, meta?: { label?: string; sublabel?: string; initialAction?: WorkspaceInitialAction }) => {
       const cleanKtx = (ktx || '').trim();
       const cleanDay = (day || '').trim();
       const normRoom = normalizeRoomLabel(room) || (room || '').trim();
@@ -150,6 +164,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         room: normRoom,
         label: meta?.label?.trim() || `${cleanDay ? `${cleanDay} · ` : ''}P.${normRoom}`,
         sublabel: meta?.sublabel?.trim() || [cleanDay, cleanKtx].filter(Boolean).join(' · '),
+        initialAction: meta?.initialAction,
         updatedAt: Date.now(),
       };
       openTargetInternal(item);

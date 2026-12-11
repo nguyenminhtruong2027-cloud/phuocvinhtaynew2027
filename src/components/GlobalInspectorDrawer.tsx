@@ -6,6 +6,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   BedDouble,
   Box,
@@ -17,36 +18,61 @@ import {
   ExternalLink,
   FileWarning,
   Loader2,
+  LogOut,
+  MapPin,
   Phone,
   Pin,
   PinOff,
   Plus,
   ShieldAlert,
   User,
+  UserPlus,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useWorkspace, makeRoomWorkspaceKey, makeWorkerWorkspaceKey } from '@/context/WorkspaceContext';
+import {
+  useWorkspace,
+  makeRoomWorkspaceKey,
+  makeWorkerWorkspaceKey,
+} from '@/context/WorkspaceContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
-import { calcSoNgay, DEFAULT_ROOM_CAPACITY } from '@/data/workers';
+import { calcSoNgay, compareKtxNames, DEFAULT_ROOM_CAPACITY, naturalSortCompare } from '@/data/workers';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { fetchFacilitiesList, normalizeRoomLabel, type FacilityItem } from '@/lib/facilityCapacity';
-import { fetchWorkerDisciplines, DISCIPLINE_SEVERITY_META, type DisciplineRecord } from '@/lib/disciplineService';
 import {
+  fetchWorkerDisciplines,
+  DISCIPLINE_SEVERITY_META,
+  type DisciplineRecord,
+} from '@/lib/disciplineService';
+import {
+  acceptMaintenanceTicket,
   createInternalMaintenanceTicket,
   getTicketCategoryShortLabel,
+  resolveMaintenanceTicket,
   TICKET_CATEGORIES,
   TICKET_CATEGORY_META,
   type TicketCategory,
   type TicketPriority,
 } from '@/lib/maintenanceTickets';
-import { daysSinceVN } from '@/lib/vnDate';
-import { getEffectivePostMergerAddress } from '@/lib/vnAddress2025';
+import {
+  DEPARTURE_REASON_META,
+  recordDepartedWorkers,
+  type DepartureReason,
+} from '@/lib/departedWorkers';
+import { normalizeGender } from '@/lib/roomGender';
+import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import {
+  getEffectivePostMergerAddress,
+  type AddressStandardizationStatus,
+} from '@/lib/vnAddress2025';
+import { fetchRoomBedAvailability, type RoomBedAvailability } from '@/lib/workerHierarchy';
+import { isActiveResident, isUnbeddedResident, matchesKtxScope } from '@/lib/operationalTruth';
+import ParallelAddressAssistant from '@/components/ParallelAddressAssistant';
 
 function sameText(a?: string | null, b?: string | null): boolean {
   return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
@@ -58,12 +84,14 @@ function sameRoom(a?: string | null, b?: string | null): boolean {
   return Boolean(na && nb && na === nb);
 }
 
+type WorkerInlinePanel = 'none' | 'move' | 'address' | 'checkout';
+
 export default function GlobalInspectorDrawer() {
   const router = useRouter();
-  const { currentUser, isTechnician, canWriteBlock } = useAuth();
+  const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
-  const { workers, updateTamTruStatus } = useWorkers();
-  const { activeTickets, policy, refreshOperations } = useOperations();
+  const { workers, updateWorker, deleteWorker, updateTamTruStatus } = useWorkers();
+  const { activeTickets, allActiveTickets, policy, selectedKtxScope, refreshOperations } = useOperations();
   const {
     activeTarget,
     historyStack,
@@ -78,15 +106,44 @@ export default function GlobalInspectorDrawer() {
   const [disciplines, setDisciplines] = useState<DisciplineRecord[]>([]);
   const [loadingDisciplines, setLoadingDisciplines] = useState(false);
   const [togglingTamTru, setTogglingTamTru] = useState(false);
+  const [togglingResidentTamTruId, setTogglingResidentTamTruId] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
-  // Room facilities metadata + inline maintenance form
+  // Worker 360° inline workbench state
+  const [workerPanel, setWorkerPanel] = useState<WorkerInlinePanel>('none');
+  const [moveKtx, setMoveKtx] = useState('');
+  const [moveDay, setMoveDay] = useState('');
+  const [moveRoom, setMoveRoom] = useState('');
+  const [moveBed, setMoveBed] = useState('');
+  const [moveBedAvail, setMoveBedAvail] = useState<RoomBedAvailability | null>(null);
+  const [loadingMoveBeds, setLoadingMoveBeds] = useState(false);
+  const [savingMove, setSavingMove] = useState(false);
+
+  const [draftHoKhauMoi, setDraftHoKhauMoi] = useState('');
+  const [draftDiaChiStatus, setDraftDiaChiStatus] = useState<AddressStandardizationStatus | undefined>(undefined);
+  const [savingAddress, setSavingAddress] = useState(false);
+
+  const [checkoutReason, setCheckoutReason] = useState<DepartureReason>('nghi_viec');
+  const [checkoutDate, setCheckoutDate] = useState(() => getVNDateString());
+  const [checkoutNote, setCheckoutNote] = useState('');
+  const [submittingCheckout, setSubmittingCheckout] = useState(false);
+
+  // Room facilities metadata + inline maintenance form + inline assign unbedded worker
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [showQuickTicketForm, setShowQuickTicketForm] = useState(false);
   const [ticketCategory, setTicketCategory] = useState<TicketCategory>('electric');
   const [ticketPriority, setTicketPriority] = useState<TicketPriority>('normal');
   const [ticketDesc, setTicketDesc] = useState('');
   const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [processingTicketId, setProcessingTicketId] = useState<string | null>(null);
+
+  const [showAssignUnbedded, setShowAssignUnbedded] = useState(false);
+  const [assignSearch, setAssignSearch] = useState('');
+  const [assignWorkerId, setAssignWorkerId] = useState('');
+  const [assignBed, setAssignBed] = useState('');
+  const [roomBedAvail, setRoomBedAvail] = useState<RoomBedAvailability | null>(null);
+  const [loadingRoomBeds, setLoadingRoomBeds] = useState(false);
+  const [savingAssign, setSavingAssign] = useState(false);
 
   // Keyboard shortcuts: Esc closes; Alt+ArrowLeft steps back inside drawer + body scroll lock
   useEffect(() => {
@@ -108,16 +165,9 @@ export default function GlobalInspectorDrawer() {
     };
   }, [activeTarget, historyStack.length, closeInspector, goBackInspector]);
 
-  // Reset quick ticket form whenever target changes
+  // Load cached facilities list whenever drawer opens (used for Room 360° AND Worker Move picker)
   useEffect(() => {
-    setShowQuickTicketForm(false);
-    setTicketDesc('');
-    setTicketPriority('normal');
-  }, [activeTarget?.key]);
-
-  // Load cached facilities list when opening a room
-  useEffect(() => {
-    if (!activeTarget || activeTarget.type !== 'room' || facilities.length > 0) return;
+    if (!activeTarget || facilities.length > 0) return;
     let alive = true;
     fetchFacilitiesList(false)
       .then(list => {
@@ -133,6 +183,145 @@ export default function GlobalInspectorDrawer() {
     if (!activeTarget || activeTarget.type !== 'worker') return null;
     return workers.find(w => w.id === activeTarget.workerId) || null;
   }, [activeTarget, workers]);
+
+  // Reset inline forms & apply initialAction whenever target changes
+  useEffect(() => {
+    setShowQuickTicketForm(false);
+    setTicketDesc('');
+    setTicketPriority('normal');
+    setShowAssignUnbedded(activeTarget?.type === 'room' && activeTarget.initialAction === 'assign_unbedded');
+    setAssignSearch('');
+    setAssignWorkerId('');
+    setAssignBed('');
+
+    if (activeTarget?.type === 'worker') {
+      const action = activeTarget.initialAction;
+      if (action === 'move' || action === 'address' || action === 'checkout') {
+        setWorkerPanel(action);
+      } else {
+        setWorkerPanel('none');
+      }
+    } else {
+      setWorkerPanel('none');
+    }
+    setCheckoutReason('nghi_viec');
+    setCheckoutDate(getVNDateString());
+    setCheckoutNote('');
+  }, [activeTarget?.key, activeTarget?.initialAction, activeTarget?.type]);
+
+  // Pre-fill move & address drafts when opening those panels for currentWorker
+  useEffect(() => {
+    if (!currentWorker) return;
+    if (workerPanel === 'move') {
+      const fallbackKtx =
+        (currentWorker.ktx || '').trim() ||
+        (selectedKtxScope !== 'all' ? selectedKtxScope : '');
+      setMoveKtx(fallbackKtx);
+      setMoveDay((currentWorker.day || '').trim());
+      setMoveRoom(normalizeRoomLabel(currentWorker.phongSo || '') || (currentWorker.phongSo || '').trim());
+      setMoveBed(normalizeBedLabel(currentWorker.giuong || '') || (currentWorker.giuong || '').trim());
+    } else if (workerPanel === 'address') {
+      setDraftHoKhauMoi((currentWorker.hoKhauMoi || '').trim());
+      setDraftDiaChiStatus(currentWorker.diaChiStatus);
+    }
+  }, [workerPanel, currentWorker, selectedKtxScope]);
+
+  // Build cascading KTX -> Dãy -> Phòng catalog for inline Move picker
+  const locationCatalog = useMemo(() => {
+    const ktxSet = new Set<string>();
+    const daysByKtx = new Map<string, Set<string>>();
+    const roomsByKtxDay = new Map<string, Set<string>>();
+
+    const add = (ktx?: string, day?: string, room?: string) => {
+      const k = (ktx || '').trim();
+      const d = (day || '').trim();
+      const r = normalizeRoomLabel(room || '') || (room || '').trim();
+      if (!k) return;
+      ktxSet.add(k);
+      if (d) {
+        if (!daysByKtx.has(k)) daysByKtx.set(k, new Set());
+        daysByKtx.get(k)!.add(d);
+        if (r) {
+          const kd = `${k}||${d}`;
+          if (!roomsByKtxDay.has(kd)) roomsByKtxDay.set(kd, new Set());
+          roomsByKtxDay.get(kd)!.add(r);
+        }
+      }
+    };
+
+    for (const f of facilities) {
+      if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) continue;
+      add(f.ktx, f.day, f.phong_khu_vuc);
+    }
+    for (const w of workers) {
+      if (!isActiveResident(w)) continue;
+      add(w.ktx, w.day, w.phongSo);
+    }
+
+    return {
+      ktxList: Array.from(ktxSet).sort(compareKtxNames),
+      getDays: (k: string) => Array.from(daysByKtx.get(k) || []).sort(naturalSortCompare),
+      getRooms: (k: string, d: string) =>
+        Array.from(roomsByKtxDay.get(`${k}||${d}`) || []).sort(naturalSortCompare),
+    };
+  }, [facilities, workers]);
+
+  // Fetch live bed availability when moving a worker
+  useEffect(() => {
+    if (workerPanel !== 'move' || !moveKtx || !moveDay || !moveRoom) {
+      setMoveBedAvail(null);
+      return;
+    }
+    let alive = true;
+    setLoadingMoveBeds(true);
+    fetchRoomBedAvailability(moveKtx, moveDay, moveRoom)
+      .then(avail => {
+        if (!alive) return;
+        setMoveBedAvail(avail);
+        if (avail.emptyBeds.length > 0 && !avail.emptyBeds.includes(moveBed)) {
+          // Keep current bed if staying in the same room; otherwise pick first empty bed
+          const stayingSameRoom =
+            currentWorker &&
+            sameText(currentWorker.ktx, moveKtx) &&
+            sameText(currentWorker.day, moveDay) &&
+            sameRoom(currentWorker.phongSo, moveRoom);
+          if (!stayingSameRoom) {
+            setMoveBed(avail.emptyBeds[0]);
+          }
+        }
+      })
+      .catch(() => {
+        if (alive) setMoveBedAvail(null);
+      })
+      .finally(() => {
+        if (alive) setLoadingMoveBeds(false);
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workerPanel, moveKtx, moveDay, moveRoom]);
+
+  // Check gender warning for target room in Worker Move workbench
+  const moveTargetGenderWarning = useMemo(() => {
+    if (workerPanel !== 'move' || !currentWorker || !moveKtx || !moveDay || !moveRoom) return null;
+    const wGender = normalizeGender(currentWorker.gioiTinh);
+    if (wGender !== 'nam' && wGender !== 'nu') return null;
+    const roomPeers = workers.filter(
+      w =>
+        w.id !== currentWorker.id &&
+        isActiveResident(w) &&
+        sameText(w.ktx, moveKtx) &&
+        sameText(w.day, moveDay) &&
+        sameRoom(w.phongSo, moveRoom)
+    );
+    const hasOpposite = roomPeers.some(p => {
+      const g = normalizeGender(p.gioiTinh);
+      return (g === 'nam' || g === 'nu') && g !== wGender;
+    });
+    if (!hasOpposite) return null;
+    return `Cảnh báo: P.${moveRoom} hiện đang có cư dân khác giới tính với ${currentWorker.hoVaTen} (${currentWorker.gioiTinh}).`;
+  }, [workerPanel, currentWorker, moveKtx, moveDay, moveRoom, workers]);
 
   // Lazy load disciplines for the inspected worker
   useEffect(() => {
@@ -162,6 +351,8 @@ export default function GlobalInspectorDrawer() {
     };
   }, [currentWorker, isTechnician]);
 
+  const ticketsSource = allActiveTickets.length > 0 ? allActiveTickets : activeTickets;
+
   // Room residents + facility + tickets (for Room mode)
   const roomContext = useMemo(() => {
     if (!activeTarget || activeTarget.type !== 'room') return null;
@@ -169,7 +360,7 @@ export default function GlobalInspectorDrawer() {
     const residents = workers
       .filter(
         w =>
-          !w.ngayRaKTX &&
+          isActiveResident(w) &&
           (!ktx || sameText(w.ktx, ktx)) &&
           (!day || sameText(w.day, day)) &&
           sameRoom(w.phongSo, room)
@@ -185,7 +376,7 @@ export default function GlobalInspectorDrawer() {
       ) || null;
 
     const capacity = fac ? Math.max(0, Number(fac.giuong ?? 0)) : DEFAULT_ROOM_CAPACITY;
-    const tickets = activeTickets.filter(
+    const tickets = ticketsSource.filter(
       t =>
         (!ktx || !t.ktx || sameText(t.ktx, ktx)) &&
         (!day || !t.day || sameText(t.day, day)) &&
@@ -196,25 +387,88 @@ export default function GlobalInspectorDrawer() {
     let female = 0;
     let unregTamTru = 0;
     for (const r of residents) {
-      const g = (r.gioiTinh || '').toLowerCase();
-      if (g.includes('nữ') || g === 'nu') female++;
-      else if (g.includes('nam')) male++;
+      const g = normalizeGender(r.gioiTinh);
+      if (g === 'nu') female++;
+      else if (g === 'nam') male++;
       if (r.tamTruStatus !== 'registered') unregTamTru++;
     }
 
-    return { ktx, day, room, residents, fac, capacity, tickets, male, female, unregTamTru };
-  }, [activeTarget, workers, facilities, activeTickets]);
+    const roomDominantGender: 'nam' | 'nu' | null =
+      male > 0 && female === 0 ? 'nam' : female > 0 && male === 0 ? 'nu' : null;
+
+    return { ktx, day, room, residents, fac, capacity, tickets, male, female, unregTamTru, roomDominantGender };
+  }, [activeTarget, workers, facilities, ticketsSource]);
+
+  // Unbedded workers eligible to be assigned into this room
+  const unbeddedCandidates = useMemo(() => {
+    if (!roomContext || !showAssignUnbedded) return [];
+    const q = assignSearch.trim().toLowerCase();
+    const list = workers.filter(w => {
+      if (!isUnbeddedResident(w)) return false;
+      if (roomContext.ktx && (w.ktx || '').trim() && !matchesKtxScope(w.ktx, roomContext.ktx)) {
+        return false;
+      }
+      if (!isAdmin && !canWriteBlock(roomContext.day, roomContext.ktx)) return false;
+      if (!q) return true;
+      return (
+        w.hoVaTen?.toLowerCase().includes(q) ||
+        w.maNV?.toLowerCase().includes(q) ||
+        w.cccd?.toLowerCase().includes(q) ||
+        w.soDienThoai?.toLowerCase().includes(q)
+      );
+    });
+    // Sort same-gender workers to the top
+    return list.sort((a, b) => {
+      if (roomContext.roomDominantGender) {
+        const aMatch = normalizeGender(a.gioiTinh) === roomContext.roomDominantGender ? 0 : 1;
+        const bMatch = normalizeGender(b.gioiTinh) === roomContext.roomDominantGender ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+      }
+      return (a.hoVaTen || '').localeCompare(b.hoVaTen || '', 'vi');
+    });
+  }, [roomContext, showAssignUnbedded, workers, assignSearch, isAdmin, canWriteBlock]);
+
+  const roomCtxKtx = roomContext?.ktx;
+  const roomCtxDay = roomContext?.day;
+  const roomCtxRoom = roomContext?.room;
+
+  // Fetch room empty beds when opening inline Assign Unbedded Worker panel
+  useEffect(() => {
+    if (!showAssignUnbedded || !roomCtxKtx || !roomCtxDay || !roomCtxRoom) {
+      setRoomBedAvail(null);
+      return;
+    }
+    let alive = true;
+    setLoadingRoomBeds(true);
+    fetchRoomBedAvailability(roomCtxKtx, roomCtxDay, roomCtxRoom)
+      .then(avail => {
+        if (!alive) return;
+        setRoomBedAvail(avail);
+        if (avail.emptyBeds.length > 0) {
+          setAssignBed(prev => (prev && avail.emptyBeds.includes(prev) ? prev : avail.emptyBeds[0]));
+        }
+      })
+      .catch(() => {
+        if (alive) setRoomBedAvail(null);
+      })
+      .finally(() => {
+        if (alive) setLoadingRoomBeds(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [showAssignUnbedded, roomCtxKtx, roomCtxDay, roomCtxRoom]);
 
   // Active maintenance tickets for current worker's room (for Worker mode)
   const workerRoomTickets = useMemo(() => {
     if (!currentWorker || !currentWorker.phongSo) return [];
-    return activeTickets.filter(
+    return ticketsSource.filter(
       t =>
         (!currentWorker.ktx || !t.ktx || sameText(t.ktx, currentWorker.ktx)) &&
         (!currentWorker.day || !t.day || sameText(t.day, currentWorker.day)) &&
         sameRoom(t.phong_so, currentWorker.phongSo)
     );
-  }, [currentWorker, activeTickets]);
+  }, [currentWorker, ticketsSource]);
 
   if (!activeTarget) return null;
 
@@ -281,6 +535,204 @@ export default function GlobalInspectorDrawer() {
       toast.error(err instanceof Error ? err.message : 'Lỗi cập nhật tạm trú');
     } finally {
       setTogglingTamTru(false);
+    }
+  };
+
+  const handleSaveWorkerMove = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorker || savingMove) return;
+    const k = moveKtx.trim();
+    const d = moveDay.trim();
+    const r = normalizeRoomLabel(moveRoom.trim()) || moveRoom.trim();
+    const b = normalizeBedLabel(moveBed.trim()) || moveBed.trim();
+
+    if (!k || !d || !r) {
+      toast.error('Vui lòng chọn đầy đủ KTX, Dãy và Phòng.');
+      return;
+    }
+    if (!isAdmin && !canWriteBlock(d, k)) {
+      toast.error('Bạn không có quyền chuyển công nhân sang dãy/KTX ngoài phạm vi phụ trách.');
+      return;
+    }
+
+    setSavingMove(true);
+    try {
+      const oldLoc = [currentWorker.day, currentWorker.phongSo ? `P.${currentWorker.phongSo}` : '', currentWorker.giuong ? `G${currentWorker.giuong}` : '']
+        .filter(Boolean)
+        .join(' · ') || 'Chưa xếp';
+      await updateWorker({
+        ...currentWorker,
+        ktx: k,
+        day: d,
+        phongSo: r,
+        giuong: b,
+        khoaTraCuu: `${k}|${d}|${r}`,
+      });
+      addLog(
+        currentUser?.email || 'system',
+        'Chuyển phòng',
+        `Ngăn kéo 360°: ${currentWorker.hoVaTen} (${oldLoc} → ${k} · ${d} · P.${r}${b ? ` · G${b}` : ''})`
+      );
+      toast.success(`Đã xếp ${currentWorker.hoVaTen} vào ${d} · P.${r}${b ? ` · G${b}` : ''}`);
+      setWorkerPanel('none');
+      await refreshOperations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể chuyển phòng/đổi giường.');
+    } finally {
+      setSavingMove(false);
+    }
+  };
+
+  const handleSaveWorkerAddress2025 = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorker || savingAddress) return;
+    if (!isAdmin && !canWriteBlock(currentWorker.day, currentWorker.ktx)) {
+      toast.error('Bạn không có quyền cập nhật hồ sơ ngoài phạm vi phụ trách.');
+      return;
+    }
+    setSavingAddress(true);
+    try {
+      await updateWorker({
+        ...currentWorker,
+        hoKhauMoi: draftHoKhauMoi.trim(),
+        diaChiStatus: draftHoKhauMoi.trim()
+          ? draftDiaChiStatus || 'da_chuan_hoa_day_du'
+          : 'chua_ra_soat',
+      });
+      addLog(
+        currentUser?.email || 'system',
+        'Sửa',
+        `Ngăn kéo 360° (Địa chỉ 2025): ${currentWorker.hoVaTen} → ${draftHoKhauMoi.trim() || '(trống)'}`
+      );
+      toast.success(`Đã lưu địa chỉ sau sáp nhập 2025 cho ${currentWorker.hoVaTen}`);
+      setWorkerPanel('none');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể lưu địa chỉ 2025.');
+    } finally {
+      setSavingAddress(false);
+    }
+  };
+
+  const handleQuickWorkerCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorker || submittingCheckout) return;
+    if (!isAdmin && !canWriteBlock(currentWorker.day, currentWorker.ktx)) {
+      toast.error('Bạn không có quyền thực hiện trả phòng ngoài phạm vi phụ trách.');
+      return;
+    }
+    setSubmittingCheckout(true);
+    try {
+      const actor = currentUser?.name || currentUser?.email || 'Quản lý KTX';
+      await recordDepartedWorkers([currentWorker], {
+        reason: checkoutReason,
+        note: checkoutNote.trim() || undefined,
+        departedDate: checkoutDate || getVNDateString(),
+        actor,
+      });
+      await deleteWorker(currentWorker.id);
+      addLog(
+        currentUser?.email || 'system',
+        'CHECKOUT_APPROVED',
+        `Ngăn kéo 360°: Trả phòng nhanh ${currentWorker.hoVaTen} (${DEPARTURE_REASON_META[checkoutReason].label}, ngày ${checkoutDate})`
+      );
+      toast.success(`Đã hoàn tất trả phòng & giải phóng giường cho ${currentWorker.hoVaTen}`);
+      await refreshOperations();
+      closeInspector();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể hoàn tất trả phòng.');
+    } finally {
+      setSubmittingCheckout(false);
+    }
+  };
+
+  const handleQuickMarkResidentTamTru = async (
+    e: React.MouseEvent,
+    workerId: string,
+    workerName: string,
+    day: string,
+    ktx: string
+  ) => {
+    e.stopPropagation();
+    if (togglingResidentTamTruId) return;
+    if (!isAdmin && !canWriteBlock(day, ktx)) {
+      toast.error('Bạn không có quyền cập nhật ngoài phạm vi phụ trách.');
+      return;
+    }
+    setTogglingResidentTamTruId(workerId);
+    try {
+      await updateTamTruStatus(workerId, 'registered');
+      addLog(
+        currentUser?.email || 'system',
+        'Đổi trạng thái tạm trú',
+        `Phòng 360°: ${workerName} → Đã đăng ký`
+      );
+      toast.success(`Đã đánh dấu Đã ĐK tạm trú cho ${workerName}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Lỗi cập nhật tạm trú');
+    } finally {
+      setTogglingResidentTamTruId(null);
+    }
+  };
+
+  const handleAssignUnbeddedToRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roomContext || !assignWorkerId || savingAssign) return;
+    const targetWorker = workers.find(w => w.id === assignWorkerId);
+    if (!targetWorker) {
+      toast.error('Không tìm thấy công nhân đã chọn.');
+      return;
+    }
+    if (!isAdmin && !canWriteBlock(roomContext.day, roomContext.ktx)) {
+      toast.error('Bạn không có quyền xếp giường cho phòng ngoài phạm vi phụ trách.');
+      return;
+    }
+    const cleanBed = normalizeBedLabel(assignBed.trim()) || assignBed.trim();
+    setSavingAssign(true);
+    try {
+      await updateWorker({
+        ...targetWorker,
+        ktx: roomContext.ktx || targetWorker.ktx,
+        day: roomContext.day,
+        phongSo: roomContext.room,
+        giuong: cleanBed,
+        khoaTraCuu: `${roomContext.ktx || targetWorker.ktx}|${roomContext.day}|${roomContext.room}`,
+      });
+      addLog(
+        currentUser?.email || 'system',
+        'BED_REASSIGN',
+        `Phòng 360°: Xếp ${targetWorker.hoVaTen} vào ${roomContext.day} · P.${roomContext.room}${cleanBed ? ` · G${cleanBed}` : ''}`
+      );
+      toast.success(
+        `Đã xếp ${targetWorker.hoVaTen} vào P.${roomContext.room}${cleanBed ? ` · G${cleanBed}` : ''}`
+      );
+      setAssignWorkerId('');
+      setAssignBed('');
+      setShowAssignUnbedded(false);
+      await refreshOperations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xếp giường cho công nhân.');
+    } finally {
+      setSavingAssign(false);
+    }
+  };
+
+  const handleAdvanceRoomTicket = async (ticketId: string, ticketCode: string, status: 'open' | 'in_progress') => {
+    if (processingTicketId || !currentUser) return;
+    setProcessingTicketId(ticketId);
+    try {
+      const actorName = currentUser.name || currentUser.email || 'Quản lý KTX';
+      if (status === 'open') {
+        await acceptMaintenanceTicket(ticketId, currentUser.id, actorName);
+        toast.success(`Đã tiếp nhận phiếu ${ticketCode}`);
+      } else {
+        await resolveMaintenanceTicket(ticketId, currentUser.id, actorName, 'Đã hoàn tất xử lý từ Ngăn kéo 360°');
+        toast.success(`Đã hoàn tất phiếu ${ticketCode}`);
+      }
+      await refreshOperations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể cập nhật trạng thái phiếu.');
+    } finally {
+      setProcessingTicketId(null);
     }
   };
 
@@ -412,14 +864,18 @@ export default function GlobalInspectorDrawer() {
                   const daysSinceIn = daysSinceVN(currentWorker.ngayVaoKTX || currentWorker.createdAt || '');
                   const isTamTruOk = currentWorker.tamTruStatus === 'registered';
                   const isOverdueTamTru = !isTamTruOk && daysSinceIn !== null && daysSinceIn > policy.tamTruOverdueDays;
-                  const bedLabel = currentWorker.giuong ? `G${normalizeBedLabel(currentWorker.giuong) || currentWorker.giuong}` : '';
+                  const bedLabel = currentWorker.giuong
+                    ? `G${normalizeBedLabel(currentWorker.giuong) || currentWorker.giuong}`
+                    : '';
                   const hasRoom = Boolean(currentWorker.phongSo?.trim());
+                  const moveDaysList = moveKtx ? locationCatalog.getDays(moveKtx) : [];
+                  const moveRoomsList = moveKtx && moveDay ? locationCatalog.getRooms(moveKtx, moveDay) : [];
 
                   return (
                     <>
                       {/* Pillar 1 & 2: Lưu trú + Tạm trú (2-Column Grid) */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {/* Pillar 1: Vị trí lưu trú (Clickable → flips straight to Room 360°) */}
+                        {/* Pillar 1: Vị trí lưu trú */}
                         <section className="rounded-xl border border-bdr bg-surf p-3.5 flex flex-col justify-between gap-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
@@ -441,7 +897,9 @@ export default function GlobalInspectorDrawer() {
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <p className="text-sm font-extrabold text-tx font-mono tabular-nums group-hover:text-lnk">
-                                  {[currentWorker.day, `P.${currentWorker.phongSo}`, bedLabel].filter(Boolean).join(' · ')}
+                                  {[currentWorker.day, `P.${currentWorker.phongSo}`, bedLabel]
+                                    .filter(Boolean)
+                                    .join(' · ')}
                                 </p>
                                 <ArrowUpRight size={14} className="text-mu group-hover:text-lnk shrink-0" />
                               </div>
@@ -455,16 +913,15 @@ export default function GlobalInspectorDrawer() {
                                 <AlertTriangle size={13} />
                                 Chưa xếp phòng / giường
                               </p>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  closeInspector();
-                                  router.push('/bed-management?tab=batch');
-                                }}
-                                className="mt-1 text-[11px] font-semibold text-lnk hover:underline cursor-pointer"
-                              >
-                                Mở xếp phòng tự động →
-                              </button>
+                              {!isTechnician && (
+                                <button
+                                  type="button"
+                                  onClick={() => setWorkerPanel(workerPanel === 'move' ? 'none' : 'move')}
+                                  className="mt-1 text-[11px] font-bold text-lnk hover:underline cursor-pointer"
+                                >
+                                  Xếp giường ngay tại đây →
+                                </button>
+                              )}
                             </div>
                           )}
 
@@ -507,7 +964,7 @@ export default function GlobalInspectorDrawer() {
                               type="button"
                               disabled={togglingTamTru}
                               onClick={handleToggleWorkerTamTru}
-                              className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                              className={`w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
                                 isTamTruOk
                                   ? 'bg-act border-bdr2 text-tx hover:bg-bdg'
                                   : 'bg-pri border-pri text-white hover:opacity-95'
@@ -526,6 +983,312 @@ export default function GlobalInspectorDrawer() {
                         </section>
                       </div>
 
+                      {/* ── In-Place 360° Action Workbench (Zero Page-Hopping) ── */}
+                      {!isTechnician && (
+                        <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
+                          <div className="grid grid-cols-3 divide-x divide-bdr">
+                            <button
+                              type="button"
+                              onClick={() => setWorkerPanel(p => (p === 'move' ? 'none' : 'move'))}
+                              className={`min-h-[44px] px-2.5 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                workerPanel === 'move'
+                                  ? 'bg-bdg/70 text-lnk'
+                                  : 'bg-surf text-tx hover:bg-act'
+                              }`}
+                            >
+                              <ArrowLeftRight size={13} className="shrink-0" />
+                              <span className="truncate">{hasRoom ? 'Đổi phòng' : 'Xếp giường'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setWorkerPanel(p => (p === 'address' ? 'none' : 'address'))}
+                              className={`min-h-[44px] px-2.5 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                workerPanel === 'address'
+                                  ? 'bg-bdg/70 text-lnk'
+                                  : 'bg-surf text-tx hover:bg-act'
+                              }`}
+                            >
+                              <MapPin size={13} className="shrink-0" />
+                              <span className="truncate">Địa chỉ 2025</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setWorkerPanel(p => (p === 'checkout' ? 'none' : 'checkout'))}
+                              className={`min-h-[44px] px-2.5 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                workerPanel === 'checkout'
+                                  ? 'bg-dgrbg text-dgr'
+                                  : 'bg-surf text-dgr hover:bg-dgrbg/40'
+                              }`}
+                            >
+                              <LogOut size={13} className="shrink-0" />
+                              <span className="truncate">Trả phòng</span>
+                            </button>
+                          </div>
+
+                          {/* Panel 1: Inline Move / Assign Bed */}
+                          {workerPanel === 'move' && (
+                            <form
+                              onSubmit={handleSaveWorkerMove}
+                              className="p-3.5 border-t border-bdr bg-act/30 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs font-bold text-tx">
+                                  {hasRoom ? 'Chuyển phòng / Đổi giường trực tiếp' : 'Xếp phòng & giường trực tiếp'}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => setWorkerPanel('none')}
+                                  className="text-[11px] text-mu hover:text-tx cursor-pointer"
+                                >
+                                  Đóng
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div>
+                                  <label className="text-[10.5px] font-semibold text-mu block mb-1">Khu KTX</label>
+                                  <select
+                                    value={moveKtx}
+                                    onChange={e => {
+                                      const nextK = e.target.value;
+                                      setMoveKtx(nextK);
+                                      const nextDays = locationCatalog.getDays(nextK);
+                                      const firstD = nextDays[0] || '';
+                                      setMoveDay(firstD);
+                                      const nextRooms = firstD ? locationCatalog.getRooms(nextK, firstD) : [];
+                                      setMoveRoom(nextRooms[0] || '');
+                                      setMoveBed('');
+                                    }}
+                                    className="w-full min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none focus:border-pri2"
+                                  >
+                                    <option value="">-- Chọn KTX --</option>
+                                    {locationCatalog.ktxList.map(k => (
+                                      <option key={k} value={k}>
+                                        {k}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="text-[10.5px] font-semibold text-mu block mb-1">Dãy nhà</label>
+                                  <select
+                                    value={moveDay}
+                                    onChange={e => {
+                                      const nextD = e.target.value;
+                                      setMoveDay(nextD);
+                                      const nextRooms = moveKtx ? locationCatalog.getRooms(moveKtx, nextD) : [];
+                                      setMoveRoom(nextRooms[0] || '');
+                                      setMoveBed('');
+                                    }}
+                                    disabled={!moveKtx}
+                                    className="w-full min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none focus:border-pri2 disabled:opacity-50"
+                                  >
+                                    <option value="">-- Chọn Dãy --</option>
+                                    {moveDaysList.map(d => (
+                                      <option key={d} value={d}>
+                                        {d}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="text-[10.5px] font-semibold text-mu block mb-1">Phòng</label>
+                                  <select
+                                    value={moveRoom}
+                                    onChange={e => {
+                                      setMoveRoom(e.target.value);
+                                      setMoveBed('');
+                                    }}
+                                    disabled={!moveDay}
+                                    className="w-full min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none focus:border-pri2 disabled:opacity-50"
+                                  >
+                                    <option value="">-- Chọn Phòng --</option>
+                                    {moveRoomsList.map(r => (
+                                      <option key={r} value={r}>
+                                        Phòng {r}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+
+                              {/* Live Empty Beds Picker */}
+                              {moveKtx && moveDay && moveRoom && (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                                    <span className="font-semibold text-mu">
+                                      Chọn giường trống {moveBedAvail ? `(${moveBedAvail.emptyBeds.length}/${moveBedAvail.capacity} trống)` : ''}
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={moveBed}
+                                      onChange={e => setMoveBed(e.target.value)}
+                                      placeholder="Số giường..."
+                                      className="w-24 rounded-lg border border-bdr2 bg-surf px-2 py-1 text-xs font-mono text-tx focus:outline-none focus:border-pri2"
+                                    />
+                                  </div>
+                                  {loadingMoveBeds ? (
+                                    <div className="flex items-center gap-1.5 text-[11px] text-mu py-1">
+                                      <Loader2 size={12} className="animate-spin" />
+                                      <span>Đang kiểm tra giường trống...</span>
+                                    </div>
+                                  ) : moveBedAvail && moveBedAvail.emptyBeds.length > 0 ? (
+                                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                                      {moveBedAvail.emptyBeds.map(bedNum => {
+                                        const active = normalizeBedLabel(moveBed) === normalizeBedLabel(bedNum);
+                                        return (
+                                          <button
+                                            key={bedNum}
+                                            type="button"
+                                            onClick={() => setMoveBed(bedNum)}
+                                            className={`min-w-[40px] min-h-[34px] px-2 rounded-lg border text-xs font-mono font-bold transition-colors cursor-pointer ${
+                                              active
+                                                ? 'bg-pri border-pri text-white'
+                                                : 'bg-surf border-bdr2 text-tx hover:bg-act'
+                                            }`}
+                                          >
+                                            G{bedNum}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <p className="text-[11px] text-wn font-medium">
+                                      Phòng này hiện không còn giường trống tự động — bạn có thể chọn phòng khác hoặc nhập số giường thủ công.
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              {moveTargetGenderWarning && (
+                                <div className="flex items-start gap-2 rounded-lg border border-wn/45 tint-wn px-2.5 py-2 text-[11px] text-wn font-semibold">
+                                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                                  <span>{moveTargetGenderWarning}</span>
+                                </div>
+                              )}
+
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setWorkerPanel('none')}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-bdr bg-surf text-xs font-semibold text-mu hover:text-tx cursor-pointer"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={savingMove || !moveKtx || !moveDay || !moveRoom}
+                                  className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-pri text-white text-xs font-bold hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  {savingMove && <Loader2 size={12} className="animate-spin" />}
+                                  <span>Lưu vị trí &amp; đồng bộ giường</span>
+                                </button>
+                              </div>
+                            </form>
+                          )}
+
+                          {/* Panel 2: Inline 2025 Parallel Address Assistant */}
+                          {workerPanel === 'address' && (
+                            <form
+                              onSubmit={handleSaveWorkerAddress2025}
+                              className="p-3.5 border-t border-bdr bg-act/30 space-y-2.5"
+                            >
+                              <div className="text-[11px] text-mu">
+                                Địa chỉ gốc trên CCCD:{' '}
+                                <strong className="text-tx">{currentWorker.hoKhauTinh || 'Chưa có'}</strong>
+                              </div>
+                              <ParallelAddressAssistant
+                                compact
+                                oldAddress={currentWorker.hoKhauTinh || ''}
+                                newAddress={draftHoKhauMoi}
+                                onNewAddressChange={(val, status) => {
+                                  setDraftHoKhauMoi(val);
+                                  if (status) setDraftDiaChiStatus(status);
+                                }}
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setWorkerPanel('none')}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-bdr bg-surf text-xs font-semibold text-mu hover:text-tx cursor-pointer"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={savingAddress}
+                                  className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-pri text-white text-xs font-bold hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  {savingAddress && <Loader2 size={12} className="animate-spin" />}
+                                  <span>Lưu địa chỉ 2025</span>
+                                </button>
+                              </div>
+                            </form>
+                          )}
+
+                          {/* Panel 3: Inline Quick Check-out */}
+                          {workerPanel === 'checkout' && (
+                            <form
+                              onSubmit={handleQuickWorkerCheckout}
+                              className="p-3.5 border-t border-bdr bg-dgrbg/25 space-y-2.5"
+                            >
+                              <p className="text-xs font-bold text-dgr">
+                                Xác nhận trả phòng &amp; giải phóng giường cho {currentWorker.hoVaTen}
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label className="text-[10.5px] font-semibold text-mu block mb-1">Lý do rời KTX</label>
+                                  <select
+                                    value={checkoutReason}
+                                    onChange={e => setCheckoutReason(e.target.value as DepartureReason)}
+                                    className="w-full min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none focus:border-dgr"
+                                  >
+                                    {(Object.keys(DEPARTURE_REASON_META) as DepartureReason[]).map(r => (
+                                      <option key={r} value={r}>
+                                        {DEPARTURE_REASON_META[r].label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="text-[10.5px] font-semibold text-mu block mb-1">Ngày rời KTX</label>
+                                  <input
+                                    type="date"
+                                    value={checkoutDate}
+                                    onChange={e => setCheckoutDate(e.target.value)}
+                                    className="w-full min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-mono text-tx focus:outline-none focus:border-dgr"
+                                  />
+                                </div>
+                              </div>
+                              <input
+                                type="text"
+                                value={checkoutNote}
+                                onChange={e => setCheckoutNote(e.target.value)}
+                                placeholder="Ghi chú bàn giao chìa khóa / tài sản (không bắt buộc)..."
+                                className="w-full min-h-[38px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs text-tx focus:outline-none focus:border-dgr"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setWorkerPanel('none')}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-bdr bg-surf text-xs font-semibold text-mu hover:text-tx cursor-pointer"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={submittingCheckout}
+                                  className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-dgr text-white text-xs font-bold hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  {submittingCheckout && <Loader2 size={12} className="animate-spin" />}
+                                  <span>Hoàn tất trả phòng</span>
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </section>
+                      )}
+
                       {/* Identity & Full CCCD Strip */}
                       <section className="rounded-xl border border-bdr bg-surf p-3.5 space-y-2.5">
                         <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-mu">
@@ -536,7 +1299,9 @@ export default function GlobalInspectorDrawer() {
                           <div>
                             <p className="text-[10.5px] text-mu">Mã NV / Đơn vị</p>
                             <p className="font-bold text-tx font-mono tabular-nums mt-0.5 truncate">
-                              {[currentWorker.maNV || '—', currentWorker.donVi || null, currentWorker.tieuDoan ? `TD ${currentWorker.tieuDoan}` : null].filter(Boolean).join(' · ')}
+                              {[currentWorker.maNV || '—', currentWorker.donVi || null, currentWorker.tieuDoan ? `TD ${currentWorker.tieuDoan}` : null]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </p>
                           </div>
                           <div>
@@ -544,7 +1309,10 @@ export default function GlobalInspectorDrawer() {
                             <div className="flex items-center gap-1 mt-0.5">
                               {currentWorker.soDienThoai ? (
                                 <>
-                                  <a href={`tel:${currentWorker.soDienThoai.replace(/\s+/g, '')}`} className="font-bold text-lnk font-mono tabular-nums hover:underline">
+                                  <a
+                                    href={`tel:${currentWorker.soDienThoai.replace(/\s+/g, '')}`}
+                                    className="font-bold text-lnk font-mono tabular-nums hover:underline"
+                                  >
                                     {currentWorker.soDienThoai}
                                   </a>
                                   <button
@@ -638,20 +1406,31 @@ export default function GlobalInspectorDrawer() {
                               <div className="col-span-2 sm:col-span-3">
                                 <div className="flex items-center justify-between gap-2">
                                   <p className="text-[10.5px] text-mu">Địa chỉ sau sáp nhập (2025)</p>
-                                  {post2025.address && (
-                                    <button
-                                      type="button"
-                                      onClick={() => copyValue('hoKhauMoi', 'Địa chỉ sau sáp nhập', post2025.address)}
-                                      className="p-0.5 text-mu hover:text-tx cursor-pointer"
-                                      title="Sao chép địa chỉ sau sáp nhập"
-                                    >
-                                      {copiedField === 'hoKhauMoi' ? (
-                                        <Check size={11} className="text-ok" />
-                                      ) : (
-                                        <Copy size={11} />
-                                      )}
-                                    </button>
-                                  )}
+                                  <div className="flex items-center gap-2">
+                                    {!isTechnician && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setWorkerPanel('address')}
+                                        className="text-[10.5px] font-bold text-lnk hover:underline cursor-pointer"
+                                      >
+                                        Chuẩn hóa nhanh
+                                      </button>
+                                    )}
+                                    {post2025.address && (
+                                      <button
+                                        type="button"
+                                        onClick={() => copyValue('hoKhauMoi', 'Địa chỉ sau sáp nhập', post2025.address)}
+                                        className="p-0.5 text-mu hover:text-tx cursor-pointer"
+                                        title="Sao chép địa chỉ sau sáp nhập"
+                                      >
+                                        {copiedField === 'hoKhauMoi' ? (
+                                          <Check size={11} className="text-ok" />
+                                        ) : (
+                                          <Copy size={11} />
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                                 <p className={`font-semibold mt-0.5 break-words ${post2025.address ? 'text-lnk' : 'text-mu'}`}>
                                   {post2025.address || '—'}
@@ -832,7 +1611,9 @@ export default function GlobalInspectorDrawer() {
                     style={{
                       width: `${Math.min(
                         100,
-                        roomContext.capacity > 0 ? Math.round((roomContext.residents.length / roomContext.capacity) * 100) : 0
+                        roomContext.capacity > 0
+                          ? Math.round((roomContext.residents.length / roomContext.capacity) * 100)
+                          : 0
                       )}%`,
                     }}
                   />
@@ -840,10 +1621,18 @@ export default function GlobalInspectorDrawer() {
 
                 {roomContext.fac && (
                   <div className="pt-2 border-t border-bdr flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-mu font-tabular">
-                    <span>Giường tầng: <strong className="text-tx">{roomContext.fac.so_bo_giuong ?? Math.ceil((roomContext.fac.giuong || 0) / 2)}</strong></span>
-                    <span>· Tủ cá nhân: <strong className="text-tx">{roomContext.fac.tu || 0}</strong></span>
-                    <span>· Điều hòa: <strong className="text-tx">{roomContext.fac.dieu_hoa || 0}</strong></span>
-                    <span>· Quạt: <strong className="text-tx">{roomContext.fac.quat || 0}</strong></span>
+                    <span>
+                      Giường tầng: <strong className="text-tx">{roomContext.fac.so_bo_giuong ?? Math.ceil((roomContext.fac.giuong || 0) / 2)}</strong>
+                    </span>
+                    <span>
+                      · Tủ cá nhân: <strong className="text-tx">{roomContext.fac.tu || 0}</strong>
+                    </span>
+                    <span>
+                      · Điều hòa: <strong className="text-tx">{roomContext.fac.dieu_hoa || 0}</strong>
+                    </span>
+                    <span>
+                      · Quạt: <strong className="text-tx">{roomContext.fac.quat || 0}</strong>
+                    </span>
                     {roomContext.fac.ghi_chu && (
                       <span className="w-full text-wn font-semibold mt-0.5">Ghi chú: {roomContext.fac.ghi_chu}</span>
                     )}
@@ -851,7 +1640,7 @@ export default function GlobalInspectorDrawer() {
                 )}
               </section>
 
-              {/* Pillar 2: Maintenance Tickets + Inline Quick Report */}
+              {/* Pillar 2: Maintenance Tickets + Inline Quick Report & Status Advance */}
               <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
                 <div className="px-4 py-2.5 border-b border-bdr flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
@@ -922,21 +1711,37 @@ export default function GlobalInspectorDrawer() {
 
                 <div className="p-3.5">
                   {roomContext.tickets.length === 0 ? (
-                    <p className="text-xs text-ok font-medium">Thiết bị phòng đang vận hành bình thường, không có phiếu tồn.</p>
+                    <p className="text-xs text-ok font-medium">
+                      Thiết bị phòng đang vận hành bình thường, không có phiếu tồn.
+                    </p>
                   ) : (
                     <div className="divide-y divide-bdr -my-1">
                       {roomContext.tickets.map(t => (
-                        <div key={t.id} className="py-2 flex items-start justify-between gap-2 text-xs">
-                          <div className="min-w-0">
+                        <div key={t.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0 flex-1">
                             <p className="font-bold text-tx">
                               <span className="font-mono text-mu mr-1.5">{t.ticket_code}</span>
                               {getTicketCategoryShortLabel(t.category)}
                             </p>
-                            <p className="text-[11px] text-mu mt-0.5">{t.description}</p>
+                            <p className="text-[11px] text-mu mt-0.5 line-clamp-2">{t.description}</p>
                           </div>
-                          <span className={`text-[11px] font-bold shrink-0 ${t.priority === 'urgent' ? 'text-dgr' : 'text-wn'}`}>
-                            {t.status === 'in_progress' ? 'Đang sửa' : t.priority === 'urgent' ? 'Khẩn' : 'Mới'}
-                          </span>
+                          {(t.status === 'open' || t.status === 'in_progress') && (
+                            <button
+                              type="button"
+                              disabled={processingTicketId === t.id}
+                              onClick={() =>
+                                void handleAdvanceRoomTicket(t.id, t.ticket_code, t.status as 'open' | 'in_progress')
+                              }
+                              className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-bold shrink-0 inline-flex items-center gap-1 cursor-pointer ${
+                                t.status === 'open'
+                                  ? 'border-pri2/40 bg-bdg/60 text-lnk hover:bg-bdg'
+                                  : 'border-ok2/45 bg-okbg/40 text-ok hover:bg-okbg/70'
+                              }`}
+                            >
+                              {processingTicketId === t.id && <Loader2 size={11} className="animate-spin" />}
+                              <span>{t.status === 'open' ? 'Tiếp nhận' : 'Hoàn tất'}</span>
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -944,15 +1749,100 @@ export default function GlobalInspectorDrawer() {
                 </div>
               </section>
 
-              {/* Pillar 3: Room Residents (Click any resident → flips straight to Worker 360°) */}
+              {/* Pillar 3: Room Residents + Inline Assign Unbedded Worker + 1-Tap Tam Tru */}
               <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
                 <div className="px-4 py-2.5 border-b border-bdr flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
                     <Users size={13} className="text-lnk" />
                     Cư dân trong phòng ({roomContext.residents.length})
                   </span>
-                  <span className="text-[11px] text-mu">Bấm vào công nhân để mở Hồ sơ 360°</span>
+                  {!isTechnician && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAssignUnbedded(v => !v)}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-lnk hover:underline cursor-pointer"
+                    >
+                      <UserPlus size={13} />
+                      <span>{showAssignUnbedded ? 'Đóng' : 'Xếp CN chưa giường'}</span>
+                    </button>
+                  )}
                 </div>
+
+                {showAssignUnbedded && !isTechnician && (
+                  <form
+                    onSubmit={handleAssignUnbeddedToRoom}
+                    className="p-3.5 bg-act/35 border-b border-bdr space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-tx">
+                        Xếp công nhân chưa có giường vào P.{roomContext.room}
+                      </p>
+                      <span className="text-[11px] text-mu font-tabular">
+                        {unbeddedCandidates.length} CN chờ giường
+                      </span>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={assignSearch}
+                      onChange={e => setAssignSearch(e.target.value)}
+                      placeholder="Lọc theo tên, Mã NV, CCCD..."
+                      className="w-full min-h-[38px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs text-tx focus:outline-none focus:border-pri2"
+                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select
+                        value={assignWorkerId}
+                        onChange={e => setAssignWorkerId(e.target.value)}
+                        className="sm:col-span-2 min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none focus:border-pri2"
+                      >
+                        <option value="">-- Chọn công nhân chưa giường --</option>
+                        {unbeddedCandidates.slice(0, 60).map(w => (
+                          <option key={w.id} value={w.id}>
+                            {w.hoVaTen} ({w.gioiTinh || '?'}){w.maNV ? ` · #${w.maNV}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={assignBed}
+                        onChange={e => setAssignBed(e.target.value)}
+                        disabled={loadingRoomBeds}
+                        className="min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-mono font-bold text-tx focus:outline-none focus:border-pri2"
+                      >
+                        <option value="">
+                          {loadingRoomBeds
+                            ? 'Đang tải giường...'
+                            : roomBedAvail && roomBedAvail.emptyBeds.length > 0
+                            ? '-- Chọn giường --'
+                            : 'Chưa gắn số giường'}
+                        </option>
+                        {(roomBedAvail?.emptyBeds || []).map(b => (
+                          <option key={b} value={b}>
+                            Giường {b}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAssignUnbedded(false)}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg border border-bdr bg-surf text-xs font-semibold text-mu hover:text-tx cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={!assignWorkerId || savingAssign}
+                        className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-pri text-white text-xs font-bold hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {savingAssign && <Loader2 size={12} className="animate-spin" />}
+                        <span>Xếp vào phòng</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {roomContext.residents.length === 0 ? (
                   <p className="p-4 text-xs text-mu">Phòng đang trống (0 công nhân).</p>
@@ -963,18 +1853,20 @@ export default function GlobalInspectorDrawer() {
                       const missingCccd = !res.cccd?.trim();
                       const unreg = res.tamTruStatus !== 'registered';
                       return (
-                        <button
+                        <div
                           key={res.id}
-                          type="button"
-                          onClick={() =>
-                            openWorker360(res.id, {
-                              label: res.hoVaTen,
-                              sublabel: [res.maNV, `P.${roomContext.room}`, bed].filter(Boolean).join(' · '),
-                            })
-                          }
-                          className="group w-full text-left px-4 py-2.5 hover:bg-act/60 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                          className="group px-4 py-2.5 hover:bg-act/60 transition-colors flex items-center justify-between gap-2"
                         >
-                          <div className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openWorker360(res.id, {
+                                label: res.hoVaTen,
+                                sublabel: [res.maNV, `P.${roomContext.room}`, bed].filter(Boolean).join(' · '),
+                              })
+                            }
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                          >
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="text-[11px] font-mono tabular-nums font-bold text-lnk shrink-0">
                                 {bed}
@@ -984,15 +1876,49 @@ export default function GlobalInspectorDrawer() {
                               </span>
                             </div>
                             <p className="text-[11px] text-mu truncate mt-0.5 font-tabular">
-                              {[res.maNV || null, res.soDienThoai || null, res.toTruong || null].filter(Boolean).join(' · ') || '—'}
+                              {[res.maNV || null, res.soDienThoai || null, res.toTruong || null]
+                                .filter(Boolean)
+                                .join(' · ') || '—'}
                             </p>
-                          </div>
+                          </button>
+
                           <div className="flex items-center gap-2 shrink-0">
                             {missingCccd && <span className="text-[10.5px] font-bold text-dgr">Thiếu CCCD</span>}
-                            {unreg && <span className="text-[10.5px] font-bold text-wn">Chưa ĐK</span>}
-                            <ArrowUpRight size={13} className="text-mu opacity-60 group-hover:opacity-100 group-hover:text-lnk" />
+                            {unreg && !isTechnician ? (
+                              <button
+                                type="button"
+                                disabled={togglingResidentTamTruId === res.id}
+                                onClick={e =>
+                                  void handleQuickMarkResidentTamTru(e, res.id, res.hoVaTen, res.day, res.ktx)
+                                }
+                                title="Bấm để đánh dấu Đã đăng ký tạm trú"
+                                className="min-h-[30px] px-2 py-0.5 rounded-lg border border-wn/45 tint-wn hover:bg-okbg/50 hover:text-ok hover:border-ok2/50 text-[10.5px] font-bold text-wn inline-flex items-center gap-1 transition-colors cursor-pointer"
+                              >
+                                {togglingResidentTamTruId === res.id ? (
+                                  <Loader2 size={10} className="animate-spin" />
+                                ) : (
+                                  <Check size={10} />
+                                )}
+                                <span>Chốt ĐK</span>
+                              </button>
+                            ) : unreg ? (
+                              <span className="text-[10.5px] font-bold text-wn">Chưa ĐK</span>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openWorker360(res.id, {
+                                  label: res.hoVaTen,
+                                  sublabel: [res.maNV, `P.${roomContext.room}`, bed].filter(Boolean).join(' · '),
+                                })
+                              }
+                              aria-label={`Mở hồ sơ 360 độ của ${res.hoVaTen}`}
+                              className="p-1 text-mu hover:text-lnk cursor-pointer"
+                            >
+                              <ArrowUpRight size={13} />
+                            </button>
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -1002,7 +1928,7 @@ export default function GlobalInspectorDrawer() {
           )}
         </div>
 
-        {/* ── Drawer Footer: Contextual Cross-Module Actions (Safe-area thumb bar on mobile) ── */}
+        {/* ── Drawer Footer: Contextual Cross-Module Actions ── */}
         <div className="px-4 sm:px-5 pt-3 pb-[calc(14px+env(safe-area-inset-bottom,0px))] sm:py-3 border-t border-bdr bg-surf flex flex-wrap items-center justify-between gap-2 shrink-0">
           {activeTarget.type === 'worker' && currentWorker ? (
             <>
@@ -1016,7 +1942,7 @@ export default function GlobalInspectorDrawer() {
                   className="flex-1 sm:flex-none min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-xl bg-pri text-white text-xs font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
                 >
                   <ExternalLink size={13} />
-                  <span>Hồ sơ &amp; Sửa</span>
+                  <span>Hồ sơ đầy đủ</span>
                 </button>
                 {currentWorker.phongSo && (
                   <button
@@ -1047,57 +1973,55 @@ export default function GlobalInspectorDrawer() {
               )}
             </>
           ) : roomContext ? (
-            <>
-              <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+            <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  const p = new URLSearchParams();
+                  if (roomContext.ktx) p.set('ktx', roomContext.ktx);
+                  if (roomContext.day) p.set('day', roomContext.day);
+                  p.set('room', roomContext.room);
+                  closeInspector();
+                  router.push(`/bed-management?${p.toString()}`);
+                }}
+                className="flex-1 sm:flex-none min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-xl bg-pri text-white text-xs font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
+              >
+                <BedDouble size={13} />
+                <span>Sơ đồ giường</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = new URLSearchParams();
+                  if (roomContext.ktx) p.set('ktx', roomContext.ktx);
+                  if (roomContext.day) p.set('day', roomContext.day);
+                  p.set('room', roomContext.room);
+                  closeInspector();
+                  router.push(`/ktx-3d?${p.toString()}`);
+                }}
+                className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl border border-bdr2 bg-surf hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
+              >
+                <Box size={13} className="text-lnk" />
+                <span>Xem 3D</span>
+              </button>
+              {!isTechnician && (
                 <button
                   type="button"
                   onClick={() => {
                     const p = new URLSearchParams();
                     if (roomContext.ktx) p.set('ktx', roomContext.ktx);
-                    if (roomContext.day) p.set('day', roomContext.day);
+                    if (roomContext.day) p.set('building', roomContext.day);
                     p.set('room', roomContext.room);
                     closeInspector();
-                    router.push(`/bed-management?${p.toString()}`);
-                  }}
-                  className="flex-1 sm:flex-none min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-xl bg-pri text-white text-xs font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
-                >
-                  <BedDouble size={13} />
-                  <span>Sơ đồ giường</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = new URLSearchParams();
-                    if (roomContext.ktx) p.set('ktx', roomContext.ktx);
-                    if (roomContext.day) p.set('day', roomContext.day);
-                    p.set('room', roomContext.room);
-                    closeInspector();
-                    router.push(`/ktx-3d?${p.toString()}`);
+                    router.push(`/worker-management?${p.toString()}`);
                   }}
                   className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl border border-bdr2 bg-surf hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
                 >
-                  <Box size={13} className="text-lnk" />
-                  <span>Xem 3D</span>
+                  <Users size={13} className="text-mu" />
+                  <span>Công nhân</span>
                 </button>
-                {!isTechnician && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = new URLSearchParams();
-                      if (roomContext.ktx) p.set('ktx', roomContext.ktx);
-                      if (roomContext.day) p.set('building', roomContext.day);
-                      p.set('room', roomContext.room);
-                      closeInspector();
-                      router.push(`/worker-management?${p.toString()}`);
-                    }}
-                    className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl border border-bdr2 bg-surf hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
-                  >
-                    <Users size={13} className="text-mu" />
-                    <span>Công nhân</span>
-                  </button>
-                )}
-              </div>
-            </>
+              )}
+            </div>
           ) : null}
         </div>
       </aside>

@@ -10,6 +10,7 @@ import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { PageReveal } from '@/components/ui/MotionPrimitives';
 import CommandPalette from '@/components/ui/CommandPalette';
 import GlobalInspectorDrawer from '@/components/GlobalInspectorDrawer';
+import SystemIntegrityModal from '@/components/SystemIntegrityModal';
 import OfflineIndicator from '@/components/OfflineIndicator';
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
@@ -92,6 +93,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       </div>
       <MobileBottomNav />
       <GlobalInspectorDrawer />
+      <SystemIntegrityModal />
       <CommandPalette />
       <OfflineIndicator />
     </div>

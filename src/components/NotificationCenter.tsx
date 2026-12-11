@@ -23,14 +23,13 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
-import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import {
   getTicketCategoryShortLabel,
   getTicketSlaStatus,
 } from '@/lib/maintenanceTickets';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
-import { daysSinceVN } from '@/lib/vnDate';
+import { isAllKtxScope } from '@/lib/operationalTruth';
 
 interface NotificationCenterProps {
   compact?: boolean;
@@ -44,7 +43,8 @@ interface ActionAlertItem {
   title: string;
   subtitle: string;
   count: number;
-  href: string;
+  href?: string;
+  onAction?: () => void;
 }
 
 const DISMISSED_STORAGE_PREFIX = 'ktx_dismissed_notifications_v1_';
@@ -91,16 +91,19 @@ export default function NotificationCenter({
   collapsed = false,
 }: NotificationCenterProps) {
   const router = useRouter();
-  const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
-  const { workers } = useWorkers();
+  const { currentUser, isTechnician } = useAuth();
   const {
     loading,
     policy,
+    selectedKtxScope,
     activeTickets,
     pendingRegCount,
     pendingCheckoutCount,
     pendingHandoverCount,
     overdueDefenseCount,
+    scopedOverdueTamTruCount,
+    scopedIntegrityAlertCount,
+    openIntegrityCenter,
     soundEnabled,
     toggleSound,
     refreshOperations,
@@ -175,19 +178,9 @@ export default function NotificationCenter({
     };
   }, [open, updatePopoverPosition]);
 
-  // Overdue temporary residence using unified operational policy threshold
-  const overdueTamTruCount = useMemo(() => {
-    if (isTechnician || workers.length === 0) return 0;
-    let count = 0;
-    for (const w of workers) {
-      if (w.ngayRaKTX || w.ghiChu?.includes('[Đã Check-out') || w.ghiChu?.includes('[CHECKOUT]')) continue;
-      if (w.tamTruStatus === 'registered') continue;
-      if (!isAdmin && !canWriteBlock(w.day, w.ktx)) continue;
-      const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      if (days !== null && days > policy.tamTruOverdueDays) count += 1;
-    }
-    return count;
-  }, [isTechnician, isAdmin, canWriteBlock, workers, policy.tamTruOverdueDays]);
+  // Unified Single Source of Truth: KTX-scoped overdue temporary residence count
+  const overdueTamTruCount = isTechnician ? 0 : scopedOverdueTamTruCount;
+  const scopeLabel = isAllKtxScope(selectedKtxScope) ? 'Tất cả KTX' : selectedKtxScope;
 
   const urgentTickets = useMemo(
     () => activeTickets.filter(t => t.priority === 'urgent'),
@@ -296,9 +289,21 @@ export default function NotificationCenter({
         tone: 'info',
         icon: Clock,
         title: `${overdueTamTruCount} công nhân quá hạn tạm trú (> ${policy.tamTruOverdueDays} ngày)`,
-        subtitle: 'Cần bổ sung đăng ký tạm trú theo quy định',
+        subtitle: `Phạm vi ${scopeLabel} · Cần bổ sung đăng ký tạm trú`,
         count: overdueTamTruCount,
         href: '/worker-management?tab=tam_tru&overdue=1',
+      });
+    }
+
+    if (!isTechnician && scopedIntegrityAlertCount > 0) {
+      list.push({
+        id: 'integrity-alerts',
+        tone: 'warning',
+        icon: ShieldAlert,
+        title: `${scopedIntegrityAlertCount} điểm lệch dữ liệu cần rà soát`,
+        subtitle: `Phạm vi ${scopeLabel} · Bấm mở Quét & Tự sửa 1 chạm`,
+        count: scopedIntegrityAlertCount,
+        onAction: openIntegrityCenter,
       });
     }
 
@@ -313,6 +318,9 @@ export default function NotificationCenter({
     pendingHandoverCount,
     overdueDefenseCount,
     overdueTamTruCount,
+    scopedIntegrityAlertCount,
+    scopeLabel,
+    openIntegrityCenter,
     policy.tamTruOverdueDays,
     policy.defenseDeadlineDays,
   ]);
@@ -370,9 +378,13 @@ export default function NotificationCenter({
     [visibleItems]
   );
 
-  const navigateTo = (href: string) => {
+  const handleItemClick = (item: ActionAlertItem) => {
     setOpen(false);
-    router.push(href);
+    if (item.onAction) {
+      item.onAction();
+    } else if (item.href) {
+      router.push(item.href);
+    }
   };
 
   return (
@@ -452,9 +464,14 @@ export default function NotificationCenter({
             <div className="px-4 py-3 border-b border-bdr bg-side flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Bell size={15} className="text-lnk shrink-0" />
-                <span className="text-xs sm:text-sm font-bold text-tx truncate">
-                  Việc cần xử lý ngay
-                </span>
+                <div className="min-w-0">
+                  <span className="text-xs sm:text-sm font-bold text-tx truncate block leading-tight">
+                    Việc cần xử lý ngay
+                  </span>
+                  <span className="text-[10.5px] text-mu font-medium truncate block">
+                    Phạm vi: {scopeLabel}
+                  </span>
+                </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 {visibleItems.length > 0 && (
@@ -525,7 +542,7 @@ export default function NotificationCenter({
                     >
                       <button
                         type="button"
-                        onClick={() => navigateTo(item.href)}
+                        onClick={() => handleItemClick(item)}
                         className="flex-1 min-w-0 px-4 py-3 text-left flex items-start gap-3 cursor-pointer"
                       >
                         <span

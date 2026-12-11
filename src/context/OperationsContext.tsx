@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTablesChanges } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
+import { useWorkers } from '@/context/WorkerContext';
 import {
   fetchMaintenanceTickets,
   getTicketCategoryShortLabel,
@@ -13,15 +14,17 @@ import {
   type MaintenanceTicket,
 } from '@/lib/maintenanceTickets';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
-import { fetchShiftHandovers } from '@/lib/shiftHandover';
+import { fetchShiftHandovers, type ShiftHandoverLog } from '@/lib/shiftHandover';
 import {
   calcRemainingRetentionDays,
   DEPARTED_WORKERS_UPDATED_EVENT,
   loadDepartedStore,
+  type DepartedWorkerRecord,
 } from '@/lib/departedWorkers';
 import {
   fetchDisciplines,
   getDefenseDeadlineInfo,
+  type DisciplineRecord,
 } from '@/lib/disciplineService';
 import {
   DEFAULT_OPERATIONAL_POLICY,
@@ -30,17 +33,49 @@ import {
   OPERATIONAL_POLICY_UPDATED_EVENT,
   type OperationalPolicy,
 } from '@/lib/operationalConfig';
+import {
+  computeScopedOperationalTruth,
+  matchesKtxScope,
+  type ScopedOperationalTruth,
+} from '@/lib/operationalTruth';
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 const SOUND_PREF_KEY = 'ktx_urgent_sound_enabled';
 const GLOBAL_KTX_SCOPE_KEY = 'ktx_global_scope_v1';
+export const OPERATIONS_REFRESH_EVENT = 'ktx_operations_refresh';
+
+interface PendingQrRow {
+  id: string;
+  ktx: string | null;
+  day: string | null;
+  ghi_chu: string | null;
+}
+
+const EMPTY_SCOPED_TRUTH: ScopedOperationalTruth = {
+  activeWorkers: [],
+  unbeddedWorkers: [],
+  overdueTamTruWorkers: [],
+  missingIdentityWorkers: [],
+  address2025PendingWorkers: [],
+  address2025AutoFixable: [],
+  departedHoldingBedWorkers: [],
+  duplicateCccdGroups: [],
+  duplicateMaNvGroups: [],
+  overloadedRooms: [],
+  mixedGenderRooms: [],
+  integrityIssueCount: 0,
+};
 
 interface OperationsContextValue {
   loading: boolean;
   policy: OperationalPolicy;
   selectedKtxScope: string;
   setSelectedKtxScope: (ktx: string) => void;
+  /** Active maintenance tickets scoped to selectedKtxScope */
   activeTickets: MaintenanceTicket[];
+  /** Unfiltered active maintenance tickets across all accessible KTXs */
+  allActiveTickets: MaintenanceTicket[];
+  /** Scoped operational counts (always synchronized 100% with selectedKtxScope) */
   pendingRegCount: number;
   pendingCheckoutCount: number;
   pendingQrCount: number;
@@ -48,6 +83,15 @@ interface OperationsContextValue {
   pendingHandoverCount: number;
   departedCount: number;
   overdueDefenseCount: number;
+  scopedWorkerCount: number;
+  scopedUnbeddedCount: number;
+  scopedOverdueTamTruCount: number;
+  scopedIntegrityAlertCount: number;
+  scopedTruth: ScopedOperationalTruth;
+  /** Global 1-click System Integrity Center modal state */
+  integrityModalOpen: boolean;
+  openIntegrityCenter: () => void;
+  closeIntegrityCenter: () => void;
   soundEnabled: boolean;
   toggleSound: () => void;
   refreshOperations: () => Promise<void>;
@@ -56,11 +100,13 @@ interface OperationsContextValue {
 const OperationsContext = createContext<OperationsContextValue | null>(null);
 
 /**
- * OperationsProvider — Trung tâm điều phối realtime & bộ đếm vận hành dùng chung toàn hệ thống.
- * Thay thế 5+ luồng truy vấn trùng lặp trước đây ở Sidebar, NotificationCenter (Desktop+Mobile) và các Hub.
+ * OperationsProvider — Trung tâm điều phối realtime & Lớp Sự thật Duy nhất toàn hệ thống.
+ * Toàn bộ chỉ số (công nhân, chưa giường, QR, sự cố, giao ca, rời đi, kỷ luật, tạm trú, lệch dữ liệu)
+ * đều tự động đồng bộ 100% theo phạm vi KTX đang chọn (selectedKtxScope).
  */
 export function OperationsProvider({ children }: { children: React.ReactNode }) {
   const { currentUser, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, loading: authLoading } = useAuth();
+  const { workers } = useWorkers();
   const pathname = usePathname();
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -71,12 +117,12 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const [loading, setLoading] = useState(false);
   const [policy, setPolicy] = useState<OperationalPolicy>(() => loadOperationalPolicy());
   const [selectedKtxScope, setSelectedKtxScopeState] = useState<string>('all');
-  const [activeTickets, setActiveTickets] = useState<MaintenanceTicket[]>([]);
-  const [pendingRegCount, setPendingRegCount] = useState(0);
-  const [pendingCheckoutCount, setPendingCheckoutCount] = useState(0);
-  const [pendingHandoverCount, setPendingHandoverCount] = useState(0);
-  const [departedCount, setDepartedCount] = useState(0);
-  const [overdueDefenseCount, setOverdueDefenseCount] = useState(0);
+  const [rawActiveTickets, setRawActiveTickets] = useState<MaintenanceTicket[]>([]);
+  const [rawPendingQrs, setRawPendingQrs] = useState<PendingQrRow[]>([]);
+  const [rawPendingHandovers, setRawPendingHandovers] = useState<ShiftHandoverLog[]>([]);
+  const [rawActiveDeparted, setRawActiveDeparted] = useState<DepartedWorkerRecord[]>([]);
+  const [rawOverdueDisciplines, setRawOverdueDisciplines] = useState<DisciplineRecord[]>([]);
+  const [integrityModalOpen, setIntegrityModalOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
 
   const initialTicketsLoadedRef = useRef(false);
@@ -104,6 +150,9 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       localStorage.setItem(GLOBAL_KTX_SCOPE_KEY, clean);
     } catch {}
   }, []);
+
+  const openIntegrityCenter = useCallback(() => setIntegrityModalOpen(true), []);
+  const closeIntegrityCenter = useCallback(() => setIntegrityModalOpen(false), []);
 
   const toggleSound = useCallback(() => {
     setSoundEnabled(prev => {
@@ -146,7 +195,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
       const qrPromise = isTechnician
         ? Promise.resolve({
-            data: null as null | Array<{ id: string; ktx: string; day: string; ghi_chu: string | null }>,
+            data: null as null | PendingQrRow[],
             error: null,
           })
         : supabase
@@ -156,16 +205,16 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
       const [ticketRes, qrRes] = await Promise.all([ticketPromise, qrPromise]);
 
-      // Fix scope bug: strictly enforce block scope for non-admin staff & technicians
-      const scopedTickets = ticketRes.tickets.filter(t => {
+      // Enforce block scope for non-admin staff & technicians
+      const accessibleTickets = ticketRes.tickets.filter(t => {
         if (isAdmin) return true;
         if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
         return canWriteBlock(t.day, t.ktx);
       });
-      setActiveTickets(scopedTickets);
+      setRawActiveTickets(accessibleTickets);
 
-      // Fire urgent maintenance chime & toast ONCE globally (never duplicated across desktop/mobile)
-      const urgentOpen = scopedTickets.filter(t => t.priority === 'urgent' && t.status === 'open');
+      // Fire urgent maintenance chime & toast ONCE globally
+      const urgentOpen = accessibleTickets.filter(t => t.priority === 'urgent' && t.status === 'open');
       if (initialTicketsLoadedRef.current) {
         const newlyArrived = urgentOpen.filter(t => !alertedUrgentIdsRef.current.has(t.id));
         if (newlyArrived.length > 0) {
@@ -190,18 +239,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       initialTicketsLoadedRef.current = true;
 
       if (!isTechnician && !qrRes.error && qrRes.data) {
-        let reg = 0;
-        let chk = 0;
-        for (const r of qrRes.data) {
-          if (!isAdmin && !canWriteBlock(r.day, r.ktx)) continue;
-          if (r.ghi_chu?.startsWith('[CHECKOUT]')) chk += 1;
-          else reg += 1;
-        }
-        setPendingRegCount(reg);
-        setPendingCheckoutCount(chk);
+        const accessibleQrs = (qrRes.data as PendingQrRow[]).filter(r => {
+          if (isAdmin) return true;
+          return canWriteBlock(r.day || '', r.ktx || '');
+        });
+        setRawPendingQrs(accessibleQrs);
       } else {
-        setPendingRegCount(0);
-        setPendingCheckoutCount(0);
+        setRawPendingQrs([]);
       }
     } finally {
       setLoading(false);
@@ -212,7 +256,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     if (!shouldRun) return;
     try {
       const res = await fetchShiftHandovers(30);
-      setPendingHandoverCount(res.data.filter(l => l.status === 'pending_ack').length);
+      setRawPendingHandovers(res.data.filter(l => l.status === 'pending_ack'));
     } catch {
       // non-blocking
     }
@@ -220,27 +264,29 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
   const loadDepartedAndDisciplines = useCallback(async () => {
     if (!shouldRun || isTechnician) {
-      setDepartedCount(0);
-      setOverdueDefenseCount(0);
+      setRawActiveDeparted([]);
+      setRawOverdueDisciplines([]);
       return;
     }
     try {
       const [departedList, discRes] = await Promise.all([
         loadDepartedStore().catch(() => []),
-        fetchDisciplines().catch(() => ({ data: [], tableMissing: true })),
+        fetchDisciplines().catch(() => ({ data: [] as DisciplineRecord[], tableMissing: true })),
       ]);
 
       const activeDeparted = departedList.filter(
         r => !r.restoredAt && calcRemainingRetentionDays(r.departedAt || r.departedDate) > 0
-      ).length;
-      setDepartedCount(activeDeparted);
+      );
+      setRawActiveDeparted(activeDeparted);
 
       if (!discRes.tableMissing) {
         const overdue = discRes.data.filter(rec => {
           const info = getDefenseDeadlineInfo(rec);
           return Boolean(info?.isOverdue);
-        }).length;
-        setOverdueDefenseCount(overdue);
+        });
+        setRawOverdueDisciplines(overdue);
+      } else {
+        setRawOverdueDisciplines([]);
       }
     } catch {
       // non-blocking
@@ -251,15 +297,15 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     await Promise.all([loadTicketsAndQr(), loadHandovers(), loadDepartedAndDisciplines()]);
   }, [loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines]);
 
-  // Reset on logout/public
+  // Reset on logout/public + realtime subscriptions
   useEffect(() => {
     if (!shouldRun) {
-      setActiveTickets([]);
-      setPendingRegCount(0);
-      setPendingCheckoutCount(0);
-      setPendingHandoverCount(0);
-      setDepartedCount(0);
-      setOverdueDefenseCount(0);
+      setRawActiveTickets([]);
+      setRawPendingQrs([]);
+      setRawPendingHandovers([]);
+      setRawActiveDeparted([]);
+      setRawOverdueDisciplines([]);
+      setIntegrityModalOpen(false);
       initialTicketsLoadedRef.current = false;
       alertedUrgentIdsRef.current.clear();
       return;
@@ -295,8 +341,11 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
     const onHandoverLocal = () => scheduleHandovers();
     const onDepartedLocal = () => scheduleDisc();
+    const onGlobalOpsRefresh = () => void refreshOperations();
+
     window.addEventListener('ktx_shift_handover_updated', onHandoverLocal);
     window.addEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onDepartedLocal);
+    window.addEventListener(OPERATIONS_REFRESH_EVENT, onGlobalOpsRefresh);
 
     return () => {
       if (ticketQrTimer) clearTimeout(ticketQrTimer);
@@ -307,8 +356,61 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       unsubDisc();
       window.removeEventListener('ktx_shift_handover_updated', onHandoverLocal);
       window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onDepartedLocal);
+      window.removeEventListener(OPERATIONS_REFRESH_EVENT, onGlobalOpsRefresh);
     };
   }, [shouldRun, isTechnician, refreshOperations, loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines]);
+
+  // ── Reactive KTX-scoped derivations (instant 0ms switch, 100% consistent) ──
+  const activeTickets = useMemo(
+    () =>
+      rawActiveTickets.filter(t =>
+        matchesKtxScope(t.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })
+      ),
+    [rawActiveTickets, selectedKtxScope]
+  );
+
+  const { pendingRegCount, pendingCheckoutCount } = useMemo(() => {
+    let reg = 0;
+    let chk = 0;
+    for (const r of rawPendingQrs) {
+      if (!matchesKtxScope(r.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })) continue;
+      if (r.ghi_chu?.startsWith('[CHECKOUT]')) chk += 1;
+      else reg += 1;
+    }
+    return { pendingRegCount: reg, pendingCheckoutCount: chk };
+  }, [rawPendingQrs, selectedKtxScope]);
+
+  const pendingHandoverCount = useMemo(
+    () =>
+      rawPendingHandovers.filter(h =>
+        matchesKtxScope(h.ktx_scope, selectedKtxScope, { treatEmptyAsGlobal: true })
+      ).length,
+    [rawPendingHandovers, selectedKtxScope]
+  );
+
+  const departedCount = useMemo(
+    () => rawActiveDeparted.filter(d => matchesKtxScope(d.ktx, selectedKtxScope)).length,
+    [rawActiveDeparted, selectedKtxScope]
+  );
+
+  const overdueDefenseCount = useMemo(
+    () =>
+      rawOverdueDisciplines.filter(rec =>
+        matchesKtxScope(rec.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })
+      ).length,
+    [rawOverdueDisciplines, selectedKtxScope]
+  );
+
+  const scopedTruth = useMemo<ScopedOperationalTruth>(() => {
+    if (!shouldRun || isTechnician) return EMPTY_SCOPED_TRUTH;
+    return computeScopedOperationalTruth({
+      workers,
+      selectedKtx: selectedKtxScope,
+      policy,
+      isAdmin,
+      canWriteBlock,
+    });
+  }, [shouldRun, isTechnician, workers, selectedKtxScope, policy, isAdmin, canWriteBlock]);
 
   const value = useMemo<OperationsContextValue>(
     () => ({
@@ -317,6 +419,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       selectedKtxScope,
       setSelectedKtxScope,
       activeTickets,
+      allActiveTickets: rawActiveTickets,
       pendingRegCount,
       pendingCheckoutCount,
       pendingQrCount: pendingRegCount + pendingCheckoutCount,
@@ -324,6 +427,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       pendingHandoverCount,
       departedCount,
       overdueDefenseCount,
+      scopedWorkerCount: scopedTruth.activeWorkers.length,
+      scopedUnbeddedCount: scopedTruth.unbeddedWorkers.length,
+      scopedOverdueTamTruCount: scopedTruth.overdueTamTruWorkers.length,
+      scopedIntegrityAlertCount: scopedTruth.integrityIssueCount,
+      scopedTruth,
+      integrityModalOpen,
+      openIntegrityCenter,
+      closeIntegrityCenter,
       soundEnabled,
       toggleSound,
       refreshOperations,
@@ -334,11 +445,16 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       selectedKtxScope,
       setSelectedKtxScope,
       activeTickets,
+      rawActiveTickets,
       pendingRegCount,
       pendingCheckoutCount,
       pendingHandoverCount,
       departedCount,
       overdueDefenseCount,
+      scopedTruth,
+      integrityModalOpen,
+      openIntegrityCenter,
+      closeIntegrityCenter,
       soundEnabled,
       toggleSound,
       refreshOperations,
@@ -354,6 +470,7 @@ const FALLBACK_OPS: OperationsContextValue = {
   selectedKtxScope: 'all',
   setSelectedKtxScope: () => {},
   activeTickets: [],
+  allActiveTickets: [],
   pendingRegCount: 0,
   pendingCheckoutCount: 0,
   pendingQrCount: 0,
@@ -361,6 +478,14 @@ const FALLBACK_OPS: OperationsContextValue = {
   pendingHandoverCount: 0,
   departedCount: 0,
   overdueDefenseCount: 0,
+  scopedWorkerCount: 0,
+  scopedUnbeddedCount: 0,
+  scopedOverdueTamTruCount: 0,
+  scopedIntegrityAlertCount: 0,
+  scopedTruth: EMPTY_SCOPED_TRUTH,
+  integrityModalOpen: false,
+  openIntegrityCenter: () => {},
+  closeIntegrityCenter: () => {},
   soundEnabled: true,
   toggleSound: () => {},
   refreshOperations: async () => {},

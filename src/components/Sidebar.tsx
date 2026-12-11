@@ -12,6 +12,7 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { getUniqueKTX, compareKtxNames } from '@/data/workers';
+import { isActiveResident, isAllKtxScope, matchesKtxScope } from '@/lib/operationalTruth';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
@@ -225,6 +226,10 @@ export default function Sidebar() {
     pendingQrCount,
     pendingMaintenanceCount,
     pendingHandoverCount,
+    scopedWorkerCount,
+    scopedUnbeddedCount,
+    scopedIntegrityAlertCount,
+    openIntegrityCenter,
     selectedKtxScope,
     setSelectedKtxScope,
   } = useOperations();
@@ -246,13 +251,9 @@ export default function Sidebar() {
       ? 'all'
       : selectedKtxScope;
 
-  const unbeddedCount = React.useMemo(
-    () =>
-      (allWorkers || []).filter(
-        w => !w.ngayRaKTX && (!(w.day || '').trim() || !(w.phongSo || '').trim() || !(w.giuong || '').trim())
-      ).length,
-    [allWorkers]
-  );
+  // Single Source of Truth: always use KTX-scoped counts on sidebar badges
+  const displayWorkerCount = isAllKtxScope(effectiveKtxScope) ? workerCount : scopedWorkerCount;
+  const unbeddedCount = scopedUnbeddedCount;
 
   useEffect(() => {
     setMobileOpen(false);
@@ -357,7 +358,7 @@ export default function Sidebar() {
                     item={item}
                     pathname={pathname}
                     collapsed={collapsed}
-                    workerCount={workerCount}
+                    workerCount={displayWorkerCount}
                     departedCount={departedCount}
                     unbeddedCount={unbeddedCount}
                     pendingQrCount={pendingQrCount}
@@ -577,7 +578,9 @@ export default function Sidebar() {
 
               {ktxOptions.map(ktx => {
                 const active = effectiveKtxScope === ktx;
-                const countInKtx = (allWorkers || []).filter(w => !w.ngayRaKTX && w.ktx === ktx).length;
+                const countInKtx = (allWorkers || []).filter(
+                  w => isActiveResident(w) && matchesKtxScope(w.ktx, ktx)
+                ).length;
                 return (
                   <button
                     key={ktx}
@@ -798,7 +801,7 @@ export default function Sidebar() {
                         item={item}
                         pathname={pathname}
                         collapsed={false}
-                        workerCount={workerCount}
+                        workerCount={displayWorkerCount}
                         departedCount={departedCount}
                         unbeddedCount={unbeddedCount}
                         pendingQrCount={pendingQrCount}
@@ -812,6 +815,29 @@ export default function Sidebar() {
                 ))}
 
                 <div className="pt-3 border-t border-bdr space-y-1.5">
+                  {!isTechnician && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileOpen(false);
+                        openIntegrityCenter();
+                      }}
+                      className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-surf border border-bdr2 hover:bg-act text-tx transition-colors text-xs font-bold cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        <ShieldCheck
+                          size={16}
+                          className={scopedIntegrityAlertCount > 0 ? 'text-wn shrink-0' : 'text-ok shrink-0'}
+                        />
+                        <span className="truncate">Quét &amp; Tự sửa lệch dữ liệu</span>
+                      </span>
+                      {scopedIntegrityAlertCount > 0 && (
+                        <span className="font-mono tabular-nums text-[11px] font-extrabold text-wn shrink-0">
+                          {scopedIntegrityAlertCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
                   <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-surf/60 border border-bdr">
                     <span className="text-xs font-semibold text-nav">Giao diện Sáng / Tối</span>
                     <ThemeSwitcher compact />

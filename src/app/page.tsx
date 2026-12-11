@@ -574,7 +574,14 @@ export default function OccupancyDashboardPage() {
   const { currentUser, isAdmin, canWriteBlock, isTechnician } = useAuth();
   const { addLog } = useAudit();
   const { workers, loading, addWorker } = useWorkers();
-  const { selectedKtxScope, setSelectedKtxScope } = useOperations();
+  const {
+    loading: opsLoading,
+    selectedKtxScope,
+    setSelectedKtxScope,
+    pendingRegCount,
+    pendingCheckoutCount,
+    activeTickets: opsActiveTickets,
+  } = useOperations();
   const { ktxNames } = useKtxStructure();
   const router = useRouter();
   const selectedKTX = selectedKtxScope || 'all';
@@ -2269,8 +2276,15 @@ export default function OccupancyDashboardPage() {
                   layout="list"
                   workers={workers}
                   selectedKtx={selectedKTX}
-                  pendingQrSummary={pendingQrSummary}
-                  maintenanceTickets={allMaintenanceTickets}
+                  pendingQrSummary={{
+                    registrations: pendingRegCount,
+                    checkouts: pendingCheckoutCount,
+                  }}
+                  maintenanceTickets={
+                    opsLoading && opsActiveTickets.length === 0
+                      ? allMaintenanceTickets
+                      : opsActiveTickets
+                  }
                   overloadedRooms={overloadedRooms}
                   onClickOverloaded={() => {
                     setShowOverloadedModal(true);

@@ -12,6 +12,7 @@ import {
   Pin,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
   User,
   UserMinus,
@@ -51,7 +52,12 @@ export default function GlobalTopBar() {
   const router = useRouter();
   const { currentUser, isTechnician } = useAuth();
   const { workers } = useWorkers();
-  const { selectedKtxScope, setSelectedKtxScope } = useOperations();
+  const {
+    selectedKtxScope,
+    setSelectedKtxScope,
+    scopedIntegrityAlertCount,
+    openIntegrityCenter,
+  } = useOperations();
   const {
     pinnedItems,
     recentItems,
@@ -196,6 +202,35 @@ export default function GlobalTopBar() {
               </div>
             ))}
           </div>
+        )}
+
+        {/* 1-Click System Integrity Scanner Trigger */}
+        {!isTechnician && (
+          <button
+            type="button"
+            onClick={() => {
+              setDockOpen(false);
+              setQuickOpen(false);
+              openIntegrityCenter();
+            }}
+            title="Quét & Tự sửa lệch dữ liệu 1 chạm (Giường, Công nhân, Địa chỉ 2025)"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              scopedIntegrityAlertCount > 0
+                ? 'bg-surf border-wn/45 text-wn hover:bg-act'
+                : 'bg-surf border-bdr2 text-mu hover:text-tx hover:bg-act'
+            }`}
+          >
+            <ShieldCheck
+              size={13}
+              className={scopedIntegrityAlertCount > 0 ? 'text-wn' : 'text-ok'}
+            />
+            <span className="hidden xl:inline">Kiểm dữ liệu</span>
+            {scopedIntegrityAlertCount > 0 && (
+              <span className="font-mono tabular-nums text-[11px] font-extrabold text-wn">
+                {scopedIntegrityAlertCount}
+              </span>
+            )}
+          </button>
         )}
 
         {/* Multitasking Dock Popover Trigger (Pinned + Recent) */}
@@ -401,6 +436,17 @@ export default function GlobalTopBar() {
                   >
                     <ClipboardCheck size={14} className="text-ok shrink-0" />
                     <span>Đi kiểm phòng hành lang</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickOpen(false);
+                      openIntegrityCenter();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  >
+                    <ShieldCheck size={14} className="text-lnk shrink-0" />
+                    <span>Quét &amp; Tự sửa lệch dữ liệu 1 chạm</span>
                   </button>
                   <div className="my-1 border-t border-bdr" />
                 </>
