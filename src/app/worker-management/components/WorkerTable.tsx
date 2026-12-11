@@ -25,6 +25,7 @@ import { StatusTag, MonoChip } from '@/components/ui/StatusTag';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import type { WorkerTableColumnKey, WorkerTableDensity } from '@/lib/workerTablePrefs';
 import type { WorkerDisciplineBadgeSummary } from '@/lib/disciplineService';
+import { getEffectivePostMergerAddress } from '@/lib/vnAddress2025';
 
 interface Props {
   workers: Worker[];
@@ -48,6 +49,10 @@ interface Props {
   density?: WorkerTableDensity;
   /** Optional lightweight O(1) discipline summary lookup */
   getDisciplineSummary?: (w: Worker) => WorkerDisciplineBadgeSummary | null;
+  /** Smart 7-column zero-scroll desktop view (default true); false shows full 16-column mode */
+  compactView?: boolean;
+  /** Currently inspected worker ID (highlighted while Slide-Over Drawer is open) */
+  activeWorkerId?: string | null;
 }
 
 const COLUMNS: { key: keyof Worker; colId?: WorkerTableColumnKey; label: string; width?: string }[] = [
@@ -205,15 +210,21 @@ const WorkerTable = React.memo(function WorkerTable({
   hiddenColumns,
   density = 'comfortable',
   getDisciplineSummary,
+  compactView = true,
+  activeWorkerId = null,
 }: Props) {
   const [mobileMode, setMobileMode] = useState<'cards' | 'table'>('cards');
   const isCompact = density === 'compact';
-  const cellPy = isCompact ? 'py-1.5' : 'py-3';
-  const headPy = isCompact ? 'py-2' : 'py-3';
+  const cellPy = isCompact ? 'py-1.5' : 'py-2.5';
+  const headPy = isCompact ? 'py-2' : 'py-2.5';
   const isColVisible = (colId?: WorkerTableColumnKey) => !colId || !hiddenColumns?.has(colId);
   const showTamTruCol = isColVisible('tamTru');
   const showProfileStatus = isColVisible('profileStatus');
-  const tableMinW = hiddenColumns && hiddenColumns.size >= 5 ? 'min-w-[820px]' : 'min-w-[1250px]';
+  const tableMinW = compactView
+    ? 'min-w-[820px] xl:min-w-full'
+    : hiddenColumns && hiddenColumns.size >= 5
+    ? 'min-w-[820px]'
+    : 'min-w-[1250px]';
 
   const allSelected = allIds.length > 0 && allIds.every(id => selectedIds.has(id));
   const someSelected = allIds.some(id => selectedIds.has(id)) && !allSelected;
@@ -478,11 +489,20 @@ const WorkerTable = React.memo(function WorkerTable({
 
                   <div className="min-w-0">
                     <p className="text-[10px] font-semibold text-mu uppercase tracking-wider flex items-center gap-1">
-                      <MapPin size={10} /> Quê quán / Ngày vào
+                      <MapPin size={10} /> Thường trú / Ngày vào
                     </p>
                     <p className="font-medium text-mu mt-0.5 truncate font-tabular">
                       {[w.hoKhauTinh || null, w.ngayVaoKTX || null].filter(Boolean).join(' · ') || '—'}
                     </p>
+                    {(() => {
+                      const eff = getEffectivePostMergerAddress(w.hoKhauTinh, w.hoKhauMoi);
+                      if (!eff.address || eff.address === w.hoKhauTinh) return null;
+                      return (
+                        <p className="text-[10.5px] font-semibold text-lnk truncate mt-0.5" title={`Sau sáp nhập 2025: ${eff.address}`}>
+                          → 2025: {eff.address}
+                        </p>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -544,8 +564,8 @@ const WorkerTable = React.memo(function WorkerTable({
         </div>
       )}
 
-      {/* ── DESKTOP TABLE (and optional mobile free-scroll table without sticky overlay bug) ── */}
-      <div className={`${mobileMode === 'table' ? 'block' : 'hidden md:block'} surface-elevated rounded-2xl overflow-hidden`}>
+      {/* ── DESKTOP TABLE (Smart 7-Column Zero-Scroll OR Full 16-Column Mode) ── */}
+      <div className={`${mobileMode === 'table' ? 'block' : 'hidden md:block'} rounded-2xl border border-bdr bg-surf overflow-hidden`}>
         {mobileMode === 'table' && (
           <div className="md:hidden px-3 py-1.5 bg-act/80 border-b border-bdr text-[11px] text-mu flex items-center justify-between">
             <span>Vuốt ngang để xem đầy đủ các cột</span>
@@ -553,6 +573,279 @@ const WorkerTable = React.memo(function WorkerTable({
           </div>
         )}
         <div className="overflow-x-auto scrollbar-thin">
+          {compactView ? (
+            <table className={`w-full border-collapse ${tableMinW} text-left`}>
+              <thead>
+                <tr className="bg-act border-b border-bdr sticky top-0 z-20">
+                  <th className={`pl-3 pr-2 ${headPy} w-14 bg-act`}>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        ref={el => {
+                          if (el) el.indeterminate = someSelected;
+                        }}
+                        onChange={toggleAll}
+                        aria-label="Chọn tất cả"
+                        className="rounded border-bdr2 bg-surf text-pri focus:ring-pri2 cursor-pointer"
+                      />
+                      <span className="text-[11px] font-bold text-mu uppercase tracking-wider">#</span>
+                    </div>
+                  </th>
+                  <th
+                    className={`px-3 ${headPy} text-[11px] font-bold text-mu uppercase tracking-wider cursor-pointer select-none hover:text-tx transition-colors bg-act`}
+                    onClick={() => onSort('hoVaTen')}
+                  >
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <span>Công nhân</span>
+                      <SortIcon col="hoVaTen" />
+                    </div>
+                  </th>
+                  <th
+                    className={`px-3 ${headPy} text-[11px] font-bold text-mu uppercase tracking-wider cursor-pointer select-none hover:text-tx transition-colors bg-act w-[190px]`}
+                    onClick={() => onSort('phongSo')}
+                  >
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <span>Vị trí lưu trú</span>
+                      <SortIcon col="phongSo" />
+                    </div>
+                  </th>
+                  <th
+                    className={`px-3 ${headPy} text-[11px] font-bold text-mu uppercase tracking-wider cursor-pointer select-none hover:text-tx transition-colors bg-act w-[165px]`}
+                    onClick={() => onSort('cccd')}
+                  >
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <span>Liên hệ &amp; CCCD</span>
+                      <SortIcon col="cccd" />
+                    </div>
+                  </th>
+                  <th
+                    className={`px-3 ${headPy} text-[11px] font-bold text-mu uppercase tracking-wider cursor-pointer select-none hover:text-tx transition-colors bg-act w-[130px]`}
+                    onClick={() => onSort('ngayVaoKTX')}
+                  >
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <span>Lưu trú</span>
+                      <SortIcon col="ngayVaoKTX" />
+                    </div>
+                  </th>
+                  <th className={`px-3 ${headPy} text-[11px] font-bold text-mu uppercase tracking-wider bg-act w-[108px] whitespace-nowrap`}>
+                    Tạm trú
+                  </th>
+                  <th className={`px-3 ${headPy} text-[11px] font-bold text-mu uppercase tracking-wider w-[104px] text-right pr-4 whitespace-nowrap bg-act`}>
+                    Thao tác
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-bdr">
+                {workers.map((w, idx) => {
+                  const isSelected = selectedIds.has(w.id);
+                  const isActive = activeWorkerId === w.id;
+                  const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
+                  const displayStt = rowOffset + idx + 1;
+                  const isFemale =
+                    (w.gioiTinh || '').toLowerCase().includes('nữ') || (w.gioiTinh || '').toLowerCase() === 'nu';
+                  const discSummary = getDisciplineSummary ? getDisciplineSummary(w) : null;
+                  const bedCode = w.giuong ? `G${normalizeBedLabel(w.giuong) || w.giuong}` : '';
+                  const hasRoomAndBed = Boolean(w.phongSo?.trim() && w.giuong?.trim());
+                  const primaryLoc = [w.day || null, w.phongSo ? `P.${w.phongSo}` : null, bedCode || null]
+                    .filter(Boolean)
+                    .join(' · ');
+                  const isTamTruOk = w.tamTruStatus === 'registered';
+                  const subMeta = [
+                    w.maNV || null,
+                    w.tieuDoan ? `TD ${w.tieuDoan}` : null,
+                    w.toTruong || null,
+                  ].filter(Boolean);
+
+                  return (
+                    <tr
+                      key={w.id}
+                      className={`transition-colors cursor-pointer group ${
+                        isActive
+                          ? 'bg-bdg/75'
+                          : isSelected
+                          ? 'bg-bdg/45'
+                          : 'bg-surf hover:bg-act/60'
+                      }`}
+                      onClick={() => onView(w)}
+                    >
+                      <td className={`pl-3 pr-2 ${cellPy} whitespace-nowrap`} onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleOne(w.id)}
+                            aria-label={`Chọn ${w.hoVaTen}`}
+                            className="rounded border-bdr2 bg-surf text-pri focus:ring-pri2 cursor-pointer"
+                          />
+                          <span className="text-xs font-mono tabular-nums text-mu font-semibold">
+                            {displayStt}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Col 2: Công nhân (Name + unboxed metadata + exception-only indicators) */}
+                      <td className={`px-3 ${cellPy} max-w-[300px]`}>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-lg border flex items-center justify-center text-xs font-bold shrink-0 ${
+                              isFemale
+                                ? 'tint-pink border-pink-tint text-pink-tone'
+                                : 'bg-bdg border-bdr2 text-lnk'
+                            }`}
+                          >
+                            {w.hoVaTen.split(' ').pop()?.charAt(0) ?? '?'}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <p className="text-[13px] font-bold text-tx truncate group-hover:text-lnk transition-colors">
+                                {w.hoVaTen}
+                              </p>
+                              {discSummary && discSummary.total > 0 && (
+                                <span
+                                  title={`${discSummary.total} biên bản vi phạm${discSummary.open > 0 ? ` (${discSummary.open} đang theo dõi)` : ''}`}
+                                  className={`text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                                    discSummary.hasSevere || discSummary.open > 0
+                                      ? 'text-dgr font-extrabold'
+                                      : 'text-wn font-bold'
+                                  }`}
+                                >
+                                  · {discSummary.total} VP
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-mu truncate mt-0.5 font-tabular">
+                              {subMeta.length > 0 ? subMeta.join(' · ') : (w.hoKhauTinh || 'Chưa cập nhật đơn vị')}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Col 3: Vị trí lưu trú (Day · Room · Bed + KTX subline; Exception if unassigned) */}
+                      <td className={`px-3 ${cellPy} whitespace-nowrap`}>
+                        {hasRoomAndBed ? (
+                          <div>
+                            <p className="text-xs font-bold text-tx font-mono tabular-nums">
+                              {primaryLoc}
+                            </p>
+                            <p className="text-[11px] text-mu truncate mt-0.5">
+                              {w.ktx || 'Chưa gán KTX'}
+                              {w.hoKhauTinh ? ` · ${w.hoKhauTinh}` : ''}
+                            </p>
+                          </div>
+                        ) : (
+                          <div>
+                            <p className="text-xs font-semibold text-wn inline-flex items-center gap-1">
+                              <AlertTriangle size={12} className="shrink-0" />
+                              <span>{w.phongSo ? `${w.day || ''} · P.${w.phongSo} (chưa giường)` : 'Chưa xếp giường'}</span>
+                            </p>
+                            <p className="text-[11px] text-mu truncate mt-0.5">
+                              {w.ktx || 'Chưa gán KTX'}
+                            </p>
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Col 4: Liên hệ & CCCD (Exception-only highlight if missing CCCD) */}
+                      <td className={`px-3 ${cellPy} whitespace-nowrap`}>
+                        <p className="text-xs font-mono tabular-nums text-tx font-medium">
+                          {w.soDienThoai || <span className="text-mu">Chưa có SĐT</span>}
+                        </p>
+                        {w.cccd ? (
+                          <p className="text-[11px] font-mono tabular-nums text-mu mt-0.5">
+                            {w.cccd}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] font-semibold text-dgr inline-flex items-center gap-1 mt-0.5">
+                            <AlertCircle size={11} className="shrink-0" />
+                            <span>Thiếu CCCD</span>
+                          </p>
+                        )}
+                      </td>
+
+                      {/* Col 5: Lưu trú (Check-in date + stay duration, unboxed tabular) */}
+                      <td className={`px-3 ${cellPy} whitespace-nowrap`}>
+                        <p className="text-xs font-mono tabular-nums text-tx">
+                          {w.ngayVaoKTX || '—'}
+                        </p>
+                        <p className="text-[11px] font-mono tabular-nums text-mu mt-0.5">
+                          {soNgay !== null ? `${soNgay} ngày` : '—'}
+                        </p>
+                      </td>
+
+                      {/* Col 6: Tạm trú (Exception-only emphasis: quiet text when OK, crisp action button when pending) */}
+                      <td className={`px-3 ${cellPy} whitespace-nowrap`} onClick={e => e.stopPropagation()}>
+                        {isTamTruOk ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleTamTru?.(w)}
+                            title="Đã đăng ký tạm trú — bấm để đổi trạng thái"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-ok hover:underline cursor-pointer"
+                          >
+                            <CheckCircle2 size={13} className="shrink-0" />
+                            <span>Đã ĐK</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onToggleTamTru?.(w)}
+                            title="Chưa đăng ký tạm trú — bấm để đánh dấu Đã ĐK"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md tint-wn text-wn border border-wn/35 hover:opacity-90 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            <Clock size={11} className="shrink-0" />
+                            <span>Chưa ĐK</span>
+                          </button>
+                        )}
+                      </td>
+
+                      {/* Col 7: Thao tác */}
+                      <td className={`px-3 ${cellPy} text-right pr-4 whitespace-nowrap`} onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onView(w)}
+                            title="Xem nhanh hồ sơ"
+                            className="p-1.5 rounded-lg text-lnk hover:text-pri2 hover:bg-bdg transition-colors cursor-pointer"
+                          >
+                            <Eye size={15} />
+                          </button>
+                          {!canWriteBlock || canWriteBlock(w.day, w.ktx) ? (
+                            <button
+                              type="button"
+                              onClick={() => onEdit(w)}
+                              title="Chỉnh sửa"
+                              className="p-1.5 rounded-lg text-lnk hover:text-pri2 hover:bg-bdg transition-colors cursor-pointer"
+                            >
+                              <Pencil size={15} />
+                            </button>
+                          ) : (
+                            <button type="button" disabled title="Không có quyền sửa" className="p-1.5 rounded-lg text-ic cursor-not-allowed">
+                              <Pencil size={15} />
+                            </button>
+                          )}
+                          {onDelete &&
+                            (!canWriteBlock || canWriteBlock(w.day, w.ktx) ? (
+                              <button
+                                type="button"
+                                onClick={() => onDelete(w)}
+                                title="Xóa"
+                                className="p-1.5 rounded-lg text-dgr hover:opacity-80 hover:bg-dgrbg transition-colors cursor-pointer"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            ) : (
+                              <button type="button" disabled title="Không có quyền xóa" className="p-1.5 rounded-lg text-ic cursor-not-allowed">
+                                <Trash2 size={15} />
+                              </button>
+                            ))}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : (
           <table className={`w-full border-collapse ${tableMinW} text-left table-auto`}>
             <thead>
               <tr className="bg-act border-b border-bdr2 sticky top-0 z-20">
@@ -601,6 +894,7 @@ const WorkerTable = React.memo(function WorkerTable({
             <tbody className="divide-y divide-bdr">
               {workers.map((w, idx) => {
                 const isSelected = selectedIds.has(w.id);
+                const isActive = activeWorkerId === w.id;
                 const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
                 const displayStt = rowOffset + idx + 1;
                 const isFemale =
@@ -611,7 +905,9 @@ const WorkerTable = React.memo(function WorkerTable({
                   <tr
                     key={w.id}
                     className={`transition-colors cursor-pointer group ${
-                      isSelected
+                      isActive
+                        ? 'bg-bdg/80'
+                        : isSelected
                         ? 'bg-bdg/70'
                         : idx % 2 === 0
                         ? 'bg-surf'
@@ -629,7 +925,7 @@ const WorkerTable = React.memo(function WorkerTable({
                     </td>
                     <td
                       className={`px-3 ${cellPy} whitespace-nowrap lg:sticky lg:left-0 lg:z-10 transition-colors ${
-                        isSelected ? 'bg-bdg' : 'bg-surf group-hover:bg-act'
+                        isSelected || isActive ? 'bg-bdg' : 'bg-surf group-hover:bg-act'
                       }`}
                       onClick={e => e.stopPropagation()}
                     >
@@ -637,7 +933,7 @@ const WorkerTable = React.memo(function WorkerTable({
                     </td>
                     <td
                       className={`px-3.5 ${cellPy} whitespace-nowrap min-w-[230px] lg:sticky lg:left-[52px] lg:z-10 lg:shadow-[4px_0_12px_-4px_rgba(0,0,0,0.22)] transition-colors ${
-                        isSelected ? 'bg-bdg' : 'bg-surf group-hover:bg-act'
+                        isSelected || isActive ? 'bg-bdg' : 'bg-surf group-hover:bg-act'
                       }`}
                     >
                       <div className={`flex flex-col ${isCompact ? 'gap-0.5' : 'gap-1'}`}>
@@ -715,8 +1011,22 @@ const WorkerTable = React.memo(function WorkerTable({
                       </td>
                     )}
                     {isColVisible('hoKhauTinh') && (
-                      <td className={`px-3 ${cellPy}`}>
-                        <span className="text-xs text-mu truncate max-w-[120px] block">{w.hoKhauTinh || '—'}</span>
+                      <td className={`px-3 ${cellPy} max-w-[200px]`}>
+                        <span className="text-xs text-mu truncate max-w-[185px] block" title={w.hoKhauTinh || ''}>
+                          {w.hoKhauTinh || '—'}
+                        </span>
+                        {(() => {
+                          const eff = getEffectivePostMergerAddress(w.hoKhauTinh, w.hoKhauMoi);
+                          if (!eff.address || eff.address === w.hoKhauTinh) return null;
+                          return (
+                            <span
+                              className="text-[10.5px] font-semibold text-lnk truncate max-w-[185px] block mt-0.5"
+                              title={`Sau sáp nhập (2025): ${eff.address}`}
+                            >
+                              → {eff.address}
+                            </span>
+                          );
+                        })()}
                       </td>
                     )}
                     {isColVisible('toTruong') && (
@@ -788,6 +1098,7 @@ const WorkerTable = React.memo(function WorkerTable({
               })}
             </tbody>
           </table>
+          )}
         </div>
       </div>
     </div>

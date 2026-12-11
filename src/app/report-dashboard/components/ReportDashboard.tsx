@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { exportMultiSheetExcel } from '@/lib/exportExcel';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
+import { useOperations } from '@/context/OperationsContext';
 import { Worker, DEFAULT_ROOM_CAPACITY, getUniqueBuildings, getUniqueRooms } from '@/data/workers';
 import {
   computeSystemMetrics,
@@ -160,13 +161,34 @@ function CustomBarTooltip({ active, payload, label }: any) {
 export default function ReportDashboard() {
   const { workers, loading: workersLoading, refreshing: workersRefreshing, refreshWorkers } = useWorkers();
   const { isAdmin } = useAuth();
+  const { selectedKtxScope } = useOperations();
   const [activeTab, setActiveTab] = useState<ActiveTab>('tong-quan');
 
   // ── Tổng quan filters ──
-  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState<FilterState>(() => ({
+    ...DEFAULT_FILTERS,
+    ktx: selectedKtxScope !== 'all' ? selectedKtxScope : 'all',
+  }));
   const [capacityMode, setCapacityMode] = useState<CapacityMode>(() => loadCapacityMode());
   const set = (key: keyof FilterState, val: string) =>
     setFilters(prev => ({ ...prev, [key]: val }));
+
+  const prevGlobalKtxRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevGlobalKtxRef.current === selectedKtxScope) return;
+    prevGlobalKtxRef.current = selectedKtxScope;
+    setFilters(prev => ({
+      ...prev,
+      ktx: selectedKtxScope,
+      building: '',
+      room: '',
+    }));
+    setFlFilter(prev => ({
+      ...prev,
+      ktx: selectedKtxScope,
+      day: 'all',
+    }));
+  }, [selectedKtxScope]);
 
   const handleChangeCapacityMode = useCallback((mode: CapacityMode) => {
     setCapacityMode(mode);
@@ -1048,7 +1070,7 @@ export default function ReportDashboard() {
               <div className="h-9 w-28 rounded-xl skeleton-pulse" />
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
             {[1, 2, 3, 4].map(i => (
               <div key={i} className="h-24 rounded-2xl border border-bdr bg-surf p-4 space-y-2">
                 <div className="h-3 w-24 rounded skeleton-pulse" />
@@ -1281,7 +1303,7 @@ export default function ReportDashboard() {
             </div>
 
             {/* KPI Cards — 4 in a row */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
               <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold text-mu uppercase tracking-wider">CÔNG NHÂN</p>
@@ -1800,7 +1822,7 @@ export default function ReportDashboard() {
             )}
 
             {/* ── KPI Summary Cards (Green/Orange/Emerald Accents) ── */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
               {/* Tăng thực tế (Green) */}
               <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl hover:border-ok2 transition-colors">
                 <div className="flex items-center justify-between mb-2">

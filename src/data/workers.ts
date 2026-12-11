@@ -39,6 +39,10 @@ export interface Worker {
   tamTruHetHan?: string;
   ngayDuKienRa?: string;
   tamTruMaHoSo?: string;
+  // Group 4: Parallel Vietnam 2025 post-merger address (NQ 202/2025/QH15)
+  hoKhauMoi?: string;
+  queQuanMoi?: string;
+  diaChiStatus?: 'chua_ra_soat' | 'da_chuan_hoa_tinh' | 'da_chuan_hoa_day_du' | 'khong_thay_doi';
   createdAt?: string;
   updatedAt?: string;
   deletedAt?: string;

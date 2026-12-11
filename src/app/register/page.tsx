@@ -23,6 +23,14 @@ import {
   suggestCccdIssuingAuthority,
   isMissingColumnError,
 } from '@/lib/cccdHelpers';
+import { normalizeBedLabel } from '@/lib/bedSync';
+import ParallelAddressAssistant from '@/components/ParallelAddressAssistant';
+import {
+  VN_PROVINCES_63,
+  VN_PROVINCES_34,
+  embedAddress2025InNote,
+  type AddressStandardizationStatus,
+} from '@/lib/vnAddress2025';
 
 interface RegistrationForm {
   ma_nv: string;
@@ -38,7 +46,10 @@ interface RegistrationForm {
   dan_toc: string;
   quoc_tich: string;
   nghe_nghiep: string;
+  que_quan: string;
   ho_khau_tinh: string;
+  ho_khau_moi: string;
+  dia_chi_status: AddressStandardizationStatus;
   ktx: string;
   tieu_doan: string;
   day: string;
@@ -57,28 +68,14 @@ const INITIAL_FORM: RegistrationForm = {
   so_dien_thoai: '', so_cccd: '', cmnd_cu: '',
   cccd_ngay_cap: '', cccd_ngay_het_han: '', cccd_noi_cap: '',
   dan_toc: 'Kinh', quoc_tich: 'Việt Nam', nghe_nghiep: 'Công nhân xây dựng',
-  ho_khau_tinh: '',
+  que_quan: '', ho_khau_tinh: '', ho_khau_moi: '', dia_chi_status: 'chua_ra_soat',
   ktx: '', tieu_doan: '', day: '', phong_so: '', giuong: '', don_vi: '',
   ngay_vao_ktx: '', ngay_du_kien_ra: '',
   to_truong: '', sdt_to_truong: '',
   ghi_chu: '',
 };
 
-const PROVINCES = [
-  'An Giang', 'Bà Rịa - Vũng Tàu', 'Bắc Giang', 'Bắc Kạn', 'Bạc Liêu',
-  'Bắc Ninh', 'Bến Tre', 'Bình Định', 'Bình Dương', 'Bình Phước',
-  'Bình Thuận', 'Cà Mau', 'Cần Thơ', 'Cao Bằng', 'Đà Nẵng',
-  'Đắk Lắk', 'Đắk Nông', 'Điện Biên', 'Đồng Nai', 'Đồng Tháp',
-  'Gia Lai', 'Hà Giang', 'Hà Nam', 'Hà Nội', 'Hà Tĩnh',
-  'Hải Dương', 'Hải Phòng', 'Hậu Giang', 'Hòa Bình', 'Hưng Yên',
-  'Khánh Hòa', 'Kiên Giang', 'Kon Tum', 'Lai Châu', 'Lâm Đồng',
-  'Lạng Sơn', 'Lào Cai', 'Long An', 'Nam Định', 'Nghệ An',
-  'Ninh Bình', 'Ninh Thuận', 'Phú Thọ', 'Phú Yên', 'Quảng Bình',
-  'Quảng Nam', 'Quảng Ngãi', 'Quảng Ninh', 'Quảng Trị', 'Sóc Trăng',
-  'Sơn La', 'Tây Ninh', 'Thái Bình', 'Thái Nguyên', 'Thanh Hóa',
-  'Thừa Thiên Huế', 'Tiền Giang', 'TP Hồ Chí Minh', 'Trà Vinh', 'Tuyên Quang',
-  'Vĩnh Long', 'Vĩnh Phúc', 'Yên Bái',
-];
+const ALL_PROVINCE_SUGGESTIONS = Array.from(new Set([...VN_PROVINCES_34, ...VN_PROVINCES_63]));
 
 const RECENT_REG_STORAGE_KEY = 'ktx_recent_reg_cccd_v1';
 const RECENT_REG_TTL_MS = 12 * 60 * 60 * 1000;
@@ -157,6 +154,7 @@ export default function RegisterPage() {
 
   const [showScanner, setShowScanner] = useState(false);
   const [scanSuccess, setScanSuccess] = useState(false);
+  const [addressAutoTrigger, setAddressAutoTrigger] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -171,12 +169,15 @@ export default function RegisterPage() {
         const prefillDay = normalizeDayLabel((params.get('day') || '').trim());
         const rawPhong = (params.get('phong') || params.get('room') || '').trim();
         const prefillPhong = rawPhong ? (extractRoomNumber(rawPhong) || rawPhong) : '';
-        if (prefillKtx || prefillDay || prefillPhong) {
+        const rawGiuong = (params.get('giuong') || params.get('bed') || '').trim();
+        const prefillGiuong = rawGiuong ? (normalizeBedLabel(rawGiuong) || rawGiuong) : '';
+        if (prefillKtx || prefillDay || prefillPhong || prefillGiuong) {
           setForm(prev => ({
             ...prev,
             ...(prefillKtx ? { ktx: prefillKtx } : {}),
             ...(prefillDay ? { day: prefillDay } : {}),
             ...(prefillPhong ? { phong_so: prefillPhong } : {}),
+            ...(prefillGiuong ? { giuong: prefillGiuong } : {}),
           }));
         }
       } catch {
@@ -357,11 +358,15 @@ export default function RegisterPage() {
         ho_va_ten: parsed.hoVaTen || f.ho_va_ten,
         ngay_sinh: parsed.ngaySinh || f.ngay_sinh,
         gioi_tinh: parsed.gioiTinh || f.gioi_tinh,
-        ho_khau_tinh: parsed.hoKhauTinh || parsed.queQuan || f.ho_khau_tinh,
+        que_quan: parsed.queQuan || f.que_quan,
+        ho_khau_tinh: parsed.hoKhauTinh || f.ho_khau_tinh,
         cccd_ngay_cap: parsed.cccdNgayCap || f.cccd_ngay_cap,
         cccd_ngay_het_han: parsed.cccdNgayHetHan || f.cccd_ngay_het_han,
         cccd_noi_cap: parsed.cccdNoiCap || f.cccd_noi_cap,
       }));
+      if (parsed.hoKhauTinh) {
+        setAddressAutoTrigger(c => c + 1);
+      }
       setScanSuccess(true);
       setTimeout(() => setScanSuccess(false), 3000);
 
@@ -468,6 +473,35 @@ export default function RegisterPage() {
         // fallback to local check below
       }
 
+      if (!checkedRemotePending) {
+        // Fallback direct query for pending registration when RPC is not installed
+        try {
+          const { data: pendingRows } = await supabase
+            .from('worker_registrations')
+            .select('id, ktx, day, phong_so, ghi_chu')
+            .eq('so_cccd', cleanCccd)
+            .eq('status', 'pending')
+            .limit(5);
+          const pendingCheckin = (pendingRows || []).find(
+            r => !String(r?.ghi_chu || '').startsWith('[CHECKOUT]')
+          );
+          if (pendingCheckin) {
+            const loc = [
+              pendingCheckin.ktx,
+              pendingCheckin.day,
+              pendingCheckin.phong_so ? formatRoomDisplay(pendingCheckin.phong_so) : '',
+            ].filter(Boolean).join(' · ');
+            setError(
+              `Số CCCD ${cleanCccd} đã có hồ sơ đăng ký đang chờ xét duyệt${loc ? ` (${loc})` : ''}. Vui lòng chờ Ban Quản Lý phê duyệt, không cần gửi lại.`
+            );
+            setSubmitting(false);
+            return;
+          }
+        } catch {
+          // fall through to local safeguard
+        }
+      }
+
       if (!checkedRemotePending && hasLocalRecentRegistration(cleanCccd)) {
         setError(
           `Hồ sơ với số CCCD ${cleanCccd} vừa được gửi từ thiết bị này và đang chờ Ban Quản Lý xét duyệt. Vui lòng không gửi trùng lặp.`
@@ -475,6 +509,14 @@ export default function RegisterPage() {
         setSubmitting(false);
         return;
       }
+
+      const cleanNote = form.ghi_chu.trim();
+      const noteWithEmbeddedAddress = form.ho_khau_moi.trim()
+        ? embedAddress2025InNote(cleanNote, {
+            hoKhauMoi: form.ho_khau_moi.trim(),
+            diaChiStatus: form.dia_chi_status,
+          })
+        : cleanNote;
 
       const basePayload = {
         ma_nv: form.ma_nv.trim(),
@@ -484,7 +526,7 @@ export default function RegisterPage() {
         gioi_tinh: form.gioi_tinh.trim(),
         ngay_sinh: form.ngay_sinh.trim(),
         ho_khau_tinh: form.ho_khau_tinh.trim(),
-        que_quan: form.ho_khau_tinh.trim(),
+        que_quan: form.que_quan.trim(),
         don_vi: form.don_vi.trim(),
         tieu_doan: form.tieu_doan.trim(),
         to_truong: form.to_truong.trim(),
@@ -494,7 +536,7 @@ export default function RegisterPage() {
         phong_so: form.phong_so.trim(),
         giuong: form.giuong.trim(),
         ngay_vao_ktx: form.ngay_vao_ktx.trim(),
-        ghi_chu: form.ghi_chu.trim(),
+        ghi_chu: cleanNote,
         status: 'pending',
       };
 
@@ -510,10 +552,27 @@ export default function RegisterPage() {
         ngay_du_kien_ra: form.ngay_du_kien_ra.trim(),
       };
 
-      let { error: insertErr } = await supabase.from('worker_registrations').insert(extendedPayload);
+      const fullPayload = {
+        ...extendedPayload,
+        ho_khau_moi: form.ho_khau_moi.trim(),
+        dia_chi_status: form.dia_chi_status,
+      };
+
+      // Tiered insert: keep all 8 CCCD fields even if ho_khau_moi column has not been migrated yet
+      let { error: insertErr } = await supabase.from('worker_registrations').insert(fullPayload);
       if (insertErr && isMissingColumnError(insertErr)) {
-        const fallback = await supabase.from('worker_registrations').insert(basePayload);
-        insertErr = fallback.error;
+        const tier2 = await supabase.from('worker_registrations').insert({
+          ...extendedPayload,
+          ghi_chu: noteWithEmbeddedAddress,
+        });
+        insertErr = tier2.error;
+      }
+      if (insertErr && isMissingColumnError(insertErr)) {
+        const tier3 = await supabase.from('worker_registrations').insert({
+          ...basePayload,
+          ghi_chu: noteWithEmbeddedAddress,
+        });
+        insertErr = tier3.error;
       }
       if (insertErr) throw new Error(insertErr.message);
       recordLocalRecentRegistration(cleanCccd);
@@ -570,10 +629,19 @@ export default function RegisterPage() {
             Hồ sơ của bạn đã được gửi đến Ban quản lý KTX Phước Vĩnh Tây. Vui lòng chờ xét duyệt trong vòng <strong>1–2 ngày làm việc</strong>.
           </p>
           <div className="bg-muted/50 rounded-xl p-4 text-left space-y-1.5 text-sm" suppressHydrationWarning>
-            <div className="flex gap-2"><span className="text-muted-foreground w-28">Họ tên:</span><span className="font-medium">{form.ho_va_ten}</span></div>
-            <div className="flex gap-2"><span className="text-muted-foreground w-28">CCCD:</span><span className="font-medium">{form.so_cccd}</span></div>
-            <div className="flex gap-2"><span className="text-muted-foreground w-28">SĐT:</span><span className="font-medium">{form.so_dien_thoai}</span></div>
-            {form.ktx && <div className="flex gap-2"><span className="text-muted-foreground w-28">KTX:</span><span className="font-medium">{form.ktx}</span></div>}
+            <div className="flex gap-2"><span className="text-muted-foreground w-28 shrink-0">Họ tên:</span><span className="font-medium">{form.ho_va_ten}</span></div>
+            <div className="flex gap-2"><span className="text-muted-foreground w-28 shrink-0">CCCD:</span><span className="font-medium font-mono">{form.so_cccd}</span></div>
+            <div className="flex gap-2"><span className="text-muted-foreground w-28 shrink-0">SĐT:</span><span className="font-medium font-mono">{form.so_dien_thoai}</span></div>
+            {form.ho_khau_tinh && <div className="flex gap-2"><span className="text-muted-foreground w-28 shrink-0">Thường trú CCCD:</span><span className="font-medium">{form.ho_khau_tinh}</span></div>}
+            {form.ho_khau_moi && <div className="flex gap-2"><span className="text-muted-foreground w-28 shrink-0">Sau sáp nhập:</span><span className="font-semibold text-pri2">{form.ho_khau_moi}</span></div>}
+            {form.ktx && (
+              <div className="flex gap-2">
+                <span className="text-muted-foreground w-28 shrink-0">Vị trí KTX:</span>
+                <span className="font-medium">
+                  {[form.ktx, form.day, form.phong_so ? `P.${form.phong_so}` : '', form.giuong ? `G.${form.giuong}` : ''].filter(Boolean).join(' · ')}
+                </span>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -838,22 +906,48 @@ export default function RegisterPage() {
               </div>
 
               <div>
-                <label className={labelCls}>Địa chỉ thường trú (theo CCCD — khai báo tạm trú) <span className="text-dgr">*</span></label>
+                <label className={labelCls}>Quê quán (theo mặt trước CCCD)</label>
+                <input
+                  type="text"
+                  list="vn-provinces-list"
+                  value={form.que_quan}
+                  onChange={handleField('que_quan')}
+                  placeholder="VD: Vĩnh Hòa Hưng Bắc, Gò Quao, Kiên Giang"
+                  className={inputCls}
+                  suppressHydrationWarning
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>Địa chỉ thường trú (theo CCCD gốc) <span className="text-dgr">*</span></label>
                 <input
                   type="text"
                   list="vn-provinces-list"
                   value={form.ho_khau_tinh}
                   onChange={handleField('ho_khau_tinh')}
-                  placeholder="Gõ chọn tỉnh/thành hoặc nhập đầy đủ địa chỉ thường trú"
+                  placeholder="Nhập đúng địa chỉ thường trú in trên CCCD"
                   className={inputCls}
                   suppressHydrationWarning
                 />
                 <datalist id="vn-provinces-list">
-                  {PROVINCES.map(p => (
+                  {ALL_PROVINCE_SUGGESTIONS.map(p => (
                     <option key={p} value={p} />
                   ))}
                 </datalist>
               </div>
+
+              <ParallelAddressAssistant
+                oldAddress={form.ho_khau_tinh}
+                newAddress={form.ho_khau_moi}
+                autoResolveTrigger={addressAutoTrigger}
+                onNewAddressChange={(nextVal, nextStatus) =>
+                  setForm(f => ({
+                    ...f,
+                    ho_khau_moi: nextVal,
+                    dia_chi_status: nextStatus || f.dia_chi_status,
+                  }))
+                }
+              />
             </div>
 
             {/* ── SECTION 2: Thông tin KTX ── */}
@@ -902,14 +996,14 @@ export default function RegisterPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3" suppressHydrationWarning>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" suppressHydrationWarning>
                 <div>
                   <label className={labelCls}>Dãy nhà <span className="text-dgr">*</span></label>
                   <select
                     value={isCustomDay ? '__other__' : form.day}
                     onChange={handleDaySelect}
                     disabled={!form.ktx && !isCustomKtx}
-                    className={`${inputCls} ${(!form.ktx && !isCustomKtx) ? 'opacity-60 cursor-not-allowed bg-muted/40' : ''}`}
+                    className={`${inputCls} min-h-[44px] ${(!form.ktx && !isCustomKtx) ? 'opacity-60 cursor-not-allowed bg-muted/40' : ''}`}
                     suppressHydrationWarning
                   >
                     <option value="">
@@ -938,7 +1032,7 @@ export default function RegisterPage() {
                     value={isCustomPhong ? '__other__' : form.phong_so}
                     onChange={handlePhongSelect}
                     disabled={(!form.day && !isCustomDay) || (!form.ktx && !isCustomKtx)}
-                    className={`${inputCls} ${((!form.day && !isCustomDay) || (!form.ktx && !isCustomKtx)) ? 'opacity-60 cursor-not-allowed bg-muted/40' : ''}`}
+                    className={`${inputCls} min-h-[44px] ${((!form.day && !isCustomDay) || (!form.ktx && !isCustomKtx)) ? 'opacity-60 cursor-not-allowed bg-muted/40' : ''}`}
                     suppressHydrationWarning
                   >
                     <option value="">
@@ -974,14 +1068,14 @@ export default function RegisterPage() {
                     value={form.giuong}
                     onChange={handleField('giuong')}
                     placeholder="1–20"
-                    className={inputCls}
+                    className={`${inputCls} min-h-[44px]`}
                     suppressHydrationWarning
                   />
                 </div>
               </div>
 
               {form.ktx && form.day && form.phong_so && (loadingBeds || (bedAvail && bedAvail.capacity > 0)) && (
-                <div className="rounded-xl bg-muted/40 border border-border px-3 py-2 text-xs space-y-1.5" suppressHydrationWarning>
+                <div className="rounded-xl bg-muted/40 border border-border px-3 py-2.5 text-xs space-y-2" suppressHydrationWarning>
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-muted-foreground font-medium">
                       Tình trạng Phòng {form.phong_so}:
@@ -1014,7 +1108,7 @@ export default function RegisterPage() {
                     );
                   })()}
                   {!loadingBeds && bedAvail && bedAvail.emptyBeds.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {bedAvail.emptyBeds.slice(0, 12).map(b => {
                         const selected = form.giuong.trim() === b;
                         return (
@@ -1022,7 +1116,7 @@ export default function RegisterPage() {
                             key={b}
                             type="button"
                             onClick={() => setForm(f => ({ ...f, giuong: b }))}
-                            className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                            className={`min-h-[40px] min-w-[52px] px-3 py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer ${
                               selected
                                 ? 'bg-primary text-primary-foreground border-primary'
                                 : 'bg-background text-foreground border-border hover:border-primary'

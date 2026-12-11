@@ -35,6 +35,8 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 import { toast } from 'sonner';
 import { syncBedForWorkerSave, normalizeBedLabel } from '@/lib/bedSync';
 import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bedReservations';
@@ -76,7 +78,22 @@ import {
 import { Worker } from '@/data/workers';
 import { suggestOptimalRooms } from '@/lib/smartRoomAssign';
 import { isDiningZoneLabel } from '@/lib/dayOrder';
-import { isMissingColumnError } from '@/lib/cccdHelpers';
+import {
+  isMissingColumnError,
+  VN_ETHNIC_GROUPS,
+  VN_NATIONALITIES,
+  CCCD_ISSUING_AUTHORITIES,
+  OCCUPATION_SUGGESTIONS,
+  suggestCccdExpiryDate,
+  suggestCccdIssuingAuthority,
+} from '@/lib/cccdHelpers';
+import ParallelAddressAssistant from '@/components/ParallelAddressAssistant';
+import {
+  embedAddress2025InNote,
+  extractAddress2025FromNote,
+  getEffectivePostMergerAddress,
+  type AddressStandardizationStatus,
+} from '@/lib/vnAddress2025';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function toValidWorkerUuid(candidate?: string | null): string {
@@ -106,6 +123,8 @@ interface WorkerRegistration {
   to_truong: string;
   sdt_to_truong: string;
   ho_khau_tinh: string;
+  ho_khau_moi?: string;
+  dia_chi_status?: AddressStandardizationStatus;
   ktx: string;
   day: string;
   phong_so: string;
@@ -181,10 +200,20 @@ function DetailModal({
     ho_va_ten: reg.ho_va_ten || '',
     ma_nv: reg.ma_nv || '',
     so_cccd: reg.so_cccd || '',
+    cmnd_cu: reg.cmnd_cu || '',
+    cccd_ngay_cap: reg.cccd_ngay_cap || '',
+    cccd_ngay_het_han: reg.cccd_ngay_het_han || '',
+    cccd_noi_cap: reg.cccd_noi_cap || '',
+    dan_toc: reg.dan_toc || 'Kinh',
+    quoc_tich: reg.quoc_tich || 'Việt Nam',
+    nghe_nghiep: reg.nghe_nghiep || '',
     so_dien_thoai: reg.so_dien_thoai || '',
     ngay_sinh: reg.ngay_sinh || '',
     gioi_tinh: reg.gioi_tinh || 'Nam',
-    ho_khau_tinh: reg.ho_khau_tinh || reg.que_quan || '',
+    que_quan: reg.que_quan || '',
+    ho_khau_tinh: reg.ho_khau_tinh || '',
+    ho_khau_moi: reg.ho_khau_moi || '',
+    dia_chi_status: (reg.dia_chi_status || 'chua_ra_soat') as AddressStandardizationStatus,
     don_vi: reg.don_vi || '',
     tieu_doan: reg.tieu_doan || '',
     to_truong: reg.to_truong || '',
@@ -194,6 +223,7 @@ function DetailModal({
     phong_so: reg.phong_so || '',
     giuong: reg.giuong || '',
     ngay_vao_ktx: reg.ngay_vao_ktx || '',
+    ngay_du_kien_ra: reg.ngay_du_kien_ra || '',
     ghi_chu: reg.ghi_chu || '',
   });
 
@@ -440,7 +470,10 @@ function DetailModal({
         ...reg,
         ...editForm,
         don_vi: finalUnit,
-        que_quan: editForm.ho_khau_tinh,
+        que_quan: editForm.que_quan.trim(),
+        ho_khau_tinh: editForm.ho_khau_tinh.trim(),
+        ho_khau_moi: editForm.ho_khau_moi.trim(),
+        dia_chi_status: editForm.dia_chi_status,
       },
       markTamTruRegistered ? 'registered' : 'unregistered'
     );
@@ -606,13 +639,148 @@ function DetailModal({
                   </select>
                 </div>
 
+                <div>
+                  <label className={labelCls}>Số CMND cũ (nếu có)</label>
+                  <input
+                    type="text"
+                    value={editForm.cmnd_cu}
+                    onChange={e => setEditForm(prev => ({ ...prev, cmnd_cu: e.target.value }))}
+                    placeholder="9 số cũ"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+
+                <div>
+                  <label className={labelCls}>Ngày cấp CCCD</label>
+                  <input
+                    type="text"
+                    value={editForm.cccd_ngay_cap}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setEditForm(prev => ({
+                        ...prev,
+                        cccd_ngay_cap: val,
+                        cccd_ngay_het_han: prev.cccd_ngay_het_han || suggestCccdExpiryDate(prev.ngay_sinh, val),
+                        cccd_noi_cap: prev.cccd_noi_cap || suggestCccdIssuingAuthority(val),
+                      }));
+                    }}
+                    placeholder="DD/MM/YYYY"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+
+                <div>
+                  <label className={labelCls}>Có giá trị đến</label>
+                  <input
+                    type="text"
+                    value={editForm.cccd_ngay_het_han}
+                    onChange={e => setEditForm(prev => ({ ...prev, cccd_ngay_het_han: e.target.value }))}
+                    placeholder="DD/MM/YYYY hoặc Không thời hạn"
+                    className={inputCls}
+                  />
+                </div>
+
+                <div>
+                  <label className={labelCls}>Nơi cấp CCCD</label>
+                  <input
+                    type="text"
+                    list="qr-modal-issuing-list"
+                    value={editForm.cccd_noi_cap}
+                    onChange={e => setEditForm(prev => ({ ...prev, cccd_noi_cap: e.target.value }))}
+                    placeholder="Cục Cảnh sát QLHC về TTXH"
+                    className={inputCls}
+                  />
+                  <datalist id="qr-modal-issuing-list">
+                    {CCCD_ISSUING_AUTHORITIES.map(a => <option key={a} value={a} />)}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className={labelCls}>Dân tộc</label>
+                  <input
+                    type="text"
+                    list="qr-modal-ethnic-list"
+                    value={editForm.dan_toc}
+                    onChange={e => setEditForm(prev => ({ ...prev, dan_toc: e.target.value }))}
+                    className={inputCls}
+                  />
+                  <datalist id="qr-modal-ethnic-list">
+                    {VN_ETHNIC_GROUPS.map(g => <option key={g} value={g} />)}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className={labelCls}>Quốc tịch</label>
+                  <input
+                    type="text"
+                    list="qr-modal-nat-list"
+                    value={editForm.quoc_tich}
+                    onChange={e => setEditForm(prev => ({ ...prev, quoc_tich: e.target.value }))}
+                    className={inputCls}
+                  />
+                  <datalist id="qr-modal-nat-list">
+                    {VN_NATIONALITIES.map(n => <option key={n} value={n} />)}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className={labelCls}>Nghề nghiệp</label>
+                  <input
+                    type="text"
+                    list="qr-modal-occ-list"
+                    value={editForm.nghe_nghiep}
+                    onChange={e => setEditForm(prev => ({ ...prev, nghe_nghiep: e.target.value }))}
+                    className={inputCls}
+                  />
+                  <datalist id="qr-modal-occ-list">
+                    {OCCUPATION_SUGGESTIONS.map(o => <option key={o} value={o} />)}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className={labelCls}>Dự kiến lưu trú đến</label>
+                  <input
+                    type="text"
+                    value={editForm.ngay_du_kien_ra}
+                    onChange={e => setEditForm(prev => ({ ...prev, ngay_du_kien_ra: e.target.value }))}
+                    placeholder="DD/MM/YYYY"
+                    className={inputCls}
+                  />
+                </div>
+
                 <div className="sm:col-span-2">
-                  <label className={labelCls}>Hộ khẩu thường trú / Tỉnh TP</label>
+                  <label className={labelCls}>Quê quán (theo CCCD gốc)</label>
+                  <input
+                    type="text"
+                    value={editForm.que_quan}
+                    onChange={e => setEditForm(prev => ({ ...prev, que_quan: e.target.value }))}
+                    placeholder="VD: Vĩnh Hòa Hưng Bắc, Gò Quao, Kiên Giang"
+                    className={inputCls}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Nơi thường trú (theo CCCD gốc)</label>
                   <input
                     type="text"
                     value={editForm.ho_khau_tinh}
                     onChange={e => setEditForm(prev => ({ ...prev, ho_khau_tinh: e.target.value }))}
                     className={inputCls}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <ParallelAddressAssistant
+                    compact
+                    oldAddress={editForm.ho_khau_tinh}
+                    newAddress={editForm.ho_khau_moi}
+                    onNewAddressChange={(nextVal, nextStatus) =>
+                      setEditForm(prev => ({
+                        ...prev,
+                        ho_khau_moi: nextVal,
+                        dia_chi_status: nextStatus || prev.dia_chi_status,
+                      }))
+                    }
                   />
                 </div>
 
@@ -949,6 +1117,38 @@ function DetailModal({
                 <span className="text-ic block">Đơn vị</span>
                 <p className="font-semibold mt-0.5">{reg.don_vi || '—'}</p>
               </div>
+              <div>
+                <span className="text-ic block">Ngày cấp / Hạn CCCD</span>
+                <p className="font-mono font-semibold mt-0.5">
+                  {reg.cccd_ngay_cap || '—'} · {reg.cccd_ngay_het_han || '—'}
+                </p>
+              </div>
+              <div>
+                <span className="text-ic block">Dân tộc / Quốc tịch</span>
+                <p className="font-semibold mt-0.5">
+                  {reg.dan_toc || 'Kinh'} · {reg.quoc_tich || 'Việt Nam'}
+                </p>
+              </div>
+              <div className="col-span-2">
+                <span className="text-ic block">Quê quán (theo CCCD)</span>
+                <p className="font-medium mt-0.5">{reg.que_quan || '—'}</p>
+              </div>
+              <div className="col-span-2">
+                <span className="text-ic block">Nơi thường trú (theo CCCD)</span>
+                <p className="font-medium mt-0.5">{reg.ho_khau_tinh || '—'}</p>
+              </div>
+              {(() => {
+                const pm = getEffectivePostMergerAddress(reg.ho_khau_tinh, reg.ho_khau_moi);
+                if (!pm.address) return null;
+                return (
+                  <div className="col-span-2">
+                    <span className="text-ic block">
+                      Địa chỉ sau sáp nhập (2025){pm.isAutoFallback ? ' · Gợi ý quy đổi 63→34 tỉnh' : ''}
+                    </span>
+                    <p className="font-semibold text-pri2 mt-0.5">{pm.address}</p>
+                  </div>
+                );
+              })()}
               <div className="col-span-2 pt-2 border-t border-bdr">
                 <span className="text-ic block">Vị trí phòng ở</span>
                 <p className="font-bold mt-0.5">
@@ -1325,7 +1525,15 @@ export default function QRPortalClient({
   const { currentUser, isAdmin, isSuperAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
   const { workers, refreshWorkers } = useWorkers();
+  const { selectedKtxScope } = useOperations();
+  const { openRoom360 } = useWorkspace();
   const supabase = useMemo(() => createClient(), []);
+
+  useEffect(() => {
+    setSelectedKtx(selectedKtxScope);
+    setSelectedDay('all');
+    setSelectedRoom('all');
+  }, [selectedKtxScope]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -1369,25 +1577,32 @@ export default function QRPortalClient({
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
-      const REG_COLS_EXT =
-        'id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ngay_sinh, que_quan, gioi_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ho_khau_tinh, ktx, day, phong_so, giuong, ngay_vao_ktx, cccd_image_url, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, nghe_nghiep, tam_tru_loai, ngay_du_kien_ra, status, reviewed_by, reviewed_at, ghi_chu, created_at';
       const REG_COLS_CORE =
         'id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ngay_sinh, que_quan, gioi_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ho_khau_tinh, ktx, day, phong_so, giuong, ngay_vao_ktx, cccd_image_url, status, reviewed_by, reviewed_at, ghi_chu, created_at';
+      const REG_COLS_EXT =
+        'id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ngay_sinh, que_quan, gioi_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ho_khau_tinh, ktx, day, phong_so, giuong, ngay_vao_ktx, cccd_image_url, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, nghe_nghiep, tam_tru_loai, ngay_du_kien_ra, status, reviewed_by, reviewed_at, ghi_chu, created_at';
+      const REG_COLS_FULL = `${REG_COLS_EXT}, ho_khau_moi, dia_chi_status`;
 
       const fetchRegs = async () => {
-        const primary = await supabase
+        const fullRes = await supabase
+          .from('worker_registrations')
+          .select(REG_COLS_FULL)
+          .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
+          .order('created_at', { ascending: false });
+        if (!fullRes.error || !isMissingColumnError(fullRes.error)) return fullRes;
+
+        const extRes = await supabase
           .from('worker_registrations')
           .select(REG_COLS_EXT)
           .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
           .order('created_at', { ascending: false });
-        if (primary.error && isMissingColumnError(primary.error)) {
-          return supabase
-            .from('worker_registrations')
-            .select(REG_COLS_CORE)
-            .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
-            .order('created_at', { ascending: false });
-        }
-        return primary;
+        if (!extRes.error || !isMissingColumnError(extRes.error)) return extRes;
+
+        return supabase
+          .from('worker_registrations')
+          .select(REG_COLS_CORE)
+          .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
+          .order('created_at', { ascending: false });
       };
 
       const [{ data, error }, tombstones] = await Promise.all([
@@ -1395,13 +1610,18 @@ export default function QRPortalClient({
         fetchAuthoritativeDeletedRegistrationTombstones(supabase, 48),
       ]);
       if (!error) {
-        const deduped = Array.from(
-          new Map(
-            ((data || []) as unknown as WorkerRegistration[])
-              .filter(r => !isRegistrationTombstoned(r.id, r.created_at, tombstones))
-              .map(r => [r.id, r])
-          ).values()
-        );
+        const hydrated = ((data || []) as unknown as WorkerRegistration[])
+          .filter(r => !isRegistrationTombstoned(r.id, r.created_at, tombstones))
+          .map(r => {
+            const { cleanNote, meta } = extractAddress2025FromNote(r.ghi_chu);
+            return {
+              ...r,
+              ghi_chu: cleanNote,
+              ho_khau_moi: r.ho_khau_moi || meta.hoKhauMoi || '',
+              dia_chi_status: r.dia_chi_status || meta.diaChiStatus,
+            };
+          });
+        const deduped = Array.from(new Map(hydrated.map(r => [r.id, r])).values());
         setRegistrations(deduped);
       }
     } catch (e: any) {
@@ -1581,6 +1801,16 @@ export default function QRPortalClient({
         }
       }
 
+      const cleanNote = extractAddress2025FromNote(regToApprove.ghi_chu).cleanNote;
+      const postMergerAddr = (regToApprove.ho_khau_moi || '').trim();
+      const postMergerStatus = regToApprove.dia_chi_status || (postMergerAddr ? 'da_chuan_hoa_day_du' : 'chua_ra_soat');
+      const noteWithEmbeddedAddr = postMergerAddr
+        ? embedAddress2025InNote(cleanNote, {
+            hoKhauMoi: postMergerAddr,
+            diaChiStatus: postMergerStatus,
+          })
+        : cleanNote;
+
       // 1. Insert/upsert into `workers` FIRST using valid UUID so registration is not marked approved if insert fails
       const baseWorkerPayload = {
         id: workerId,
@@ -1597,12 +1827,12 @@ export default function QRPortalClient({
         phong_so: roomVal,
         giuong: bedVal,
         cccd: regToApprove.so_cccd || '',
-        ho_khau_tinh: regToApprove.ho_khau_tinh || regToApprove.que_quan || '',
+        ho_khau_tinh: regToApprove.ho_khau_tinh || '',
         to_truong: regToApprove.to_truong || '',
         sdt_to_truong: regToApprove.sdt_to_truong || '',
         ngay_vao_ktx: regToApprove.ngay_vao_ktx || '',
         ngay_ra_ktx: '',
-        ghi_chu: regToApprove.ghi_chu || '',
+        ghi_chu: cleanNote,
         khoa_tra_cuu: `${ktxVal}|${dayVal}|${roomVal}`,
         avatar: regToApprove.cccd_image_url || '',
         tam_tru_status: tamTruStatus,
@@ -1644,11 +1874,37 @@ export default function QRPortalClient({
         if (!resObj.ok) {
           throw new Error(resObj.error || 'Duyệt hồ sơ đăng ký thất bại.');
         }
+        // Best-effort persist parallel 2025 address onto the newly approved worker
+        if (postMergerAddr) {
+          const { error: addrErr } = await supabase
+            .from('workers')
+            .update({ ho_khau_moi: postMergerAddr, dia_chi_status: postMergerStatus })
+            .eq('id', workerId);
+          if (addrErr && isMissingColumnError(addrErr)) {
+            await supabase
+              .from('workers')
+              .update({ ghi_chu: noteWithEmbeddedAddr })
+              .eq('id', workerId);
+          }
+        }
       } else {
         // Legacy fallback when Phase 3 SQL has not been executed yet
-        let { error: insertErr } = await supabase.from('workers').upsert(extendedWorkerPayload, { onConflict: 'id' });
+        const fullWorkerPayload = {
+          ...extendedWorkerPayload,
+          ho_khau_moi: postMergerAddr,
+          dia_chi_status: postMergerStatus,
+        };
+        let { error: insertErr } = await supabase.from('workers').upsert(fullWorkerPayload, { onConflict: 'id' });
         if (insertErr && isMissingColumnError(insertErr)) {
-          const fallback = await supabase.from('workers').upsert(baseWorkerPayload, { onConflict: 'id' });
+          const tier2 = await supabase
+            .from('workers')
+            .upsert({ ...extendedWorkerPayload, ghi_chu: noteWithEmbeddedAddr }, { onConflict: 'id' });
+          insertErr = tier2.error;
+        }
+        if (insertErr && isMissingColumnError(insertErr)) {
+          const fallback = await supabase
+            .from('workers')
+            .upsert({ ...baseWorkerPayload, ghi_chu: noteWithEmbeddedAddr }, { onConflict: 'id' });
           insertErr = fallback.error;
         }
 
@@ -1656,33 +1912,63 @@ export default function QRPortalClient({
           throw new Error(`Không thể thêm vào danh sách công nhân: ${insertErr.message}`);
         }
 
-        // 2. Mark registration as approved
-        const { error: updateErr } = await supabase
+        // 2. Mark registration as approved (preserving all edited CCCD & parallel address fields)
+        const regUpdateCore = {
+          ho_va_ten: regToApprove.ho_va_ten || '',
+          ma_nv: regToApprove.ma_nv || '',
+          so_cccd: regToApprove.so_cccd || '',
+          so_dien_thoai: regToApprove.so_dien_thoai || '',
+          ngay_sinh: regToApprove.ngay_sinh || '',
+          que_quan: regToApprove.que_quan || '',
+          gioi_tinh: regToApprove.gioi_tinh || '',
+          don_vi: regToApprove.don_vi || '',
+          tieu_doan: regToApprove.tieu_doan || '',
+          to_truong: regToApprove.to_truong || '',
+          sdt_to_truong: regToApprove.sdt_to_truong || '',
+          ho_khau_tinh: regToApprove.ho_khau_tinh || '',
+          ktx: ktxVal,
+          day: dayVal,
+          phong_so: roomVal,
+          giuong: bedVal,
+          ngay_vao_ktx: regToApprove.ngay_vao_ktx || '',
+          ghi_chu: cleanNote,
+          status: 'approved',
+          reviewed_by: currentUser?.id,
+          reviewed_at: nowStr,
+        };
+        const regUpdateExt = {
+          ...regUpdateCore,
+          cmnd_cu: regToApprove.cmnd_cu || '',
+          cccd_ngay_cap: regToApprove.cccd_ngay_cap || '',
+          cccd_ngay_het_han: regToApprove.cccd_ngay_het_han || '',
+          cccd_noi_cap: regToApprove.cccd_noi_cap || '',
+          dan_toc: regToApprove.dan_toc || 'Kinh',
+          quoc_tich: regToApprove.quoc_tich || 'Việt Nam',
+          nghe_nghiep: regToApprove.nghe_nghiep || '',
+          ngay_du_kien_ra: regToApprove.ngay_du_kien_ra || '',
+        };
+        let { error: updateErr } = await supabase
           .from('worker_registrations')
           .update({
-            ho_va_ten: regToApprove.ho_va_ten || '',
-            ma_nv: regToApprove.ma_nv || '',
-            so_cccd: regToApprove.so_cccd || '',
-            so_dien_thoai: regToApprove.so_dien_thoai || '',
-            ngay_sinh: regToApprove.ngay_sinh || '',
-            que_quan: regToApprove.que_quan || regToApprove.ho_khau_tinh || '',
-            gioi_tinh: regToApprove.gioi_tinh || '',
-            don_vi: regToApprove.don_vi || '',
-            tieu_doan: regToApprove.tieu_doan || '',
-            to_truong: regToApprove.to_truong || '',
-            sdt_to_truong: regToApprove.sdt_to_truong || '',
-            ho_khau_tinh: regToApprove.ho_khau_tinh || '',
-            ktx: ktxVal,
-            day: dayVal,
-            phong_so: roomVal,
-            giuong: bedVal,
-            ngay_vao_ktx: regToApprove.ngay_vao_ktx || '',
-            ghi_chu: regToApprove.ghi_chu || '',
-            status: 'approved',
-            reviewed_by: currentUser?.id,
-            reviewed_at: nowStr,
+            ...regUpdateExt,
+            ho_khau_moi: postMergerAddr,
+            dia_chi_status: postMergerStatus,
           })
           .eq('id', regToApprove.id);
+        if (updateErr && isMissingColumnError(updateErr)) {
+          const retryExt = await supabase
+            .from('worker_registrations')
+            .update({ ...regUpdateExt, ghi_chu: noteWithEmbeddedAddr })
+            .eq('id', regToApprove.id);
+          updateErr = retryExt.error;
+        }
+        if (updateErr && isMissingColumnError(updateErr)) {
+          const retryCore = await supabase
+            .from('worker_registrations')
+            .update({ ...regUpdateCore, ghi_chu: noteWithEmbeddedAddr })
+            .eq('id', regToApprove.id);
+          updateErr = retryCore.error;
+        }
 
         if (updateErr) throw new Error(updateErr.message);
 
@@ -2161,28 +2447,42 @@ export default function QRPortalClient({
     const rows = filtered.map((r, i) => {
       const roomNum = extractRoomNumber(r.phong_so) || r.phong_so;
       const bedNum = normalizeBedLabel(r.giuong) || r.giuong;
+      const postMerger = getEffectivePostMergerAddress(r.ho_khau_tinh, r.ho_khau_moi);
       return {
         STT: i + 1,
         'Họ và tên': r.ho_va_ten || '',
         'Mã NV': r.ma_nv || '',
         'Giới tính': r.gioi_tinh || '',
         'Ngày sinh': r.ngay_sinh || '',
+        'Dân tộc': r.dan_toc || 'Kinh',
+        'Quốc tịch': r.quoc_tich || 'Việt Nam',
         'Số CCCD': r.so_cccd || '',
+        'Số CMND cũ': r.cmnd_cu || '',
+        'Ngày cấp CCCD': r.cccd_ngay_cap || '',
+        'Có giá trị đến': r.cccd_ngay_het_han || '',
+        'Nơi cấp CCCD': r.cccd_noi_cap || '',
+        'Quê quán (theo CCCD)': r.que_quan || '',
+        'Nơi thường trú (theo CCCD)': r.ho_khau_tinh || '',
+        'Địa chỉ sau sáp nhập (2025)': postMerger.address || '',
+        'Nghề nghiệp': r.nghe_nghiep || '',
         'Số điện thoại': r.so_dien_thoai || '',
         'Đơn vị': r.don_vi || '',
         'Tiểu đoàn': r.tieu_doan || '',
+        'Tổ trưởng': r.to_truong || '',
+        'SĐT Tổ trưởng': r.sdt_to_truong || '',
         'Khu KTX': r.ktx || '',
         'Dãy nhà': r.day || '',
         'Phòng': roomNum ? `P.${roomNum}` : '',
         'Giường': bedNum ? `G.${bedNum}` : '',
         'Ngày vào KTX': r.ngay_vao_ktx || '',
+        'Dự kiến lưu trú đến': r.ngay_du_kien_ra || '',
         'Trạng thái': STATUS_CONFIG[r.status]?.label || r.status,
         'Thời gian gửi': new Date(r.created_at).toLocaleString('vi-VN'),
         'Ghi chú': r.ghi_chu || '',
       };
     });
     const ok = exportToExcel(rows, `HoSoDangKyCuTru_${getVNDateString()}.xlsx`, 'Đăng ký cư trú');
-    if (ok) toast.success(`Đã xuất ${rows.length} hồ sơ đăng ký ra Excel.`);
+    if (ok) toast.success(`Đã xuất ${rows.length} hồ sơ đăng ký (đủ trường CCCD & địa chỉ song song) ra Excel.`);
   };
 
   const counts = {
@@ -2671,49 +2971,55 @@ export default function QRPortalClient({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-bdr">
-                      <span className="text-[11px] text-mu font-tabular">
-                        {new Date(reg.created_at).toLocaleDateString('vi-VN')} · {new Date(reg.created_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
-                      </span>
+                    <div className="pt-2 border-t border-bdr space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-mu font-tabular">
+                        <span>
+                          {new Date(reg.created_at).toLocaleDateString('vi-VN')} · {new Date(reg.created_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                        {isDone && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(reg)}
+                            className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center border border-bdr text-dgr hover:border-dgr rounded-xl cursor-pointer"
+                            title="Xóa hồ sơ"
+                            aria-label="Xóa hồ sơ"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
 
-                      <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      <div className="flex items-center gap-2">
                         <button
+                          type="button"
                           onClick={() => setDetailReg(reg)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-bdr bg-surf text-tx hover:bg-act rounded-lg text-xs font-medium cursor-pointer"
+                          className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 border border-bdr bg-surf text-tx hover:bg-act rounded-xl text-xs font-semibold cursor-pointer"
                         >
-                          <Eye size={12} />
+                          <Eye size={13} />
                           <span>{reg.status === 'pending' ? 'Sửa' : 'Xem'}</span>
                         </button>
 
                         {reg.status === 'pending' && (
                           <>
                             <button
+                              type="button"
                               onClick={() => handleReject(reg.id)}
                               disabled={isProcessing}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-dgr text-dgr hover:bg-dgrbg rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+                              className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 border border-dgr text-dgr hover:bg-dgrbg rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
                             >
-                              {isProcessing ? <Loader2 size={12} className="animate-spin" /> : <XCircle size={12} />}
+                              {isProcessing ? <Loader2 size={13} className="animate-spin" /> : <XCircle size={14} />}
                               <span>Từ chối</span>
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleApprove(reg)}
                               disabled={isProcessing}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 bg-ok2 hover:opacity-90 text-ok2-fg rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
+                              className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-ok2 hover:opacity-90 text-ok2-fg rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
                             >
-                              {isProcessing ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
+                              {isProcessing ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={14} />}
                               <span>Duyệt</span>
                             </button>
                           </>
-                        )}
-
-                        {isDone && (
-                          <button
-                            onClick={() => setDeleteTarget(reg)}
-                            className="p-1.5 border border-bdr text-dgr hover:border-dgr rounded-lg cursor-pointer"
-                            title="Xóa hồ sơ"
-                          >
-                            <Trash2 size={13} />
-                          </button>
                         )}
                       </div>
                     </div>
@@ -2830,9 +3136,26 @@ export default function QRPortalClient({
                         <div className="font-bold text-xs text-tx">
                           {reg.ktx} · {reg.day}
                         </div>
-                        <div className="text-[11px] text-mu mt-0.5">
-                          {roomShort ? `P.${roomShort}` : '—'}{bedShort ? ` · G.${bedShort}` : ''}
-                        </div>
+                        {reg.ktx && reg.day && reg.phong_so ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const normR = normalizeRoomLabel(reg.phong_so);
+                              openRoom360(reg.ktx, reg.day, normR, {
+                                label: `${reg.day} · P.${roomShort || normR}`,
+                                sublabel: reg.ktx,
+                              });
+                            }}
+                            className="text-[11px] text-lnk hover:underline mt-0.5 text-left cursor-pointer"
+                            title="Mở ngăn kéo 360° xem sĩ số & giường trống phòng này trước khi duyệt"
+                          >
+                            {roomShort ? `P.${roomShort}` : '—'}{bedShort ? ` · G.${bedShort}` : ''}
+                          </button>
+                        ) : (
+                          <div className="text-[11px] text-mu mt-0.5">
+                            {roomShort ? `P.${roomShort}` : '—'}{bedShort ? ` · G.${bedShort}` : ''}
+                          </div>
+                        )}
                       </td>
 
                       {/* Cột 5: Ngày gửi */}

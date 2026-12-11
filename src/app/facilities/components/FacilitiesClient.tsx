@@ -6,6 +6,7 @@ import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
 import { toast } from 'sonner';
 import {
   Search, Edit2, Check, X, Plus, Loader2, BedDouble, Package, Fan,
@@ -820,9 +821,10 @@ export default function FacilitiesClient() {
   const { isAdmin, isTechnician, canDeleteAll, canWriteBlock, canAccessMaintenanceBlock, currentUser } = useAuth();
   const { addLog } = useAudit();
   const { workers, refreshWorkers } = useWorkers();
+  const { selectedKtxScope } = useOperations();
   const [rows, setRows] = useState<FacilityRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeKtx, setActiveKtx] = useState<string>('');
+  const [activeKtx, setActiveKtx] = useState<string>(() => (selectedKtxScope !== 'all' ? selectedKtxScope : ''));
 
   // Filters
   const [filterDay, setFilterDay] = useState<string>('');
@@ -831,6 +833,16 @@ export default function FacilitiesClient() {
   const [searchPhong, setSearchPhong] = useState('');
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [filterCapacityGap, setFilterCapacityGap] = useState<'all' | 'zero' | 'nonstandard'>('all');
+
+  const prevGlobalKtxRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevGlobalKtxRef.current === selectedKtxScope) return;
+    prevGlobalKtxRef.current = selectedKtxScope;
+    if (selectedKtxScope !== 'all') {
+      setActiveKtx(selectedKtxScope);
+      setFilterDay('');
+    }
+  }, [selectedKtxScope]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4348,9 +4360,9 @@ export default function FacilitiesClient() {
                                         disabled={reordering}
                                         onClick={() => handleMoveRoomToTop(row)}
                                         title="Đưa lên đầu dãy (#1)"
-                                        className="p-1.5 rounded-lg border border-bdr bg-surf text-pri hover:bg-act disabled:opacity-40"
+                                        className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl border border-bdr bg-surf text-pri hover:bg-act disabled:opacity-40 cursor-pointer"
                                       >
-                                        <ArrowUpToLine size={12} />
+                                        <ArrowUpToLine size={14} />
                                       </button>
                                     )}
                                     <button
@@ -4358,18 +4370,18 @@ export default function FacilitiesClient() {
                                       disabled={reordering || isFirst}
                                       onClick={() => handleMoveRoomStep(row, -1)}
                                       title="Di chuyển lên trên"
-                                      className="p-1.5 rounded-lg border border-bdr bg-surf text-tx hover:bg-act disabled:opacity-35"
+                                      className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl border border-bdr bg-surf text-tx hover:bg-act disabled:opacity-35 cursor-pointer"
                                     >
-                                      <ChevronUp size={12} />
+                                      <ChevronUp size={14} />
                                     </button>
                                     <button
                                       type="button"
                                       disabled={reordering || isLast}
                                       onClick={() => handleMoveRoomStep(row, 1)}
                                       title="Di chuyển xuống dưới"
-                                      className="p-1.5 rounded-lg border border-bdr bg-surf text-tx hover:bg-act disabled:opacity-35"
+                                      className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl border border-bdr bg-surf text-tx hover:bg-act disabled:opacity-35 cursor-pointer"
                                     >
-                                      <ChevronDown size={12} />
+                                      <ChevronDown size={14} />
                                     </button>
                                   </>
                                 );
@@ -4378,26 +4390,26 @@ export default function FacilitiesClient() {
                                 type="button"
                                 onClick={() => setCopyTemplateRow(row)}
                                 title="Chép cấu hình phòng mẫu này cho các phòng khác"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-pri hover:bg-act text-xs font-medium"
+                                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-bdr bg-surf text-pri hover:bg-act text-xs font-semibold cursor-pointer"
                               >
-                                <Copy size={12} />
+                                <Copy size={13} />
                                 <span>Chép mẫu</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => startEdit(row)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-tx hover:bg-act text-xs font-medium"
+                                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-bdr bg-surf text-tx hover:bg-act text-xs font-semibold cursor-pointer"
                               >
-                                <Edit2 size={12} />
+                                <Edit2 size={13} />
                                 <span>Sửa</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleRequestDelete(row)}
                                 disabled={checkingDeleteId === row.id}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr text-dgr hover:bg-dgrbg text-xs font-medium disabled:opacity-50"
+                                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-bdr text-dgr hover:bg-dgrbg text-xs font-semibold disabled:opacity-50 cursor-pointer"
                               >
-                                {checkingDeleteId === row.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                                {checkingDeleteId === row.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
                                 <span>Xóa</span>
                               </button>
                             </div>

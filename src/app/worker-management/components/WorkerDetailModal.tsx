@@ -26,10 +26,19 @@ import {
   Plus,
   Image as ImageIcon,
   MessageSquare,
+  ChevronUp,
+  ChevronDown,
+  Pin,
+  PinOff,
+  DoorOpen,
+  Wrench,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace, makeWorkerWorkspaceKey } from '@/context/WorkspaceContext';
+import { normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { escapeHtml, printHtmlViaIframe } from '@/lib/printHtml';
 import { exportToExcel } from '@/lib/exportExcel';
 import { normalizeBedLabel } from '@/lib/bedSync';
@@ -46,11 +55,13 @@ import {
 import { printDisciplineReportA4 } from '@/lib/disciplinePrint';
 import {
   TAM_TRU_TYPES,
+  getTamTruLoaiLabel,
   getDateExpiryStatus,
   getTodayDDMMYYYY,
   addMonthsToDateDDMMYYYY,
   type TamTruLoai,
 } from '@/lib/cccdHelpers';
+import { getEffectivePostMergerAddress } from '@/lib/vnAddress2025';
 
 interface Props {
   worker: Worker;
@@ -58,6 +69,9 @@ interface Props {
   onEdit: (w: Worker) => void;
   onDelete?: (w: Worker) => void;
   canEdit?: boolean;
+  onNavigatePrev?: () => void;
+  onNavigateNext?: () => void;
+  positionLabel?: string;
 }
 
 type ResidencyCategory = 'all' | 'transfer' | 'tam_tru' | 'tam_vang' | 'leave_restore';
@@ -180,9 +194,67 @@ function CompactField({
   );
 }
 
-export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete, canEdit = true }: Props) {
+export default function WorkerDetailModal({
+  worker: w,
+  onClose,
+  onEdit,
+  onDelete,
+  canEdit = true,
+  onNavigatePrev,
+  onNavigateNext,
+  positionLabel,
+}: Props) {
   const router = useRouter();
   const { updateTamTruStatus, updateTamTruDetails } = useWorkers();
+  const { activeTickets } = useOperations();
+  const { openRoom360, togglePin, isPinned, recordRecent } = useWorkspace();
+
+  const workspaceWorkerKey = useMemo(() => makeWorkerWorkspaceKey(w.id), [w.id]);
+  const workerPinned = isPinned(workspaceWorkerKey);
+
+  const workerLocSublabel = useMemo(
+    () =>
+      [
+        w.ktx,
+        w.day,
+        w.phongSo ? `P.${w.phongSo}` : '',
+        w.giuong ? `G${normalizeBedLabel(w.giuong)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ') || w.donVi || undefined,
+    [w.ktx, w.day, w.phongSo, w.giuong, w.donVi]
+  );
+
+  useEffect(() => {
+    recordRecent({
+      key: workspaceWorkerKey,
+      type: 'worker',
+      label: w.hoVaTen || 'Công nhân',
+      sublabel: workerLocSublabel,
+      workerId: w.id,
+    });
+  }, [workspaceWorkerKey, w.id, w.hoVaTen, workerLocSublabel, recordRecent]);
+
+  const roomActiveTickets = useMemo(() => {
+    if (!w.ktx || !w.day || !w.phongSo) return [];
+    const normR = normalizeRoomLabel(w.phongSo);
+    return activeTickets.filter(
+      t =>
+        t.ktx.trim() === w.ktx.trim() &&
+        t.day.trim() === w.day.trim() &&
+        normalizeRoomLabel(t.phong_so) === normR
+    );
+  }, [activeTickets, w.ktx, w.day, w.phongSo]);
+
+  const handleOpenRoom360 = () => {
+    if (!w.ktx || !w.day || !w.phongSo) return;
+    const normR = normalizeRoomLabel(w.phongSo);
+    onClose();
+    openRoom360(w.ktx, w.day, normR, {
+      label: `${w.day} · P.${normR}`,
+      sublabel: w.ktx,
+    });
+  };
 
   const [lazyAvatar, setLazyAvatar] = useState<string | undefined>(w.avatar);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
@@ -214,17 +286,36 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
     setShowTamTruQuickForm(false);
   }, [w.id, w.tamTruStatus, w.tamTruLoai, w.tamTruNgayDK, w.tamTruHetHan, w.tamTruMaHoSo]);
 
-  // Escape closes modal
+  // Escape closes drawer; ArrowUp / ArrowDown inspects previous / next worker
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (lightboxImage) setLightboxImage(null);
         else onClose();
+        return;
+      }
+      if (lightboxImage) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'ArrowUp' && onNavigatePrev) {
+        e.preventDefault();
+        onNavigatePrev();
+      } else if (e.key === 'ArrowDown' && onNavigateNext) {
+        e.preventDefault();
+        onNavigateNext();
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, lightboxImage]);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose, lightboxImage, onNavigatePrev, onNavigateNext]);
 
   // Lazy load avatar if omitted from list select
   useEffect(() => {
@@ -459,6 +550,10 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
     localTamTru === 'registered'
       ? getDateExpiryStatus(localTamTruHetHan, 15)
       : { state: 'unknown' as const, daysLeft: null, label: '' };
+  const postMergerAddr = useMemo(
+    () => getEffectivePostMergerAddress(w.hoKhauTinh, w.hoKhauMoi),
+    [w.hoKhauTinh, w.hoKhauMoi]
+  );
 
   const residencyCounts = useMemo(() => {
     let transfer = 0;
@@ -556,13 +651,19 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
       .join(' · ');
     const tamTruSummary =
       localTamTru === 'registered'
-        ? `Đã đăng ký${localTamTruHetHan ? ` (hạn ${localTamTruHetHan})` : ''}`
+        ? `Đã đăng ký (${getTamTruLoaiLabel(localTamTruLoai)})${localTamTruNgayDK ? ` · ĐK: ${localTamTruNgayDK}` : ''}${localTamTruHetHan ? ` · Hạn: ${localTamTruHetHan}` : ''}${localTamTruMaHoSo ? ` · Mã HS: ${localTamTruMaHoSo}` : ''}`
         : 'Chưa đăng ký';
     const text = [
       `Hồ sơ: ${w.hoVaTen}${w.maNV ? ` (${w.maNV})` : ''}`,
-      w.cccd ? `CCCD: ${w.cccd}` : '',
+      [w.ngaySinh ? `NS: ${formatShortDate(w.ngaySinh)}` : '', w.gioiTinh ? `GT: ${w.gioiTinh}` : '', `DT: ${(w.danToc || '').trim() || 'Kinh'}`, `QT: ${(w.quocTich || '').trim() || 'Việt Nam'}`].filter(Boolean).join(' · '),
+      w.cccd ? `CCCD: ${w.cccd}${w.cmndCu ? ` (CMND cũ: ${w.cmndCu})` : ''}` : '',
+      [w.cccdNgayCap ? `Ngày cấp: ${formatShortDate(w.cccdNgayCap)}` : '', w.cccdNgayHetHan ? `Hạn: ${formatShortDate(w.cccdNgayHetHan)}` : ''].filter(Boolean).join(' · '),
+      w.cccdNoiCap ? `Nơi cấp: ${w.cccdNoiCap}` : '',
       w.soDienThoai ? `SĐT: ${w.soDienThoai}` : '',
-      w.hoKhauTinh ? `Hộ khẩu: ${w.hoKhauTinh}` : '',
+      w.queQuan ? `Quê quán: ${w.queQuan}` : '',
+      w.hoKhauTinh ? `Thường trú (CCCD): ${w.hoKhauTinh}` : '',
+      postMergerAddr.address ? `Địa chỉ sau sáp nhập (2025): ${postMergerAddr.address}` : '',
+      w.ngheNghiep ? `Nghề nghiệp: ${w.ngheNghiep}` : '',
       w.donVi ? `Đơn vị: ${w.donVi}${w.tieuDoan ? ` · TD ${w.tieuDoan}` : ''}` : '',
       loc ? `Vị trí KTX: ${loc}` : '',
       `Tạm trú: ${tamTruSummary}`,
@@ -571,7 +672,7 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
       .join('\n');
     try {
       await navigator.clipboard.writeText(text);
-      toast.success('Đã sao chép tóm tắt hồ sơ (sẵn sàng dán Zalo).');
+      toast.success('Đã sao chép tóm tắt hồ sơ đầy đủ (sẵn sàng dán Zalo).');
     } catch {
       toast.error('Không thể sao chép.');
     }
@@ -580,16 +681,36 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
   const handlePrintProfile = () => {
     const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Phiếu hồ sơ - ${escapeHtml(
       w.hoVaTen
-    )}</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#111;font-size:13px}h1{font-size:18px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:14px}td{border:1px solid #cbd5e1;padding:7px 10px}td.lbl{width:28%;font-weight:700;background:#f8fafc}</style></head><body><h1>PHIẾU HỒ SƠ LƯU TRÚ CÔNG NHÂN</h1><p style="margin:0;color:#475569">Ký túc xá Phước Vĩnh Tây · Ngày in: ${escapeHtml(
+    )}</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#111;font-size:13px}h1{font-size:18px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:14px}td{border:1px solid #cbd5e1;padding:7px 10px}td.lbl{width:24%;font-weight:700;background:#f8fafc}</style></head><body><h1>PHIẾU HỒ SƠ LƯU TRÚ CÔNG NHÂN</h1><p style="margin:0;color:#475569">Ký túc xá Phước Vĩnh Tây · Ngày in: ${escapeHtml(
       getTodayDDMMYYYY()
     )}</p><table><tr><td class="lbl">Họ và tên</td><td>${escapeHtml(w.hoVaTen)}</td><td class="lbl">Mã nhân viên</td><td>${escapeHtml(
       w.maNV || 'Chờ mã'
-    )}</td></tr><tr><td class="lbl">Giới tính</td><td>${escapeHtml(w.gioiTinh || '—')}</td><td class="lbl">Ngày sinh</td><td>${escapeHtml(
-      w.ngaySinh || '—'
-    )}</td></tr><tr><td class="lbl">CCCD</td><td>${escapeHtml(w.cccd || '—')}</td><td class="lbl">Số điện thoại</td><td>${escapeHtml(
-      w.soDienThoai || '—'
-    )}</td></tr><tr><td class="lbl">Hộ khẩu / Địa chỉ</td><td colspan="3">${escapeHtml(
+    )}</td></tr><tr><td class="lbl">Ngày sinh</td><td>${escapeHtml(
+      formatShortDate(w.ngaySinh)
+    )}</td><td class="lbl">Giới tính</td><td>${escapeHtml(w.gioiTinh || '—')}</td></tr><tr><td class="lbl">Dân tộc</td><td>${escapeHtml(
+      (w.danToc || '').trim() || 'Kinh'
+    )}</td><td class="lbl">Quốc tịch</td><td>${escapeHtml(
+      (w.quocTich || '').trim() || 'Việt Nam'
+    )}</td></tr><tr><td class="lbl">Số CCCD / ĐDCN</td><td>${escapeHtml(
+      w.cccd || w.soCCCD || '—'
+    )}</td><td class="lbl">Số CMND cũ</td><td>${escapeHtml(
+      w.cmndCu || '—'
+    )}</td></tr><tr><td class="lbl">Ngày cấp CCCD</td><td>${escapeHtml(
+      formatShortDate(w.cccdNgayCap)
+    )}</td><td class="lbl">Có giá trị đến</td><td>${escapeHtml(
+      w.cccdNgayHetHan ? formatShortDate(w.cccdNgayHetHan) : '—'
+    )}</td></tr><tr><td class="lbl">Nơi cấp CCCD</td><td colspan="3">${escapeHtml(
+      w.cccdNoiCap || '—'
+    )}</td></tr><tr><td class="lbl">Quê quán (theo CCCD)</td><td colspan="3">${escapeHtml(
+      w.queQuan || '—'
+    )}</td></tr><tr><td class="lbl">Nơi thường trú (theo CCCD)</td><td colspan="3">${escapeHtml(
       w.hoKhauTinh || '—'
+    )}</td></tr><tr><td class="lbl">Địa chỉ sau sáp nhập (2025)</td><td colspan="3">${escapeHtml(
+      postMergerAddr.address || '—'
+    )}</td></tr><tr><td class="lbl">Số điện thoại</td><td>${escapeHtml(
+      w.soDienThoai || '—'
+    )}</td><td class="lbl">Nghề nghiệp</td><td>${escapeHtml(
+      w.ngheNghiep || '—'
     )}</td></tr><tr><td class="lbl">Vị trí KTX</td><td>${escapeHtml(
       [w.ktx, w.day, w.phongSo ? `Phòng ${w.phongSo}` : '', w.giuong ? `Giường ${normalizeBedLabel(w.giuong)}` : '']
         .filter(Boolean)
@@ -600,13 +721,17 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
       w.toTruong || '—'
     )}</td><td class="lbl">SĐT Tổ trưởng</td><td>${escapeHtml(w.sdtToTruong || '—')}</td></tr><tr><td class="lbl">Ngày vào KTX</td><td>${escapeHtml(
       formatShortDate(w.ngayVaoKTX)
-    )}</td><td class="lbl">Số ngày lưu trú</td><td>${stayDays} ngày</td></tr><tr><td class="lbl">Trạng thái tạm trú</td><td colspan="3">${
+    )}</td><td class="lbl">Số ngày lưu trú</td><td>${stayDays} ngày</td></tr><tr><td class="lbl">Loại hình &amp; Tạm trú</td><td colspan="3">${escapeHtml(
+      getTamTruLoaiLabel(localTamTruLoai)
+    )} · ${
       localTamTru === 'registered'
         ? `Đã đăng ký${localTamTruNgayDK ? ` (Ngày ĐK: ${escapeHtml(localTamTruNgayDK)})` : ''}${
             localTamTruHetHan ? ` · Hạn: ${escapeHtml(localTamTruHetHan)}` : ''
-          }`
+          }${localTamTruMaHoSo ? ` · Mã HS: ${escapeHtml(localTamTruMaHoSo)}` : ''}`
         : 'Chưa đăng ký'
-    }</td></tr></table></body></html>`;
+    }</td></tr>${
+      w.ghiChu ? `<tr><td class="lbl">Ghi chú</td><td colspan="3">${escapeHtml(w.ghiChu)}</td></tr>` : ''
+    }</table></body></html>`;
     printHtmlViaIframe(html);
   };
 
@@ -672,144 +797,252 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 modal-backdrop-scrim fade-in"
+      className="fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end modal-backdrop-scrim fade-in"
       onClick={onClose}
     >
       <div
         onClick={e => e.stopPropagation()}
-        className="surface-elevated rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] border border-bdr2 flex flex-col overflow-hidden modal-enter"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Hồ sơ công nhân ${w.hoVaTen}`}
+        className="w-full max-h-[92dvh] sm:max-h-full sm:max-w-2xl sm:h-full bg-surf border-t sm:border-t-0 sm:border-l border-bdr2 rounded-t-3xl sm:rounded-none shadow-2xl flex flex-col overflow-hidden sheet-enter-bottom"
       >
-        {/* Compact Modal Header (Inspired by Reference Image 1) */}
-        <div className="px-4 sm:px-6 py-4 border-b border-bdr bg-surf flex items-start justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3.5 min-w-0">
-            {lazyAvatar ? (
+        {/* Mobile Drag Handle */}
+        <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0 bg-surf">
+          <span className="w-10 h-1 rounded-full bg-bdr3" />
+        </div>
+
+        {/* Unified 2-Tier Drawer Header (Zero horizontal squashing on mobile) */}
+        <div className="px-4 sm:px-5 pt-2.5 sm:pt-3.5 pb-3 border-b border-bdr bg-surf space-y-2.5 shrink-0">
+          {/* Row 1: Avatar + Name/Meta (full breathing room) + ONLY Pin & Close on mobile */}
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              {lazyAvatar ? (
+                <button
+                  type="button"
+                  onClick={() => setLightboxImage({ url: lazyAvatar, title: w.hoVaTen })}
+                  className="w-11 h-11 rounded-xl overflow-hidden border border-bdr2 shrink-0 cursor-pointer"
+                  title="Xem ảnh lớn"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={lazyAvatar} alt={w.hoVaTen} className="w-full h-full object-cover" />
+                </button>
+              ) : (
+                <div className="w-11 h-11 rounded-xl bg-pri text-white font-extrabold text-lg flex items-center justify-center shrink-0">
+                  {initialLetter}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <h2 className="text-base sm:text-lg font-extrabold text-tx truncate leading-tight">
+                  {w.hoVaTen}
+                </h2>
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1 text-xs leading-snug">
+                  <span className={`font-semibold whitespace-nowrap ${profileComplete ? 'text-ok' : 'text-wn'}`}>
+                    {profileLabel}
+                  </span>
+                  {w.ktx && (
+                    <>
+                      <span className="text-ic" aria-hidden="true">·</span>
+                      <span className="font-semibold text-wn whitespace-nowrap">{w.ktx}</span>
+                    </>
+                  )}
+                  {w.day && (
+                    <>
+                      <span className="text-ic" aria-hidden="true">·</span>
+                      <span className="font-semibold text-lnk whitespace-nowrap">{w.day}</span>
+                    </>
+                  )}
+                  {w.phongSo && (
+                    <>
+                      <span className="text-ic" aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={handleOpenRoom360}
+                        className="font-semibold text-ok hover:underline cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                        title="Mở ngăn kéo 360° của phòng này"
+                      >
+                        <span>
+                          P.{w.phongSo}
+                          {w.giuong ? ` · G${normalizeBedLabel(w.giuong)}` : ''}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                  {w.gioiTinh && (
+                    <>
+                      <span className="text-ic" aria-hidden="true">·</span>
+                      <span className="font-semibold text-tx whitespace-nowrap">{w.gioiTinh}</span>
+                    </>
+                  )}
+                  {workerDisciplines.length > 0 && (
+                    <>
+                      <span className="text-ic" aria-hidden="true">·</span>
+                      <span className="font-bold text-dgr font-tabular whitespace-nowrap">
+                        {workerDisciplines.length} VP
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Controls: Mobile = ONLY Pin + Close; Desktop = Full inline bar */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(onNavigatePrev || onNavigateNext) && (
+                <div className="hidden sm:inline-flex items-center rounded-xl border border-bdr bg-bg overflow-hidden mr-0.5">
+                  <button
+                    type="button"
+                    onClick={onNavigatePrev}
+                    disabled={!onNavigatePrev}
+                    title="Công nhân trước (Phím ↑)"
+                    className="p-1.5 text-mu hover:text-tx hover:bg-act disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ChevronUp size={14} />
+                  </button>
+                  {positionLabel && (
+                    <span className="px-1.5 text-[10px] font-mono tabular-nums font-semibold text-mu border-x border-bdr select-none">
+                      {positionLabel}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onNavigateNext}
+                    disabled={!onNavigateNext}
+                    title="Công nhân tiếp theo (Phím ↓)"
+                    className="p-1.5 text-mu hover:text-tx hover:bg-act disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ChevronDown size={14} />
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={() => setLightboxImage({ url: lazyAvatar, title: w.hoVaTen })}
-                className="w-11 h-11 rounded-xl overflow-hidden border border-bdr2 shrink-0 cursor-pointer"
-                title="Xem ảnh lớn"
+                onClick={() =>
+                  togglePin({
+                    key: workspaceWorkerKey,
+                    type: 'worker',
+                    label: w.hoVaTen || 'Công nhân',
+                    sublabel: workerLocSublabel,
+                    workerId: w.id,
+                  })
+                }
+                title={workerPinned ? 'Bỏ ghim hồ sơ khỏi thanh đa nhiệm' : 'Ghim hồ sơ lên thanh đầu trang'}
+                className={`w-10 h-10 sm:w-auto sm:h-auto sm:p-2 inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                  workerPinned
+                    ? 'bg-pri/15 border-pri2/50 text-lnk'
+                    : 'bg-bg hover:bg-act border-bdr text-mu hover:text-tx'
+                }`}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={lazyAvatar} alt={w.hoVaTen} className="w-full h-full object-cover" />
+                {workerPinned ? <PinOff size={15} /> : <Pin size={15} />}
               </button>
-            ) : (
-              <div className="w-11 h-11 rounded-xl bg-pri text-white font-extrabold text-lg flex items-center justify-center shrink-0">
-                {initialLetter}
-              </div>
-            )}
-            <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-extrabold text-tx truncate leading-tight">
-                {w.hoVaTen}
-              </h2>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-xs">
-                <span className={`font-semibold ${profileComplete ? 'text-ok' : 'text-wn'}`}>
-                  {profileLabel}
-                </span>
-                {w.ktx && (
-                  <>
-                    <span className="text-ic" aria-hidden="true">·</span>
-                    <span className="font-semibold text-wn">{w.ktx}</span>
-                  </>
-                )}
-                {w.day && (
-                  <>
-                    <span className="text-ic" aria-hidden="true">·</span>
-                    <span className="font-semibold text-lnk">{w.day}</span>
-                  </>
-                )}
-                {w.phongSo && (
-                  <>
-                    <span className="text-ic" aria-hidden="true">·</span>
-                    <span className="font-semibold text-ok">
-                      Phòng {w.phongSo}
-                      {w.giuong ? ` · G${normalizeBedLabel(w.giuong)}` : ''}
-                    </span>
-                  </>
-                )}
-                {w.gioiTinh && (
-                  <>
-                    <span className="text-ic" aria-hidden="true">·</span>
-                    <span className="font-semibold text-tx">{w.gioiTinh}</span>
-                  </>
-                )}
-                {workerDisciplines.length > 0 && (
-                  <>
-                    <span className="text-ic" aria-hidden="true">·</span>
-                    <span className="font-bold text-dgr font-tabular">
-                      {workerDisciplines.length} biên bản kỷ luật
-                    </span>
-                  </>
-                )}
-              </div>
+
+              {/* Desktop-only quick icon actions (on mobile, cleanly labeled below / in footer) */}
+              <button
+                type="button"
+                onClick={handleCopyProfileCard}
+                title="Sao chép tóm tắt hồ sơ (Zalo)"
+                className="hidden sm:inline-flex items-center justify-center p-2 rounded-xl bg-bg hover:bg-act border border-bdr text-mu hover:text-tx transition-colors cursor-pointer"
+              >
+                <Copy size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintProfile}
+                title="In phiếu hồ sơ"
+                className="hidden sm:inline-flex items-center justify-center p-2 rounded-xl bg-bg hover:bg-act border border-bdr text-mu hover:text-tx transition-colors cursor-pointer"
+              >
+                <Printer size={14} />
+              </button>
+              {w.day && w.phongSo && (
+                <button
+                  type="button"
+                  onClick={handleOpenIn3D}
+                  title="Xem vị trí phòng trên Bản đồ 3D"
+                  className="hidden sm:inline-flex items-center justify-center p-2 rounded-xl bg-bg hover:bg-act border border-bdr text-lnk hover:text-pri transition-colors cursor-pointer"
+                >
+                  <Box size={14} />
+                </button>
+              )}
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => onEdit(w)}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity whitespace-nowrap cursor-pointer"
+                >
+                  <Pencil size={13} />
+                  <span>Sửa</span>
+                </button>
+              )}
+              {canEdit && onDelete && (
+                <button
+                  type="button"
+                  onClick={() => onDelete(w)}
+                  title="Chuyển ra / Nghỉ việc"
+                  className="hidden sm:inline-flex items-center justify-center p-2 rounded-xl bg-dgrbg hover:opacity-90 border border-dgr/30 text-dgr transition-opacity cursor-pointer"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Đóng"
+                className="w-10 h-10 sm:w-auto sm:h-auto sm:p-2 inline-flex items-center justify-center rounded-xl bg-bg hover:bg-act border border-bdr text-mu hover:text-tx transition-colors cursor-pointer"
+              >
+                <X size={17} />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Row 2 (Mobile only): Clean, labeled utility strip — zero mystery icons */}
+          <div className="sm:hidden flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-0.5">
             <button
               type="button"
               onClick={handleCopyProfileCard}
-              title="Sao chép tóm tắt hồ sơ (Zalo)"
-              className="p-2 rounded-xl bg-bg hover:bg-act border border-bdr text-mu hover:text-tx transition-colors cursor-pointer"
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-bg hover:bg-act border border-bdr text-xs font-semibold text-tx whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Copy size={14} />
+              <Copy size={13} className="text-mu" />
+              <span>Chép Zalo</span>
             </button>
             <button
               type="button"
               onClick={handlePrintProfile}
-              title="In phiếu hồ sơ"
-              className="p-2 rounded-xl bg-bg hover:bg-act border border-bdr text-mu hover:text-tx transition-colors cursor-pointer"
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-bg hover:bg-act border border-bdr text-xs font-semibold text-tx whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Printer size={14} />
+              <Printer size={13} className="text-mu" />
+              <span>In phiếu</span>
             </button>
             {w.day && w.phongSo && (
               <button
                 type="button"
                 onClick={handleOpenIn3D}
-                title="Xem vị trí phòng trên Bản đồ 3D"
-                className="p-2 rounded-xl bg-bg hover:bg-act border border-bdr text-lnk hover:text-pri transition-colors cursor-pointer"
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-bg hover:bg-act border border-bdr text-xs font-semibold text-lnk whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Box size={14} />
+                <Box size={13} />
+                <span>Xem 3D</span>
               </button>
             )}
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => onEdit(w)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity whitespace-nowrap cursor-pointer"
+            {w.soDienThoai && (
+              <a
+                href={`tel:${w.soDienThoai.replace(/\s+/g, '')}`}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-okbg/50 border border-ok2/35 text-xs font-bold text-ok whitespace-nowrap shrink-0"
               >
-                <Pencil size={13} />
-                <span className="hidden sm:inline">Sửa</span>
-              </button>
+                <Phone size={13} />
+                <span>Gọi điện</span>
+              </a>
             )}
-            {canEdit && onDelete && (
-              <button
-                type="button"
-                onClick={() => onDelete(w)}
-                title="Chuyển ra / Nghỉ việc"
-                className="p-2 rounded-xl bg-dgrbg hover:opacity-90 border border-dgr/30 text-dgr transition-opacity cursor-pointer"
-              >
-                <Trash2 size={14} />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Đóng"
-              className="p-2 rounded-xl bg-bg hover:bg-act border border-bdr text-mu hover:text-tx transition-colors cursor-pointer"
-            >
-              <X size={15} />
-            </button>
           </div>
         </div>
 
-        {/* 2-Column × 3-Row (6-Card) Single-Screen Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 bg-bg/50">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-stretch">
-            {/* CARD 1: THÔNG TIN CÁ NHÂN */}
+        {/* Slide-Over Scrollable Body */}
+        <div className="p-3.5 sm:p-5 overflow-y-auto flex-1 bg-bg/50">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
+            {/* CARD 1: THÔNG TIN CÁ NHÂN & CCCD (Chuẩn hiển thị theo thẻ CCCD Việt Nam) */}
             <section className="rounded-xl bg-surf border border-bdr p-4 flex flex-col gap-3">
               <div className="flex items-center gap-2 text-xs font-extrabold text-lnk tracking-wide">
                 <User size={14} />
-                <span>Thông tin cá nhân</span>
+                <span>Thông tin cá nhân &amp; CCCD</span>
               </div>
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                 <CompactField
@@ -818,8 +1051,6 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                   mono
                   copyable={Boolean(w.maNV)}
                 />
-                <CompactField label="Giới tính" value={w.gioiTinh || '—'} />
-                <CompactField label="Ngày sinh" value={formatShortDate(w.ngaySinh)} mono />
                 <CompactField
                   label="Số điện thoại"
                   value={w.soDienThoai}
@@ -828,20 +1059,39 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                   tel
                 />
                 <CompactField
-                  label="CCCD"
+                  label="Số CCCD / ĐDCN"
                   value={w.cccd || w.soCCCD}
                   mono
                   copyable
-                  colSpan2
+                />
+                <CompactField
+                  label="Số CMND cũ"
+                  value={w.cmndCu}
+                  mono
+                  copyable={Boolean(w.cmndCu)}
+                />
+                <CompactField label="Ngày sinh" value={formatShortDate(w.ngaySinh)} mono />
+                <CompactField label="Giới tính" value={w.gioiTinh || '—'} />
+                <CompactField label="Dân tộc" value={(w.danToc || '').trim() || 'Kinh'} />
+                <CompactField label="Quốc tịch" value={(w.quocTich || '').trim() || 'Việt Nam'} />
+                <CompactField
+                  label="Ngày cấp CCCD"
+                  value={formatShortDate(w.cccdNgayCap)}
+                  mono
+                />
+                <CompactField
+                  label="Có giá trị đến"
+                  value={w.cccdNgayHetHan ? formatShortDate(w.cccdNgayHetHan) : '—'}
+                  mono
                   subHint={
-                    w.cccdNgayHetHan
-                      ? `Hạn CCCD: ${w.cccdNgayHetHan}${
-                          cccdExpiryInfo.state === 'expired'
-                            ? ' (Đã hết hạn)'
-                            : cccdExpiryInfo.state === 'expiring'
-                            ? ` (Còn ${cccdExpiryInfo.daysLeft} ngày)`
-                            : ''
-                        }`
+                    w.cccdNgayHetHan && cccdExpiryInfo.state !== 'unknown'
+                      ? cccdExpiryInfo.state === 'expired'
+                        ? `Đã hết hạn (${Math.abs(cccdExpiryInfo.daysLeft ?? 0)} ngày)`
+                        : cccdExpiryInfo.state === 'expiring'
+                        ? `Sắp hết hạn (còn ${cccdExpiryInfo.daysLeft} ngày)`
+                        : cccdExpiryInfo.state === 'lifetime'
+                        ? 'Không thời hạn'
+                        : 'Còn hạn'
                       : undefined
                   }
                   subHintClass={
@@ -849,12 +1099,50 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                       ? 'text-dgr font-semibold'
                       : cccdExpiryInfo.state === 'expiring'
                       ? 'text-wn font-semibold'
+                      : cccdExpiryInfo.state === 'valid' || cccdExpiryInfo.state === 'lifetime'
+                      ? 'text-ok'
                       : 'text-mu'
                   }
                 />
                 <CompactField
-                  label="Hộ khẩu / Địa chỉ"
-                  value={w.hoKhauTinh || w.queQuan}
+                  label="Nơi cấp CCCD"
+                  value={w.cccdNoiCap}
+                  colSpan2
+                />
+                <CompactField
+                  label="Quê quán (theo CCCD)"
+                  value={w.queQuan}
+                  colSpan2
+                />
+                <CompactField
+                  label="Nơi thường trú (theo CCCD)"
+                  value={w.hoKhauTinh}
+                  copyable={Boolean(w.hoKhauTinh)}
+                  colSpan2
+                />
+                <CompactField
+                  label="Địa chỉ sau sáp nhập (2025)"
+                  value={postMergerAddr.address}
+                  copyable={Boolean(postMergerAddr.address)}
+                  colSpan2
+                  subHint={
+                    postMergerAddr.isSaved
+                      ? 'Đã chuẩn hóa song song theo NQ 202/2025/QH15'
+                      : postMergerAddr.isAutoFallback
+                      ? 'Tự quy đổi 63→34 tỉnh · Bấm Sửa để tra cứu xã/phường AI'
+                      : 'Chưa cập nhật địa chỉ sau sáp nhập'
+                  }
+                  subHintClass={
+                    postMergerAddr.isSaved
+                      ? 'text-ok'
+                      : postMergerAddr.isAutoFallback
+                      ? 'text-wn font-medium'
+                      : 'text-mu'
+                  }
+                />
+                <CompactField
+                  label="Nghề nghiệp / Lý do lưu trú"
+                  value={w.ngheNghiep}
                   colSpan2
                 />
               </div>
@@ -862,9 +1150,22 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
 
             {/* CARD 2: THÔNG TIN KTX */}
             <section className="rounded-xl bg-surf border border-bdr p-4 flex flex-col gap-3">
-              <div className="flex items-center gap-2 text-xs font-extrabold text-lnk tracking-wide">
-                <Building2 size={14} />
-                <span>Thông tin KTX</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-lnk tracking-wide">
+                  <Building2 size={14} />
+                  <span>Thông tin KTX</span>
+                </div>
+                {w.ktx && w.day && w.phongSo && (
+                  <button
+                    type="button"
+                    onClick={handleOpenRoom360}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-bg hover:bg-act border border-bdr2 text-[11px] font-semibold text-lnk transition-colors cursor-pointer whitespace-nowrap"
+                    title="Xem danh sách bạn cùng phòng, CSVC & phiếu bảo trì tại phòng này"
+                  >
+                    <DoorOpen size={11} />
+                    <span>Xem phòng 360°</span>
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                 <CompactField label="KTX" value={w.ktx} />
@@ -887,6 +1188,21 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                 />
                 <CompactField label="Số ngày lưu trú" value={`${stayDays} ngày`} mono />
               </div>
+              {roomActiveTickets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleOpenRoom360}
+                  className="mt-0.5 w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg tint-wn border border-wn/35 text-xs font-semibold text-wn hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <Wrench size={13} className="shrink-0" />
+                    <span className="truncate">
+                      Phòng đang có {roomActiveTickets.length} phiếu bảo trì CSVC mở
+                    </span>
+                  </span>
+                  <span className="text-[11px] underline shrink-0">Xem</span>
+                </button>
+              )}
             </section>
 
             {/* CARD 3: TỔ TRƯỞNG */}
@@ -945,6 +1261,10 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                   </p>
                 </div>
                 <CompactField
+                  label="Loại hình cư trú"
+                  value={getTamTruLoaiLabel(localTamTruLoai)}
+                />
+                <CompactField
                   label="Ngày khai báo tạm trú"
                   value={localTamTruNgayDK}
                   mono
@@ -967,6 +1287,12 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
                       ? 'text-wn font-semibold'
                       : undefined
                   }
+                />
+                <CompactField
+                  label="Mã hồ sơ DVC"
+                  value={localTamTruMaHoSo}
+                  mono
+                  copyable={Boolean(localTamTruMaHoSo)}
                 />
                 <CompactField
                   label="Tạm vắng / Dự kiến ra"
@@ -1333,6 +1659,32 @@ export default function WorkerDetailModal({ worker: w, onClose, onEdit, onDelete
             </section>
           </div>
         </div>
+
+        {/* Mobile Sticky Bottom Action Bar (Primary thumb-zone actions + safe-area) */}
+        {(canEdit || onNavigatePrev || onNavigateNext) && (
+          <div className="sm:hidden px-4 pt-3 pb-[calc(14px+env(safe-area-inset-bottom,0px))] border-t border-bdr bg-surf flex items-center gap-2 shrink-0">
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => onEdit(w)}
+                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity cursor-pointer"
+              >
+                <Pencil size={14} />
+                <span>Chỉnh sửa hồ sơ</span>
+              </button>
+            )}
+            {canEdit && onDelete && (
+              <button
+                type="button"
+                onClick={() => onDelete(w)}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-dgrbg border border-dgr/35 text-dgr text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 size={14} />
+                <span>Rời KTX</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Avatar Lightbox */}

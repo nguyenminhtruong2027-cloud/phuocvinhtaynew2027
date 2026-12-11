@@ -1,15 +1,17 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { useKtxStructure, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
 import { fetchWorkerHierarchy, naturalCompare } from '@/lib/workerHierarchy';
 import { getVNDateString } from '@/lib/vnDate';
-import { extractRoomNumber } from '@/lib/facilityCapacity';
+import { extractRoomNumber, formatRoomDisplay } from '@/lib/facilityCapacity';
+import { normalizeBedLabel } from '@/lib/bedSync';
+import CCCDScannerModal from '@/components/CCCDScannerModal';
+import { type DecodedCCCDData } from '@/lib/cccdQrDecoder';
 import {
   LogOut,
-  Building2,
   CheckCircle2,
   KeyRound,
   ArrowLeft,
@@ -17,13 +19,12 @@ import {
   AlertCircle,
   Loader2,
   Check,
-  ShieldCheck,
   Home,
   User,
   Users,
-  UserCheck,
-  Sparkles,
-  RefreshCw,
+  ScanLine,
+  Search,
+  X,
 } from 'lucide-react';
 
 interface RoomResident {
@@ -41,6 +42,42 @@ interface RoomResident {
 }
 
 const SLOW_OP_THRESHOLD_MS = 1000;
+const RECENT_CHECKOUT_STORAGE_KEY = 'ktx_recent_checkout_v1';
+const RECENT_CHECKOUT_TTL_MS = 6 * 60 * 60 * 1000;
+
+function hasLocalRecentCheckout(key: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const clean = key.replace(/\s+/g, '').toLowerCase();
+    if (!clean) return false;
+    const raw = window.localStorage.getItem(RECENT_CHECKOUT_STORAGE_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const ts = map[clean];
+    return typeof ts === 'number' && Date.now() - ts < RECENT_CHECKOUT_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function recordLocalRecentCheckout(keys: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(RECENT_CHECKOUT_STORAGE_KEY);
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+    const now = Date.now();
+    Object.keys(map).forEach(k => {
+      if (now - map[k] >= RECENT_CHECKOUT_TTL_MS) delete map[k];
+    });
+    keys.forEach(k => {
+      const clean = (k || '').replace(/\s+/g, '').toLowerCase();
+      if (clean) map[clean] = now;
+    });
+    window.localStorage.setItem(RECENT_CHECKOUT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function checkoutLog(
   level: 'info' | 'warn' | 'error',
@@ -91,10 +128,16 @@ export default function CheckoutPage() {
   const [isCustomPhong, setIsCustomPhong] = useState(false);
   const [customPhong, setCustomPhong] = useState('');
 
-  // Residents in selected room
+  // Residents in selected room + Quick CCCD/Ma NV lookup
   const [residents, setResidents] = useState<RoomResident[]>([]);
   const [loadingResidents, setLoadingResidents] = useState(false);
   const [selectedResidentId, setSelectedResidentId] = useState('');
+  const [showScanner, setShowScanner] = useState(false);
+  const [quickQuery, setQuickQuery] = useState('');
+  const [quickSearching, setQuickSearching] = useState(false);
+  const [quickMatches, setQuickMatches] = useState<RoomResident[]>([]);
+  const [quickNotice, setQuickNotice] = useState<string | null>(null);
+  const [quickMatchedResident, setQuickMatchedResident] = useState<RoomResident | null>(null);
 
   const [form, setForm] = useState({
     ho_va_ten: '',
@@ -116,12 +159,13 @@ export default function CheckoutPage() {
   const rpcLookupResidentsSupportedRef = useRef<boolean | null>(null);
   const residentReqSeqRef = useRef(0);
 
-  // Load hierarchy, URL prefill (?ktx=&day=&phong=), and initialize today's VN date
+  // Load hierarchy, URL prefill (?ktx=&day=&phong=&giuong=), and initialize today's VN date
   useEffect(() => {
     setIsMounted(true);
     let prefillKtx = '';
     let prefillDay = '';
     let prefillPhong = '';
+    let prefillGiuong = '';
     if (typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
@@ -129,6 +173,8 @@ export default function CheckoutPage() {
         prefillDay = normalizeDayLabel((params.get('day') || '').trim());
         const rawPhong = (params.get('phong') || params.get('room') || '').trim();
         prefillPhong = rawPhong ? (extractRoomNumber(rawPhong) || rawPhong) : '';
+        const rawGiuong = (params.get('giuong') || params.get('bed') || '').trim();
+        prefillGiuong = rawGiuong ? (normalizeBedLabel(rawGiuong) || rawGiuong) : '';
       } catch {
         // ignore invalid query params
       }
@@ -139,6 +185,7 @@ export default function CheckoutPage() {
       ...(prefillKtx ? { ktx: prefillKtx } : {}),
       ...(prefillDay ? { day: prefillDay } : {}),
       ...(prefillPhong ? { phong_so: prefillPhong } : {}),
+      ...(prefillGiuong ? { giuong: prefillGiuong } : {}),
     }));
 
     let active = true;
@@ -327,9 +374,9 @@ export default function CheckoutPage() {
           );
         }
 
-        // Prioritize active residents who have not checked out
-        const activeList = rows.filter((r: any) => !r.ngay_ra_ktx);
-        const listToUse = activeList.length > 0 ? activeList : rows;
+        // Only show active residents who have NOT checked out (prevent accidental selection of departed workers)
+        const activeList = rows.filter((r: any) => !String(r.ngay_ra_ktx || '').trim());
+        const listToUse = activeList;
 
         // Sort by bed number first (1, 2, 3...), then by name
         const sorted = (listToUse as RoomResident[]).sort((a, b) => {
@@ -464,15 +511,144 @@ export default function CheckoutPage() {
     setForm(f => ({ ...f, phong_so: val }));
   };
 
+  const applyMatchedResident = useCallback((resident: RoomResident) => {
+    const cleanMa = (resident.ma_nv || '').trim();
+    const cleanCccd = (resident.cccd || '').trim();
+    const codeValue = (cleanMa && cleanMa !== 'Chờ mã' && cleanMa !== '-') ? cleanMa : cleanCccd;
+    const phoneValue = (resident.so_dien_thoai && resident.so_dien_thoai !== '-') ? resident.so_dien_thoai : '';
+    const bedValue = resident.giuong
+      ? resident.giuong
+          .trim()
+          .replace(/^(?:giường|giuong|g[.\s]*)\s*/i, '')
+          .trim() || resident.giuong.trim()
+      : '';
+    const normKtx = normalizeKtxLabel((resident.ktx || '').trim());
+    const normDay = normalizeDayLabel((resident.day || '').trim());
+    const normPhong = resident.phong_so ? (extractRoomNumber(resident.phong_so) || resident.phong_so.trim()) : '';
+
+    setSelectedResidentId(resident.id);
+    setQuickMatchedResident(resident);
+    setIsCustomKtx(false);
+    setIsCustomDay(false);
+    setIsCustomPhong(false);
+    setForm(prev => ({
+      ...prev,
+      ktx: normKtx || prev.ktx,
+      day: normDay || prev.day,
+      phong_so: normPhong || prev.phong_so,
+      ho_va_ten: resident.ho_va_ten || prev.ho_va_ten,
+      ma_nv_or_cccd: codeValue || prev.ma_nv_or_cccd,
+      so_dien_thoai: phoneValue || prev.so_dien_thoai,
+      giuong: bedValue || '',
+    }));
+  }, []);
+
+  const lookupResidentByCode = useCallback(async (rawCode: string, scannedFallback?: Partial<DecodedCCCDData>) => {
+    const code = (rawCode || '').trim().replace(/\s+/g, '');
+    if (code.length < 3) {
+      setQuickNotice('Vui lòng nhập ít nhất 3 ký tự Số CCCD hoặc Mã nhân viên để tra cứu.');
+      return;
+    }
+    setQuickSearching(true);
+    setQuickNotice(null);
+    setQuickMatches([]);
+    setError(null);
+    try {
+      let matches: RoomResident[] = [];
+
+      // 1. Prefer SECURITY DEFINER RPC lookup_worker_qr
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('lookup_worker_qr', {
+        p_code: code,
+      });
+      if (!rpcErr && Array.isArray(rpcData) && rpcData.length > 0) {
+        matches = (rpcData as RoomResident[]).filter(r => !String(r.ngay_ra_ktx || '').trim());
+      }
+
+      // 2. Fallback direct query when RPC is missing or returned empty
+      if (matches.length === 0) {
+        const safeToken = code.replace(/[%_]/g, '');
+        const [{ data: byCccd }, { data: byMa }] = await Promise.all([
+          supabase
+            .from('workers')
+            .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so, giuong, don_vi, ngay_ra_ktx')
+            .ilike('cccd', `%${safeToken}%`)
+            .limit(8),
+          supabase
+            .from('workers')
+            .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so, giuong, don_vi, ngay_ra_ktx')
+            .ilike('ma_nv', `%${safeToken}%`)
+            .limit(8),
+        ]);
+        const mergedMap = new Map<string, RoomResident>();
+        [...(byCccd || []), ...(byMa || [])].forEach((r: any) => {
+          if (r?.id && !String(r.ngay_ra_ktx || '').trim()) {
+            mergedMap.set(String(r.id), r as RoomResident);
+          }
+        });
+        matches = Array.from(mergedMap.values());
+      }
+
+      if (matches.length === 1) {
+        applyMatchedResident(matches[0]);
+        setQuickNotice(
+          `Đã tìm thấy hồ sơ đang ở: ${matches[0].ho_va_ten} (${[
+            matches[0].ktx,
+            matches[0].day,
+            matches[0].phong_so ? formatRoomDisplay(matches[0].phong_so) : '',
+            matches[0].giuong ? `G.${normalizeBedLabel(matches[0].giuong) || matches[0].giuong}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}) — Đã tự động điền toàn bộ biểu mẫu!`
+        );
+      } else if (matches.length > 1) {
+        setQuickMatches(matches);
+        setQuickNotice(`Tìm thấy ${matches.length} hồ sơ phù hợp. Vui lòng chạm chọn đúng tên của bạn bên dưới.`);
+      } else {
+        if (scannedFallback) {
+          setForm(prev => ({
+            ...prev,
+            ho_va_ten: scannedFallback.hoVaTen || prev.ho_va_ten,
+            ma_nv_or_cccd: scannedFallback.cccd || prev.ma_nv_or_cccd,
+          }));
+          setQuickNotice(
+            `Đã đọc CCCD (${scannedFallback.hoVaTen || code}) nhưng chưa thấy trong danh sách đang ở. Đã điền sẵn Họ tên & CCCD — vui lòng chọn KTX/Dãy/Phòng bên dưới.`
+          );
+        } else {
+          setQuickNotice(
+            `Không tìm thấy công nhân đang lưu trú với mã "${code}". Bạn có thể kiểm tra lại hoặc chọn KTX → Dãy → Phòng bên dưới.`
+          );
+        }
+      }
+    } catch {
+      setQuickNotice('Không thể tra cứu nhanh lúc này. Vui lòng chọn KTX → Dãy → Phòng bên dưới.');
+    } finally {
+      setQuickSearching(false);
+    }
+  }, [supabase, applyMatchedResident]);
+
+  const handleCccdScanned = useCallback((parsed: Partial<DecodedCCCDData> | null) => {
+    setShowScanner(false);
+    if (!parsed) return;
+    if (parsed.cccd) {
+      setQuickQuery(parsed.cccd);
+      void lookupResidentByCode(parsed.cccd, parsed);
+    } else if (parsed.hoVaTen) {
+      setForm(prev => ({ ...prev, ho_va_ten: parsed.hoVaTen || prev.ho_va_ten }));
+      setQuickNotice('Đã đọc họ tên từ ảnh CCCD. Vui lòng kiểm tra thêm số CCCD hoặc chọn phòng bên dưới.');
+    }
+  }, [lookupResidentByCode]);
+
   // When a resident from the room is picked, automatically fill all worker fields
   const handleSelectResident = (workerId: string) => {
     setSelectedResidentId(workerId);
     if (!workerId || workerId === '__manual__') {
+      setQuickMatchedResident(null);
       checkoutLog('info', 'selectResident:manual_mode', { workerId });
       return;
     }
     const resident = residents.find(r => r.id === workerId);
     if (resident) {
+      setQuickMatchedResident(resident);
       const cleanMa = (resident.ma_nv || '').trim();
       const cleanCccd = (resident.cccd || '').trim();
       const codeValue = (cleanMa && cleanMa !== 'Chờ mã' && cleanMa !== '-') ? cleanMa : cleanCccd;
@@ -503,9 +679,12 @@ export default function CheckoutPage() {
 
   // Find currently selected resident object for highlight
   const selectedResident = useMemo(() => {
+    if (quickMatchedResident && (!selectedResidentId || selectedResidentId === quickMatchedResident.id)) {
+      return quickMatchedResident;
+    }
     if (!selectedResidentId || selectedResidentId === '__manual__') return null;
-    return residents.find(r => r.id === selectedResidentId) || null;
-  }, [selectedResidentId, residents]);
+    return residents.find(r => r.id === selectedResidentId) || quickMatchedResident || null;
+  }, [selectedResidentId, residents, quickMatchedResident]);
 
   // Hydration safety
   if (!isMounted) {
@@ -589,6 +768,61 @@ export default function CheckoutPage() {
         form.ban_giao_chia_khoa ? ' | Đã nộp chìa khóa' : ' | Chưa nộp chìa khóa'
       }${form.ban_giao_tai_san ? ' | Đã vệ sinh & bàn giao tài sản' : ''}`;
 
+      // Duplicate Pending Check-out Guard (Remote DB check + Local browser TTL guard)
+      const dedupeKeys = [
+        selectedResident?.id ? `wid:${selectedResident.id}` : '',
+        cccdValue ? `cccd:${cccdValue}` : '',
+        maNvValue ? `manv:${maNvValue}` : '',
+      ].filter(Boolean);
+
+      let checkedRemoteDup = false;
+      try {
+        const filters: string[] = [];
+        if (selectedResident?.id) filters.push(`worker_id.eq.${selectedResident.id}`);
+        if (cccdValue) filters.push(`so_cccd.eq.${cccdValue}`);
+        if (maNvValue) filters.push(`ma_nv.eq.${maNvValue}`);
+
+        if (filters.length > 0) {
+          const { data: pendingCheckouts, error: dupErr } = await supabase
+            .from('worker_registrations')
+            .select('id, ho_va_ten, ktx, day, phong_so, created_at, ghi_chu')
+            .eq('status', 'pending')
+            .like('ghi_chu', '[CHECKOUT]%')
+            .or(filters.join(','))
+            .limit(3);
+
+          if (!dupErr) {
+            checkedRemoteDup = true;
+            if (pendingCheckouts && pendingCheckouts.length > 0) {
+              const dup = pendingCheckouts[0];
+              const loc = [dup.ktx, dup.day, dup.phong_so ? formatRoomDisplay(dup.phong_so) : '']
+                .filter(Boolean)
+                .join(' · ');
+              const submittedTime = dup.created_at
+                ? new Date(dup.created_at).toLocaleString('vi-VN')
+                : '';
+              setError(
+                `Công nhân ${dup.ho_va_ten || form.ho_va_ten.trim()} đã có yêu cầu Check-out đang chờ Ban Quản Lý duyệt${
+                  loc ? ` (${loc})` : ''
+                }${submittedTime ? ` gửi lúc ${submittedTime}` : ''}. Vui lòng không gửi trùng lặp.`
+              );
+              setSubmitting(false);
+              return;
+            }
+          }
+        }
+      } catch {
+        // fallback to local check below
+      }
+
+      if (!checkedRemoteDup && dedupeKeys.some(k => hasLocalRecentCheckout(k))) {
+        setError(
+          `Yêu cầu Check-out cho ${form.ho_va_ten.trim()} vừa được gửi từ thiết bị này và đang chờ Ban Quản Lý phê duyệt. Vui lòng không gửi lại.`
+        );
+        setSubmitting(false);
+        return;
+      }
+
       checkoutLog('info', 'handleSubmit:insert_start', {
         worker_id: selectedResident?.id || null,
         ho_va_ten: form.ho_va_ten.trim(),
@@ -630,6 +864,8 @@ export default function CheckoutPage() {
         throw new Error(insertErr.message);
       }
 
+      recordLocalRecentCheckout(dedupeKeys);
+
       const totalMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tSubmit;
       checkoutLog(
         'info',
@@ -654,8 +890,14 @@ export default function CheckoutPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground py-8 px-4 sm:px-6" suppressHydrationWarning>
-      <div className="max-w-xl mx-auto space-y-6">
+    <div className="min-h-screen bg-background text-foreground py-6 sm:py-8 px-4 sm:px-6" suppressHydrationWarning>
+      {showScanner && (
+        <CCCDScannerModal
+          onScanned={handleCccdScanned}
+          onClose={() => setShowScanner(false)}
+        />
+      )}
+      <div className="max-w-xl mx-auto space-y-5 sm:space-y-6">
         {/* Navigation link */}
         <div>
           <Link
@@ -748,14 +990,120 @@ export default function CheckoutPage() {
               </div>
             )}
 
+            {/* ── BƯỚC NHANH: QUÉT CCCD HOẶC TRA CỨU TRỰC TIẾP ── */}
+            <div className="p-3.5 rounded-xl border border-primary/25 bg-primary/5 space-y-3" suppressHydrationWarning>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="space-y-0.5">
+                  <h3 className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-1.5">
+                    <ScanLine size={14} />
+                    <span>Điền siêu tốc bằng CCCD / Mã NV</span>
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Quét mã QR trên CCCD hoặc nhập CCCD/Mã NV để tự động điền KTX, Dãy, Phòng & Giường
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowScanner(true)}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer shadow-sm shrink-0"
+                >
+                  <ScanLine size={15} />
+                  <span>Quét QR CCCD</span>
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+                  <input
+                    type="text"
+                    value={quickQuery}
+                    onChange={e => setQuickQuery(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void lookupResidentByCode(quickQuery);
+                      }
+                    }}
+                    placeholder="Nhập Số CCCD (12 số) hoặc Mã nhân viên..."
+                    className="w-full min-h-[44px] bg-background border border-border rounded-xl pl-9 pr-8 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
+                    suppressHydrationWarning
+                  />
+                  {quickQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickQuery('');
+                        setQuickMatches([]);
+                        setQuickNotice(null);
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground cursor-pointer"
+                      aria-label="Xóa ô tìm kiếm"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void lookupResidentByCode(quickQuery)}
+                  disabled={quickSearching || quickQuery.trim().length < 3}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-primary/40 bg-background hover:bg-primary/10 text-primary font-semibold text-xs inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                >
+                  {quickSearching ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}
+                  <span>Tra cứu</span>
+                </button>
+              </div>
+
+              {quickNotice && (
+                <p className="text-xs text-foreground leading-relaxed bg-background/80 border border-border rounded-lg px-3 py-2">
+                  {quickNotice}
+                </p>
+              )}
+
+              {quickMatches.length > 1 && (
+                <div className="space-y-1.5">
+                  {quickMatches.map(m => {
+                    const isPicked = selectedResident?.id === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          applyMatchedResident(m);
+                          setQuickMatches([]);
+                          setQuickNotice(`Đã chọn ${m.ho_va_ten} — tự động điền đủ thông tin bên dưới.`);
+                        }}
+                        className={`w-full min-h-[48px] px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          isPicked
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-background border-border hover:border-primary/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold truncate">{m.ho_va_ten}</div>
+                          <div className="text-[11px] opacity-80 truncate">
+                            {[m.ktx, m.day, m.phong_so ? formatRoomDisplay(m.phong_so) : '', m.giuong ? `G.${normalizeBedLabel(m.giuong) || m.giuong}` : ''].filter(Boolean).join(' · ')}
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] shrink-0">
+                          {m.cccd || m.ma_nv || ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* ── BƯỚC 1: VỊ TRÍ PHÒNG Ở CẦN TRẢ (CASCADING KTX -> DÃY -> PHÒNG) ── */}
             <div className="space-y-3" suppressHydrationWarning>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
                   <Home size={14} className="text-rose-500" />
                   <span>1. Vị trí phòng ở cần trả</span>
                 </h3>
-                <span className="text-[11px] text-muted-foreground">Chọn phòng để hiện tên công nhân</span>
+                <span className="text-[11px] text-muted-foreground">Hoặc chọn thủ công theo phòng</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" suppressHydrationWarning>

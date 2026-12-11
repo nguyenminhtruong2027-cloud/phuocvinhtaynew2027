@@ -33,10 +33,13 @@ import {
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 const SOUND_PREF_KEY = 'ktx_urgent_sound_enabled';
+const GLOBAL_KTX_SCOPE_KEY = 'ktx_global_scope_v1';
 
 interface OperationsContextValue {
   loading: boolean;
   policy: OperationalPolicy;
+  selectedKtxScope: string;
+  setSelectedKtxScope: (ktx: string) => void;
   activeTickets: MaintenanceTicket[];
   pendingRegCount: number;
   pendingCheckoutCount: number;
@@ -67,6 +70,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
   const [loading, setLoading] = useState(false);
   const [policy, setPolicy] = useState<OperationalPolicy>(() => loadOperationalPolicy());
+  const [selectedKtxScope, setSelectedKtxScopeState] = useState<string>('all');
   const [activeTickets, setActiveTickets] = useState<MaintenanceTicket[]>([]);
   const [pendingRegCount, setPendingRegCount] = useState(0);
   const [pendingCheckoutCount, setPendingCheckoutCount] = useState(0);
@@ -86,6 +90,18 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         setSoundEnabled(false);
         soundEnabledRef.current = false;
       }
+      const savedScope = localStorage.getItem(GLOBAL_KTX_SCOPE_KEY);
+      if (savedScope && savedScope.trim()) {
+        setSelectedKtxScopeState(savedScope.trim());
+      }
+    } catch {}
+  }, []);
+
+  const setSelectedKtxScope = useCallback((ktx: string) => {
+    const clean = (ktx || 'all').trim() || 'all';
+    setSelectedKtxScopeState(clean);
+    try {
+      localStorage.setItem(GLOBAL_KTX_SCOPE_KEY, clean);
     } catch {}
   }, []);
 
@@ -298,6 +314,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     () => ({
       loading,
       policy,
+      selectedKtxScope,
+      setSelectedKtxScope,
       activeTickets,
       pendingRegCount,
       pendingCheckoutCount,
@@ -313,6 +331,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     [
       loading,
       policy,
+      selectedKtxScope,
+      setSelectedKtxScope,
       activeTickets,
       pendingRegCount,
       pendingCheckoutCount,
@@ -331,6 +351,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 const FALLBACK_OPS: OperationsContextValue = {
   loading: false,
   policy: DEFAULT_OPERATIONAL_POLICY,
+  selectedKtxScope: 'all',
+  setSelectedKtxScope: () => {},
   activeTickets: [],
   pendingRegCount: 0,
   pendingCheckoutCount: 0,

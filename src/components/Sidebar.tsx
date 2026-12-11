@@ -3,12 +3,15 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  LayoutDashboard, Users, ChevronLeft, ChevronRight, LogOut, BarChart2,
-  ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, Search, ArrowRightLeft
+  LayoutDashboard, Users, ChevronLeft, ChevronRight, ChevronDown, LogOut, BarChart2,
+  ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, Search, ArrowRightLeft,
+  Pin, Clock, User, Trash2, Check,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
+import { getUniqueKTX, compareKtxNames } from '@/data/workers';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
@@ -211,6 +214,8 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
 export default function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [mobileKtxOpen, setMobileKtxOpen] = useState(false);
+  const [mobileDockOpen, setMobileDockOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
   const { currentUser, isAdmin, isTechnician, signOut } = useAuth();
@@ -220,7 +225,27 @@ export default function Sidebar() {
     pendingQrCount,
     pendingMaintenanceCount,
     pendingHandoverCount,
+    selectedKtxScope,
+    setSelectedKtxScope,
   } = useOperations();
+  const {
+    pinnedItems,
+    recentItems,
+    openItem360,
+    unpinByKey,
+    clearRecent,
+  } = useWorkspace();
+
+  const ktxOptions = React.useMemo(() => {
+    const unique = getUniqueKTX(allWorkers || []);
+    return [...unique].sort(compareKtxNames);
+  }, [allWorkers]);
+
+  const effectiveKtxScope =
+    selectedKtxScope !== 'all' && ktxOptions.length > 0 && !ktxOptions.includes(selectedKtxScope)
+      ? 'all'
+      : selectedKtxScope;
+
   const unbeddedCount = React.useMemo(
     () =>
       (allWorkers || []).filter(
@@ -231,15 +256,21 @@ export default function Sidebar() {
 
   useEffect(() => {
     setMobileOpen(false);
+    setMobileKtxOpen(false);
+    setMobileDockOpen(false);
   }, [pathname]);
+
+  const anyMobileOverlay = mobileOpen || mobileKtxOpen || mobileDockOpen;
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && mobileOpen) {
+      if (e.key === 'Escape' && anyMobileOverlay) {
         setMobileOpen(false);
+        setMobileKtxOpen(false);
+        setMobileDockOpen(false);
       }
     };
-    if (mobileOpen) {
+    if (anyMobileOverlay) {
       document.body.style.overflow = 'hidden';
       window.addEventListener('keydown', handleKeyDown);
     } else {
@@ -249,7 +280,7 @@ export default function Sidebar() {
       document.body.style.overflow = '';
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [mobileOpen]);
+  }, [anyMobileOverlay]);
 
   const visibleNavItems = NAV_ITEMS.filter(item => {
     if (isTechnician) return TECHNICIAN_NAV_IDS.has(item.id);
@@ -309,31 +340,6 @@ export default function Sidebar() {
 
         {/* Navigation List */}
         <nav className="flex-1 px-2.5 pt-3 pb-4 flex flex-col gap-0.5 overflow-y-auto scrollbar-thin">
-          {/* Quick Command Palette + Notification Row */}
-          <div className={`mb-2.5 flex items-center gap-1.5 ${collapsed ? 'flex-col' : ''}`}>
-            <button
-              type="button"
-              onClick={openCommandPalette}
-              title="Tìm kiếm nhanh (Ctrl + K)"
-              className={`flex-1 flex items-center gap-2 px-2.5 py-2 rounded-xl bg-surf hover:bg-act border border-bdr2 text-xs text-mu hover:text-tx transition-colors cursor-pointer min-w-0 ${
-                collapsed ? 'w-full justify-center px-2' : ''
-              }`}
-              style={{ boxShadow: 'inset 0 1px 0 var(--specular)' }}
-            >
-              <Search size={14} className="text-lnk shrink-0" />
-              {!collapsed && (
-                <>
-                  <span className="flex-1 text-left truncate font-medium">Tìm nhanh...</span>
-                  <kbd className="px-1.5 py-0.5 rounded bg-act border border-bdr text-[10px] font-mono font-semibold text-ic shrink-0">
-                    ⌘K
-                  </kbd>
-                </>
-              )}
-            </button>
-            <div className={collapsed ? 'w-full' : 'shrink-0'}>
-              <NotificationCenter compact={!collapsed} collapsed={collapsed} />
-            </div>
-          </div>
 
           {groupedNavSections.map((section, idx) => (
             <div key={section.key} className={idx > 0 ? 'mt-3' : ''}>
@@ -439,58 +445,315 @@ export default function Sidebar() {
         </div>
       </aside>
 
-      {/* ── Mobile Top Bar ── */}
-      <header className="lg:hidden fixed top-0 left-0 right-0 z-40 bg-side border-b border-bdr flex items-center justify-between gap-2 px-3 h-14 shadow-md w-full max-w-full">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <button
-            onClick={() => setMobileOpen(true)}
-            className="p-1.5 -ml-1 rounded-xl text-nav hover:text-tx hover:bg-act transition-colors duration-100 focus:outline-none shrink-0"
-            aria-label="Mở menu điều hướng"
-            title="Mở menu"
+      {/* ── Mobile Top Bar (52px + safe-area-inset-top, đúng 5 điểm chạm >=44px thoáng) ── */}
+      <header className="lg:hidden fixed top-0 left-0 right-0 z-40 bg-side/95 backdrop-blur-md border-b border-bdr pt-[env(safe-area-inset-top,0px)] w-full max-w-full">
+        <div className="flex items-center justify-between gap-1.5 px-2 h-[52px]">
+          {/* Left: Menu + Global KTX Scope Trigger */}
+          <div className="flex items-center gap-1 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-tx hover:bg-act active:scale-95 transition-all shrink-0 cursor-pointer"
+              aria-label="Mở menu điều hướng"
+              title="Mở menu"
+            >
+              <Menu size={21} />
+            </button>
+
+            {!isTechnician && ktxOptions.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setMobileKtxOpen(true)}
+                className="flex items-center gap-1.5 min-h-[40px] max-w-[185px] px-2.5 rounded-xl bg-surf border border-bdr2 hover:bg-act active:scale-[0.98] transition-all min-w-0 cursor-pointer"
+                aria-label="Chọn phạm vi KTX toàn cục"
+              >
+                <Building2 size={15} className="text-lnk shrink-0" />
+                <span className="text-xs font-bold text-tx truncate">
+                  {effectiveKtxScope === 'all' ? 'Tất cả KTX' : effectiveKtxScope}
+                </span>
+                <ChevronDown size={13} className="text-mu shrink-0" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0 pl-0.5">
+                <CraftIconBadge icon={Building2} tone="blue" size="xs" interactive={false} />
+                <span className="font-extrabold text-xs text-tx tracking-tight truncate">
+                  KTX PVT
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Right: Pinned 360° Dock + Global Search + Notifications */}
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileDockOpen(true)}
+              className={`relative inline-flex items-center justify-center min-w-[44px] h-11 px-2 rounded-xl transition-colors active:scale-95 cursor-pointer ${
+                pinnedItems.length > 0
+                  ? 'text-lnk bg-bdg/55 border border-pri2/35'
+                  : 'text-nav hover:text-tx hover:bg-act'
+              }`}
+              aria-label="Mở Khay Ghim 360 độ"
+              title="Khay Ghim & Xem gần đây 360°"
+            >
+              <Pin size={17} />
+              {pinnedItems.length > 0 && (
+                <span className="ml-1 text-[11px] font-mono font-extrabold tabular-nums">
+                  {pinnedItems.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={openCommandPalette}
+              className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-tx hover:bg-act active:scale-95 transition-colors cursor-pointer"
+              title="Tìm nhanh toàn hệ thống"
+              aria-label="Tìm kiếm nhanh"
+            >
+              <Search size={18} />
+            </button>
+
+            <NotificationCenter compact />
+          </div>
+        </div>
+      </header>
+
+      {/* ── Mobile Bottom Sheet 1: Chọn Phạm vi KTX Toàn Cục ── */}
+      {mobileKtxOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex items-end modal-backdrop-scrim fade-in"
+          onClick={() => setMobileKtxOpen(false)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Chọn phạm vi KTX toàn cục"
+            className="w-full bg-surf border-t border-bdr2 rounded-t-3xl shadow-2xl sheet-enter-bottom pb-[calc(16px+env(safe-area-inset-bottom,0px))] max-h-[75dvh] flex flex-col overflow-hidden"
           >
-            <Menu size={21} className="text-tx" />
-          </button>
-          <div className="flex items-center gap-2 min-w-0">
-            <CraftIconBadge icon={Building2} tone="blue" size="xs" interactive={false} />
-            <div className="min-w-0">
-              <span className="font-extrabold text-xs text-tx tracking-tight block leading-tight truncate whitespace-nowrap">KÝ TÚC XÁ</span>
-              <span className="text-[10px] text-lnk font-semibold tracking-wide block leading-tight truncate whitespace-nowrap">PHƯỚC VĨNH TÂY</span>
+            <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+              <span className="w-10 h-1 rounded-full bg-bdr3" />
+            </div>
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-bdr shrink-0">
+              <div>
+                <h2 className="text-sm font-extrabold text-tx">Phạm vi KTX toàn hệ thống</h2>
+                <p className="text-[11px] text-mu mt-0.5">Đồng bộ tức thì cho cả 8 phân hệ quản lý</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileKtxOpen(false)}
+                className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-mu hover:text-tx hover:bg-act cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-3 space-y-2 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedKtxScope('all');
+                  setMobileKtxOpen(false);
+                }}
+                className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  effectiveKtxScope === 'all'
+                    ? 'bg-bdg/60 border-pri2/50 text-tx font-bold'
+                    : 'bg-bg/50 border-bdr text-nav hover:bg-act'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center shrink-0">
+                    <Building2 size={16} className="text-lnk" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-tx truncate">Tất cả khu KTX</p>
+                    <p className="text-[11px] text-mu">{ktxOptions.length} khu · {workerCount.toLocaleString('vi-VN')} công nhân</p>
+                  </div>
+                </div>
+                {effectiveKtxScope === 'all' && <Check size={18} className="text-lnk shrink-0" />}
+              </button>
+
+              {ktxOptions.map(ktx => {
+                const active = effectiveKtxScope === ktx;
+                const countInKtx = (allWorkers || []).filter(w => !w.ngayRaKTX && w.ktx === ktx).length;
+                return (
+                  <button
+                    key={ktx}
+                    type="button"
+                    onClick={() => {
+                      setSelectedKtxScope(ktx);
+                      setMobileKtxOpen(false);
+                    }}
+                    className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-bdg/60 border-pri2/50 text-tx font-bold'
+                        : 'bg-bg/50 border-bdr text-nav hover:bg-act'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center shrink-0">
+                        <Building2 size={16} className={active ? 'text-lnk' : 'text-mu'} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-tx truncate">{ktx}</p>
+                        <p className="text-[11px] text-mu font-tabular">{countInKtx.toLocaleString('vi-VN')} công nhân đang ở</p>
+                      </div>
+                    </div>
+                    {active && <Check size={18} className="text-lnk shrink-0" />}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
+      )}
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          <NotificationCenter compact />
-          <PWAInstallButton compact />
-          <button
-            type="button"
-            onClick={openCommandPalette}
-            className="p-1.5 rounded-xl text-nav hover:text-tx hover:bg-act transition-colors duration-100"
-            title="Tìm nhanh (Ctrl + K)"
-            aria-label="Tìm nhanh"
+      {/* ── Mobile Bottom Sheet 2: Khay Ghim & Xem Gần Đây 360° ── */}
+      {mobileDockOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex items-end modal-backdrop-scrim fade-in"
+          onClick={() => setMobileDockOpen(false)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Khay Ghim 360 độ"
+            className="w-full bg-surf border-t border-bdr2 rounded-t-3xl shadow-2xl sheet-enter-bottom pb-[calc(16px+env(safe-area-inset-bottom,0px))] max-h-[80dvh] flex flex-col overflow-hidden"
           >
-            <Search size={16} />
-          </button>
-          <ThemeSwitcher compact />
-          {!isTechnician && (
-            <button
-              onClick={refreshWorkers}
-              disabled={refreshing}
-              className="p-1.5 rounded-xl text-nav hover:text-tx hover:bg-act transition-colors duration-100 disabled:opacity-50"
-              title="Tải lại dữ liệu"
-            >
-              <RefreshCw size={16} className={refreshing ? 'animate-spin text-pri2' : ''} />
-            </button>
-          )}
-          <Link
-            href="/profile"
-            title="Hồ sơ cá nhân"
-            className={`w-7 h-7 ml-0.5 rounded-lg flex items-center justify-center text-white text-xs font-bold shadow-sm active:scale-95 transition-transform shrink-0 ${avatarColor}`}
-          >
-            {avatarInitial}
-          </Link>
+            <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+              <span className="w-10 h-1 rounded-full bg-bdr3" />
+            </div>
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-bdr shrink-0">
+              <div>
+                <h2 className="text-sm font-extrabold text-tx">Khay Đa nhiệm 360°</h2>
+                <p className="text-[11px] text-mu mt-0.5">Mở lại nhanh Công nhân &amp; Phòng đang theo dõi</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileDockOpen(false)}
+                className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-mu hover:text-tx hover:bg-act cursor-pointer"
+                aria-label="Đóng khay ghim"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-3.5 space-y-4 overflow-y-auto">
+              {/* Đã ghim */}
+              <div>
+                <div className="flex items-center justify-between mb-2 px-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
+                    <Pin size={12} className="text-lnk" />
+                    Đã ghim ({pinnedItems.length})
+                  </span>
+                </div>
+                {pinnedItems.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-bdr2 bg-bg/40 p-4 text-center">
+                    <p className="text-xs font-semibold text-tx">Chưa có hồ sơ nào được ghim</p>
+                    <p className="text-[11px] text-mu mt-1">
+                      Bấm biểu tượng Ghim trong Ngăn kéo 360° để giữ lại Công nhân hoặc Phòng đang xử lý.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {pinnedItems.map(item => (
+                      <div
+                        key={item.key}
+                        className="flex items-center gap-2 p-2 rounded-2xl border border-bdr bg-bg/60"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileDockOpen(false);
+                            openItem360(item);
+                          }}
+                          className="flex-1 min-w-0 min-h-[44px] flex items-center gap-3 px-2 text-left cursor-pointer"
+                        >
+                          <span
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                              item.type === 'worker' ? 'bg-bdg text-lnk' : 'bg-okbg text-ok'
+                            }`}
+                          >
+                            {item.type === 'worker' ? <User size={16} /> : <Building2 size={16} />}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-tx truncate">{item.label}</p>
+                            {item.sublabel && (
+                              <p className="text-[11px] text-mu truncate">{item.sublabel}</p>
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => unpinByKey(item.key)}
+                          className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-mu hover:text-dgr hover:bg-dgrbg/40 shrink-0 cursor-pointer"
+                          aria-label={`Bỏ ghim ${item.label}`}
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Xem gần đây */}
+              <div>
+                <div className="flex items-center justify-between mb-2 px-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
+                    <Clock size={12} />
+                    Xem gần đây ({recentItems.length})
+                  </span>
+                  {recentItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearRecent}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-mu hover:text-dgr px-2 py-1 rounded-lg cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                      <span>Xóa</span>
+                    </button>
+                  )}
+                </div>
+                {recentItems.length === 0 ? (
+                  <p className="text-xs text-mu px-1">Chưa có lịch sử xem gần đây.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {recentItems.map(item => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => {
+                          setMobileDockOpen(false);
+                          openItem360(item);
+                        }}
+                        className="w-full min-h-[48px] flex items-center gap-3 px-3 py-2 rounded-2xl border border-bdr bg-bg/40 hover:bg-act text-left cursor-pointer"
+                      >
+                        <span
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                            item.type === 'worker' ? 'bg-bdg/80 text-lnk' : 'bg-okbg/80 text-ok'
+                          }`}
+                        >
+                          {item.type === 'worker' ? <User size={15} /> : <Building2 size={15} />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-tx truncate">{item.label}</p>
+                          {item.sublabel && (
+                            <p className="text-[11px] text-mu truncate">{item.sublabel}</p>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
-      </header>
+      )}
 
       {/* ── Mobile Slide-Over Drawer (Zero-lag CSS animated) ── */}
       {mobileOpen && (
@@ -502,9 +765,9 @@ export default function Sidebar() {
           />
 
           <div
-            className="fixed inset-y-0 left-0 w-80 max-w-[85vw] bg-side border-r border-bdr shadow-2xl flex flex-col z-50 animate-slide-in-left"
+            className="fixed inset-y-0 left-0 w-80 max-w-[86vw] bg-side border-r border-bdr shadow-2xl flex flex-col z-50 animate-slide-in-left pt-[env(safe-area-inset-top,0px)]"
           >
-              <div className="flex items-center justify-between px-4 py-4 border-b border-bdr bg-surf/60">
+              <div className="flex items-center justify-between px-4 py-3.5 border-b border-bdr bg-surf/60 shrink-0">
                 <div className="flex items-center gap-2.5">
                   <CraftIconBadge icon={Building2} badgeIcon={ShieldCheck} tone="blue" size="sm" interactive={false} />
                   <div>
@@ -513,8 +776,9 @@ export default function Sidebar() {
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setMobileOpen(false)}
-                  className="p-2 rounded-xl text-mu hover:text-tx hover:bg-act transition-colors duration-100"
+                  className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer"
                   aria-label="Đóng menu"
                   title="Đóng menu"
                 >
@@ -547,13 +811,18 @@ export default function Sidebar() {
                   </div>
                 ))}
 
-                <div className="pt-3 border-t border-bdr space-y-1">
+                <div className="pt-3 border-t border-bdr space-y-1.5">
+                  <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-surf/60 border border-bdr">
+                    <span className="text-xs font-semibold text-nav">Giao diện Sáng / Tối</span>
+                    <ThemeSwitcher compact />
+                  </div>
                   <PWAInstallButton />
                   {!isTechnician && (
                     <button
+                      type="button"
                       onClick={() => { refreshWorkers(); setMobileOpen(false); }}
                       disabled={refreshing}
-                      className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-nav hover:bg-act hover:text-tx transition-colors duration-100 disabled:opacity-60 text-sm font-semibold"
+                      className="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-nav hover:bg-act hover:text-tx transition-colors duration-100 disabled:opacity-60 text-sm font-semibold cursor-pointer"
                     >
                       <RefreshCw size={17} className={refreshing ? 'animate-spin text-pri2' : ''} />
                       <span>{refreshing ? 'Đang đồng bộ...' : 'Đồng bộ dữ liệu'}</span>
@@ -562,11 +831,11 @@ export default function Sidebar() {
                 </div>
               </div>
 
-              <div className="p-3 border-t border-bdr bg-surf/60">
+              <div className="p-3 pb-[calc(12px+env(safe-area-inset-bottom,0px))] border-t border-bdr bg-surf/60 shrink-0">
                 <Link
                   href="/profile"
                   onClick={() => setMobileOpen(false)}
-                  className="px-3 py-2.5 flex items-center gap-3 bg-act border border-bdr2 hover:border-pri2/40 rounded-xl mb-2 transition-colors"
+                  className="px-3 py-2.5 min-h-[52px] flex items-center gap-3 bg-act border border-bdr2 hover:border-pri2/40 rounded-xl mb-2 transition-colors"
                 >
                   <div className={`w-9 h-9 rounded-lg flex items-center justify-center text-white text-sm font-bold flex-shrink-0 ${avatarColor}`}>
                     {avatarInitial}
@@ -577,8 +846,9 @@ export default function Sidebar() {
                   </div>
                 </Link>
                 <button
+                  type="button"
                   onClick={handleLogout}
-                  className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-dgr bg-dgrbg hover:opacity-90 border border-dgr/25 transition-colors duration-100 text-sm font-bold"
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-dgr bg-dgrbg hover:opacity-90 border border-dgr/25 transition-colors duration-100 text-sm font-bold cursor-pointer"
                 >
                   <LogOut size={16} />
                   <span>Đăng xuất tài khoản</span>

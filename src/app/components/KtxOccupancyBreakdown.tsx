@@ -72,30 +72,32 @@ export default function KtxOccupancyBreakdown({
   return (
     <div className="space-y-4">
       {/* Section Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <Building2 size={16} className="text-pri2 shrink-0" />
-          <h2 className="text-sm sm:text-base font-bold text-tx tracking-tight">
-            Công Suất KTX &amp; Phân Bổ Dãy Nhà
-          </h2>
-          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-act border border-bdr text-mu">
-            {capacityMode === 'design' ? 'Theo định mức 20 chỗ/phòng' : 'Theo giường thực tế CSVC'}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <Building2 size={16} className="text-pri2 shrink-0" />
+            <h2 className="text-sm sm:text-base font-bold text-tx tracking-tight">
+              Công Suất KTX &amp; Phân Bổ Dãy Nhà
+            </h2>
+          </div>
+          <span className="text-[11px] font-semibold text-mu whitespace-nowrap">
+            {capacityMode === 'design' ? 'Định mức 20 chỗ/phòng' : 'Giường thực tế CSVC'}
           </span>
         </div>
-        <div className="flex items-center gap-2 text-xs text-mu font-tabular flex-wrap">
-          <span>{safeItems.length} KTX</span>
+        <div className="flex items-center gap-x-2 gap-y-0.5 text-xs text-mu font-tabular flex-wrap">
+          <span className="whitespace-nowrap">{safeItems.length} KTX</span>
           <span aria-hidden="true">·</span>
-          <span>{totalRooms.toLocaleString('vi-VN')} phòng</span>
+          <span className="whitespace-nowrap">{totalRooms.toLocaleString('vi-VN')} phòng</span>
           {totalUninstalled > 0 && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="font-semibold text-wn">
+              <span className="font-semibold text-wn whitespace-nowrap">
                 {totalUninstalled}P chưa lắp giường
               </span>
             </>
           )}
           <span aria-hidden="true">·</span>
-          <span className="font-semibold text-tx">
+          <span className="font-semibold text-tx whitespace-nowrap">
             Trống {totalVacant.toLocaleString('vi-VN')} chỗ
           </span>
         </div>
@@ -201,7 +203,7 @@ export default function KtxOccupancyBreakdown({
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
             {safeBuildings.map((b) => {
               const pct = Math.round((Number(b.fillRate) || 0) * 100);
               const tone = getFillTone(b.fillRate);
@@ -214,13 +216,13 @@ export default function KtxOccupancyBreakdown({
                   key={`${b.ktx}||${b.building}`}
                   type="button"
                   onClick={() => onSelectBuilding?.(b.ktx, b.building)}
-                  className="group/day rounded-xl border border-bdr bg-surf hover:bg-act hover:border-pri2/50 px-3 py-2.5 text-left transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-pri2/50"
+                  className="group/day rounded-xl border border-bdr bg-surf hover:bg-act hover:border-pri2/50 px-3 py-2.5 text-left transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-pri2/50 min-w-0"
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="text-xs font-bold text-tx truncate">
                       {showKtxPrefix ? `${b.ktx} · ${b.building}` : b.building}
                     </span>
-                    <div className="flex items-center gap-1 shrink-0 font-tabular">
+                    <div className="flex items-center gap-1 shrink-0 font-mono tabular-nums">
                       <span className={`text-[11px] font-bold ${tone.text}`}>{pct}%</span>
                       {onSelectBuilding && (
                         <ChevronRight
@@ -238,20 +240,30 @@ export default function KtxOccupancyBreakdown({
                     />
                   </div>
 
-                  <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-mu font-tabular">
-                    <span className="truncate">
+                  <div className="mt-2 flex items-center justify-between gap-1.5 text-[11px] text-mu font-mono tabular-nums">
+                    <span className="whitespace-nowrap">
                       {b.occupied}/{b.capacity} chỗ
                     </span>
-                    <span className="font-semibold text-tx shrink-0">
+                    <span className="font-semibold text-tx whitespace-nowrap shrink-0">
                       Trống {b.vacant}
                     </span>
                   </div>
-                  <div className="mt-0.5 text-[10px] text-mu font-tabular truncate">
-                    {b.rooms}P · {readyEmpty} trống sẵn
+                  <div className="mt-1 text-[10.5px] text-mu font-tabular flex items-center flex-wrap gap-x-1">
+                    <span className="whitespace-nowrap">{b.rooms}P</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">{readyEmpty} trống sẵn</span>
                     {uninstalled > 0 ? (
-                      <span className="text-wn font-semibold"> · {uninstalled}P 0G</span>
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-wn font-semibold whitespace-nowrap">{uninstalled}P 0G</span>
+                      </>
                     ) : null}
-                    {b.overflow > 0 ? ` · vượt ${b.overflow}` : ''}
+                    {b.overflow > 0 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-dgr font-semibold whitespace-nowrap">vượt {b.overflow}</span>
+                      </>
+                    ) : null}
                   </div>
                 </button>
               );

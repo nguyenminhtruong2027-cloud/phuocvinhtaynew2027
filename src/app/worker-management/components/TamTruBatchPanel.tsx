@@ -9,6 +9,7 @@ import {
   FileCheck,
   History,
   Loader2,
+  MapPin,
   Send,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -19,7 +20,8 @@ import {
   type TamTruBatchRow,
 } from '@/lib/databaseUpgrade';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportFormattedSheetToExcel } from '@/lib/exportExcel';
+import { buildFullTamTruExportRows, buildTamTruExcelDocOptions } from '@/lib/tamTruExport';
 import { getVNDateString } from '@/lib/vnDate';
 
 const FALLBACK_BATCHES_KEY = 'tam_tru_batches_fallback_v1';
@@ -40,6 +42,8 @@ interface TamTruBatchPanelProps {
   onSelectCardFilter: (id: TamTruCardFilterType) => void;
   onOpenBatchUpdate: () => void;
   onOpenTamTruExport: () => void;
+  onOpenAddressStandardize?: () => void;
+  addressNeedsReviewCount?: number;
   onBulkUpdateFallback: (
     ids: string[],
     patch: {
@@ -62,6 +66,8 @@ export default function TamTruBatchPanel({
   onSelectCardFilter,
   onOpenBatchUpdate,
   onOpenTamTruExport,
+  onOpenAddressStandardize,
+  addressNeedsReviewCount = 0,
   onBulkUpdateFallback,
   onRefreshWorkers,
   actorName,
@@ -113,8 +119,10 @@ export default function TamTruBatchPanel({
       const batchIndex = batches.filter(b => b.ngay_dk === today).length + 1;
       const batchCode = `TT-${today.replace(/-/g, '')}-${String(batchIndex).padStart(2, '0')}`;
 
-      // 1. Export clean Excel file ready to submit to Công an xã
-      exportToExcel(targets, `Dot_Tam_Tru_${batchCode}`);
+      // 1. Export full formatted CT01/ASM Excel file with all CCCD & residence columns ready for Công an xã
+      const exportRows = buildFullTamTruExportRows(targets);
+      const docOptions = buildTamTruExcelDocOptions(targets, { includeFormalHeader: true });
+      exportFormattedSheetToExcel(exportRows, `Dot_Tam_Tru_${batchCode}.xlsx`, 'KhaiBaoTamTru_CT01', docOptions);
 
       // 2. Mark all workers in batch as registered with batchCode & today's date
       const targetIds = targets.map(w => w.id);
@@ -194,6 +202,22 @@ export default function TamTruBatchPanel({
             <CheckCircle2 size={14} className="text-ok" />
             <span>Cập nhật hàng loạt</span>
           </button>
+          {onOpenAddressStandardize && (
+            <button
+              type="button"
+              onClick={onOpenAddressStandardize}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-bg hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors whitespace-nowrap cursor-pointer"
+              title="Rà soát địa chỉ CCCD cũ & chuẩn hóa sang địa chỉ sau sáp nhập 2025 (63→34 tỉnh + AI xã/phường)"
+            >
+              <MapPin size={14} className="text-wn" />
+              <span>Chuẩn hóa địa chỉ 2025</span>
+              {addressNeedsReviewCount > 0 && (
+                <span className="text-[11px] font-mono tabular-nums font-bold text-wn">
+                  ({addressNeedsReviewCount})
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenTamTruExport}

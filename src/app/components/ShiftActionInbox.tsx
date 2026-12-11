@@ -3,11 +3,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BedDouble,
   CheckCircle2,
   ClipboardCheck,
   FileCheck2,
+  FileWarning,
   QrCode,
   Wrench,
 } from 'lucide-react';
@@ -35,6 +37,12 @@ interface ShiftActionInboxProps {
   selectedKtx: string;
   pendingQrSummary: { registrations: number; checkouts: number };
   maintenanceTickets: MaintenanceTicket[];
+  layout?: 'grid' | 'list';
+  overloadedRooms?: number;
+  onClickOverloaded?: () => void;
+  missingDataCount?: number;
+  onClickMissingData?: () => void;
+  onClickMaintenance?: () => void;
 }
 
 interface InboxItem {
@@ -43,16 +51,30 @@ interface InboxItem {
   count: number;
   unit: string;
   detail: string;
-  href: string;
+  href?: string;
+  onClick?: () => void;
   severity: 'danger' | 'warning' | 'info' | 'clear';
   icon: React.ComponentType<{ className?: string }>;
 }
+
+const SEVERITY_ORDER: Record<InboxItem['severity'], number> = {
+  danger: 0,
+  warning: 1,
+  info: 2,
+  clear: 3,
+};
 
 export default function ShiftActionInbox({
   workers,
   selectedKtx,
   pendingQrSummary,
   maintenanceTickets,
+  layout = 'grid',
+  overloadedRooms,
+  onClickOverloaded,
+  missingDataCount,
+  onClickMissingData,
+  onClickMaintenance,
 }: ShiftActionInboxProps) {
   const router = useRouter();
   const [absenceAlerts, setAbsenceAlerts] = useState<ThreeNightAbsenceAlert[]>([]);
@@ -116,39 +138,16 @@ export default function ShiftActionInbox({
 
     const threeNightCount = absenceAlerts.length;
 
-    return [
-      {
-        id: 'unassigned',
-        label: 'Chưa xếp giường',
-        count: unassignedCount,
-        unit: 'CN',
-        detail: unassignedCount > 0 ? 'Cần phân phòng / giường' : 'Đã xếp đủ chỗ',
-        href: '/bed-management?tab=batch',
-        severity: unassignedCount > 0 ? 'warning' : 'clear',
-        icon: BedDouble,
-      },
+    const list: InboxItem[] = [
       {
         id: 'tam_tru_overdue',
         label: `Quá hạn tạm trú >${policy.tamTruOverdueDays} ngày`,
         count: overdueTamTruCount,
         unit: 'CN',
-        detail: overdueTamTruCount > 0 ? 'Cần chốt đợt khai báo CA' : 'Đúng hạn khai báo',
+        detail: overdueTamTruCount > 0 ? 'Cần chốt đợt khai báo Công an' : 'Đúng hạn khai báo',
         href: '/worker-management?tab=tam_tru&overdue=1',
         severity: overdueTamTruCount > 0 ? 'danger' : 'clear',
         icon: FileCheck2,
-      },
-      {
-        id: 'qr_pending',
-        label: 'Phiếu QR chờ duyệt',
-        count: pendingQrCount,
-        unit: 'phiếu',
-        detail:
-          pendingQrCount > 0
-            ? `${pendingQrSummary.registrations} vào · ${pendingQrSummary.checkouts} ra`
-            : 'Không có phiếu tồn',
-        href: '/qr-portal',
-        severity: pendingQrCount > 0 ? 'info' : 'clear',
-        icon: QrCode,
       },
       {
         id: 'absence_3nights',
@@ -172,6 +171,7 @@ export default function ShiftActionInbox({
             ? 'Chờ kỹ thuật tiếp nhận'
             : 'Thiết bị vận hành tốt',
         href: '/facilities?tab=maintenance',
+        onClick: onClickMaintenance,
         severity:
           urgentTickets.length > 0
             ? 'danger'
@@ -180,10 +180,172 @@ export default function ShiftActionInbox({
             : 'clear',
         icon: Wrench,
       },
+      {
+        id: 'unassigned',
+        label: 'Chưa xếp giường',
+        count: unassignedCount,
+        unit: 'CN',
+        detail: unassignedCount > 0 ? 'Cần phân phòng / giường' : 'Đã xếp đủ chỗ',
+        href: '/bed-management?tab=batch',
+        severity: unassignedCount > 0 ? 'warning' : 'clear',
+        icon: BedDouble,
+      },
+      {
+        id: 'qr_pending',
+        label: 'Phiếu QR chờ duyệt',
+        count: pendingQrCount,
+        unit: 'phiếu',
+        detail:
+          pendingQrCount > 0
+            ? `${pendingQrSummary.registrations} vào · ${pendingQrSummary.checkouts} ra`
+            : 'Không có phiếu tồn',
+        href: '/qr-portal',
+        severity: pendingQrCount > 0 ? 'info' : 'clear',
+        icon: QrCode,
+      },
     ];
-  }, [workers, selectedKtx, allKtx, pendingQrSummary, maintenanceTickets, absenceAlerts, policy.tamTruOverdueDays]);
+
+    if (typeof overloadedRooms === 'number' && (overloadedRooms > 0 || layout === 'list')) {
+      list.push({
+        id: 'overloaded_rooms',
+        label: 'Phòng quá tải sức chứa',
+        count: overloadedRooms,
+        unit: 'phòng',
+        detail: overloadedRooms > 0 ? 'Cần điều chuyển giảm tải' : 'Không có phòng quá tải',
+        onClick: onClickOverloaded,
+        severity: overloadedRooms > 0 ? 'danger' : 'clear',
+        icon: AlertTriangle,
+      });
+    }
+
+    if (typeof missingDataCount === 'number' && missingDataCount > 0) {
+      list.push({
+        id: 'missing_data',
+        label: 'Hồ sơ thiếu CCCD / SĐT',
+        count: missingDataCount,
+        unit: 'CN',
+        detail: 'Bổ sung để đồng bộ tạm trú',
+        onClick: onClickMissingData,
+        severity: 'warning',
+        icon: FileWarning,
+      });
+    }
+
+    if (layout === 'list') {
+      return [...list].sort(
+        (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || b.count - a.count
+      );
+    }
+
+    return list;
+  }, [
+    workers,
+    selectedKtx,
+    allKtx,
+    pendingQrSummary,
+    maintenanceTickets,
+    absenceAlerts,
+    policy.tamTruOverdueDays,
+    overloadedRooms,
+    onClickOverloaded,
+    missingDataCount,
+    onClickMissingData,
+    onClickMaintenance,
+    layout,
+  ]);
 
   const totalActionable = items.reduce((sum, item) => sum + item.count, 0);
+
+  const handleItemClick = (item: InboxItem) => {
+    if (item.onClick) {
+      item.onClick();
+    } else if (item.href) {
+      router.push(item.href);
+    }
+  };
+
+  if (layout === 'list') {
+    return (
+      <section
+        aria-label="Hộp việc cần xử lý đầu ca"
+        className="rounded-2xl border border-bdr bg-surf overflow-hidden flex flex-col"
+      >
+        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-bdr">
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-tx tracking-tight">
+              Việc cần xử lý ưu tiên
+            </h2>
+            <p className="text-[11px] text-mu mt-0.5 truncate">
+              Sắp xếp theo mức độ khẩn · bấm để xử lý ngay
+            </p>
+          </div>
+          <div className="shrink-0 text-xs font-semibold">
+            {totalActionable === 0 ? (
+              <span className="inline-flex items-center gap-1 text-ok">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Sạch việc
+              </span>
+            ) : (
+              <span className="font-mono tabular-nums text-tx font-bold">
+                {totalActionable.toLocaleString('vi-VN')} việc
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="divide-y divide-bdr">
+          {items.map((item) => {
+            const Icon = item.icon;
+            const countColor =
+              item.severity === 'danger'
+                ? 'text-dgr'
+                : item.severity === 'warning'
+                ? 'text-wn'
+                : item.severity === 'info'
+                ? 'text-lnk'
+                : 'text-mu';
+            const iconColor =
+              item.severity === 'danger'
+                ? 'text-dgr'
+                : item.severity === 'warning'
+                ? 'text-wn'
+                : item.severity === 'info'
+                ? 'text-lnk'
+                : 'text-ok';
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleItemClick(item)}
+                className="group w-full text-left px-4 py-2.5 hover:bg-act/60 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-xs font-semibold truncate ${item.count > 0 ? 'text-tx' : 'text-mu'}`}>
+                      {item.label}
+                    </p>
+                    <p className="text-[11px] text-mu truncate">{item.detail}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right">
+                    <span className={`text-sm font-extrabold font-mono tabular-nums ${countColor}`}>
+                      {item.count.toLocaleString('vi-VN')}
+                    </span>
+                    <span className="text-[10px] font-medium text-mu ml-1">{item.unit}</span>
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-mu opacity-50 group-hover:opacity-100 group-hover:text-lnk group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section
@@ -245,7 +407,7 @@ export default function ShiftActionInbox({
             <button
               key={item.id}
               type="button"
-              onClick={() => router.push(item.href)}
+              onClick={() => handleItemClick(item)}
               className={`group text-left rounded-lg border bg-page/60 hover:bg-act/60 p-3 transition-colors flex flex-col justify-between gap-2 ${borderTone}`}
             >
               <div className="flex items-center justify-between gap-2">

@@ -16,6 +16,7 @@ import { toast } from 'sonner';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
+import { useOperations } from '@/context/OperationsContext';
 import { removeAccents } from '@/data/workers';
 import { exportToExcel } from '@/lib/exportExcel';
 import { getVNDateString } from '@/lib/vnDate';
@@ -40,6 +41,7 @@ export default function DeparturesClient() {
   const { workers: activeWorkers, addWorker, refreshWorkers } = useWorkers();
   const { currentUser, isAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
+  const { selectedKtxScope } = useOperations();
 
   const [records, setRecords] = useState<DepartedWorkerRecord[]>([]);
   const [blacklist, setBlacklist] = useState<BlacklistRecord[]>([]);
@@ -92,9 +94,17 @@ export default function DeparturesClient() {
   }, [loadData]);
 
   const scopedRecords = useMemo(() => {
-    if (isAdmin) return records;
-    return records.filter(r => !r.day || canWriteBlock(r.day, r.ktx));
-  }, [records, isAdmin, canWriteBlock]);
+    return records.filter(r => {
+      if (
+        selectedKtxScope !== 'all' &&
+        (r.ktx || '').trim().toLowerCase() !== selectedKtxScope.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      if (isAdmin) return true;
+      return !r.day || canWriteBlock(r.day, r.ktx);
+    });
+  }, [records, selectedKtxScope, isAdmin, canWriteBlock]);
 
   const stats = useMemo(() => {
     let dieuChuyen = 0;
@@ -464,121 +474,212 @@ export default function DeparturesClient() {
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-bdr bg-bg/60 text-[11px] font-bold text-mu">
-                  <th className="py-2.5 px-3 w-10 text-center">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      onChange={toggleSelectAll}
-                      aria-label="Chọn tất cả"
-                      className="rounded border-bdr2 text-pri focus:ring-pri cursor-pointer"
-                    />
-                  </th>
-                  <th className="py-2.5 px-2.5 w-12 text-center">STT</th>
-                  <th className="py-2.5 px-3">Họ và tên</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Mã NV</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">KTX</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Dãy</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Phòng</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">CCCD</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Lý do</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Ngày</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Còn lưu</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-bdr text-xs sm:text-[13px]">
-                {filteredRecords.map((rec, idx) => {
-                  const checked = selectedIds.has(rec.id);
-                  const isRestoring = restoringIds.has(rec.id);
-                  const remainDays = calcRemainingRetentionDays(rec.departedAt || rec.departedDate);
-                  const meta = DEPARTURE_REASON_META[rec.reason] || DEPARTURE_REASON_META.nghi_viec;
-                  const reasonColor =
-                    meta.tone === 'info'
-                      ? 'text-lnk'
-                      : meta.tone === 'warning'
-                      ? 'text-wn'
-                      : 'text-mu';
+          <>
+            {/* Mobile Touch Card View (< md) */}
+            <div className="md:hidden divide-y divide-bdr">
+              {filteredRecords.map((rec, idx) => {
+                const checked = selectedIds.has(rec.id);
+                const isRestoring = restoringIds.has(rec.id);
+                const remainDays = calcRemainingRetentionDays(rec.departedAt || rec.departedDate);
+                const meta = DEPARTURE_REASON_META[rec.reason] || DEPARTURE_REASON_META.nghi_viec;
+                const reasonColor =
+                  meta.tone === 'info'
+                    ? 'text-lnk'
+                    : meta.tone === 'warning'
+                    ? 'text-wn'
+                    : 'text-mu';
+                const locParts = [rec.ktx, rec.day, rec.phongSo ? `P.${rec.phongSo}` : null].filter(Boolean);
 
-                  return (
-                    <tr
-                      key={rec.id}
-                      className={`transition-colors ${
-                        checked ? 'bg-pri/5' : 'hover:bg-act/45'
-                      }`}
-                    >
-                      <td className="py-2.5 px-3 text-center">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSelectRow(rec.id)}
-                          aria-label={`Chọn ${rec.hoVaTen}`}
-                          className="rounded border-bdr2 text-pri focus:ring-pri cursor-pointer"
-                        />
-                      </td>
-                      <td className="py-2.5 px-2.5 text-center text-mu font-mono font-tabular">
-                        {idx + 1}
-                      </td>
-                      <td className="py-2.5 px-3 min-w-[165px]">
-                        <p className="font-semibold text-tx leading-snug">{rec.hoVaTen}</p>
-                        {(rec.donVi || rec.note) && (
-                          <p className="text-[11px] text-mu truncate max-w-[240px]">
-                            {[rec.donVi, rec.note].filter(Boolean).join(' · ')}
+                return (
+                  <div
+                    key={rec.id}
+                    className={`p-3.5 space-y-2.5 transition-colors ${checked ? 'bg-pri/5' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <label className="min-w-[32px] min-h-[36px] flex items-center justify-center -ml-1 pt-0.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelectRow(rec.id)}
+                            aria-label={`Chọn ${rec.hoVaTen}`}
+                            className="w-4 h-4 rounded border-bdr2 text-pri focus:ring-pri cursor-pointer"
+                          />
+                        </label>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[11px] font-mono text-mu shrink-0">#{idx + 1}</span>
+                            <p className="text-sm font-bold text-tx truncate">{rec.hoVaTen}</p>
+                          </div>
+                          <p className="text-xs text-mu mt-0.5 truncate font-tabular">
+                            {[rec.maNV || null, rec.cccd || null].filter(Boolean).join(' · ') || 'Chưa có mã NV / CCCD'}
                           </p>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
-                        {rec.maNV || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 text-tx whitespace-nowrap">
-                        {rec.ktx || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 text-tx whitespace-nowrap">
-                        {rec.day || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
-                        {rec.phongSo || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-tabular text-mu whitespace-nowrap">
-                        {rec.cccd || '—'}
-                      </td>
-                      <td className={`py-2.5 px-3 font-semibold whitespace-nowrap ${reasonColor}`}>
+                        </div>
+                      </div>
+                      <span className={`text-xs font-bold shrink-0 ${reasonColor}`}>
                         {meta.label}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
-                        {formatDateDDMMYYYY(rec.departedDate)}
-                      </td>
-                      <td
-                        className={`py-2.5 px-3 font-mono font-tabular font-semibold whitespace-nowrap ${
-                          remainDays <= 10 ? 'text-dgr' : 'text-ok'
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-bg/50 border border-bdr rounded-xl px-3 py-2">
+                      <div className="min-w-0">
+                        <span className="text-[10px] uppercase font-bold text-mu block">Phòng cũ</span>
+                        <span className="font-semibold text-tx truncate block mt-0.5">
+                          {locParts.length > 0 ? locParts.join(' · ') : '—'}
+                        </span>
+                      </div>
+                      <div className="min-w-0 text-right">
+                        <span className="text-[10px] uppercase font-bold text-mu block">Ngày rời · Còn lưu</span>
+                        <span className="font-mono font-tabular font-semibold text-tx block mt-0.5">
+                          {formatDateDDMMYYYY(rec.departedDate)} ·{' '}
+                          <span className={remainDays <= 10 ? 'text-dgr' : 'text-ok'}>{remainDays}n</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {(rec.donVi || rec.note) && (
+                      <p className="text-[11px] text-mu line-clamp-2">
+                        {[rec.donVi, rec.note].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-end pt-0.5">
+                      <button
+                        type="button"
+                        disabled={isRestoring || bulkRestoring}
+                        onClick={() => requestRestore([rec])}
+                        className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-bg hover:bg-act border border-bdr2 text-xs font-bold text-tx transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {isRestoring ? (
+                          <Loader2 size={14} className="animate-spin text-pri2" />
+                        ) : (
+                          <RotateCcw size={14} className="text-pri2" />
+                        )}
+                        <span>Khôi phục / Tái nhập KTX</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table View (md+) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-bdr bg-bg/60 text-[11px] font-bold text-mu">
+                    <th className="py-2.5 px-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Chọn tất cả"
+                        className="rounded border-bdr2 text-pri focus:ring-pri cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-2.5 px-2.5 w-12 text-center">STT</th>
+                    <th className="py-2.5 px-3">Họ và tên</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Mã NV</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">KTX</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Dãy</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Phòng</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">CCCD</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Lý do</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Ngày</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Còn lưu</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-bdr text-xs sm:text-[13px]">
+                  {filteredRecords.map((rec, idx) => {
+                    const checked = selectedIds.has(rec.id);
+                    const isRestoring = restoringIds.has(rec.id);
+                    const remainDays = calcRemainingRetentionDays(rec.departedAt || rec.departedDate);
+                    const meta = DEPARTURE_REASON_META[rec.reason] || DEPARTURE_REASON_META.nghi_viec;
+                    const reasonColor =
+                      meta.tone === 'info'
+                        ? 'text-lnk'
+                        : meta.tone === 'warning'
+                        ? 'text-wn'
+                        : 'text-mu';
+
+                    return (
+                      <tr
+                        key={rec.id}
+                        className={`transition-colors ${
+                          checked ? 'bg-pri/5' : 'hover:bg-act/45'
                         }`}
                       >
-                        {remainDays} ngày
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isRestoring || bulkRestoring}
-                          onClick={() => requestRestore([rec])}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-bg hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                          {isRestoring ? (
-                            <Loader2 size={12} className="animate-spin text-pri2" />
-                          ) : (
-                            <RotateCcw size={12} className="text-pri2" />
+                        <td className="py-2.5 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelectRow(rec.id)}
+                            aria-label={`Chọn ${rec.hoVaTen}`}
+                            className="rounded border-bdr2 text-pri focus:ring-pri cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-2.5 px-2.5 text-center text-mu font-mono font-tabular">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[165px]">
+                          <p className="font-semibold text-tx leading-snug">{rec.hoVaTen}</p>
+                          {(rec.donVi || rec.note) && (
+                            <p className="text-[11px] text-mu truncate max-w-[240px]">
+                              {[rec.donVi, rec.note].filter(Boolean).join(' · ')}
+                            </p>
                           )}
-                          <span>Khôi phục</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
+                          {rec.maNV || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-tx whitespace-nowrap">
+                          {rec.ktx || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-tx whitespace-nowrap">
+                          {rec.day || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
+                          {rec.phongSo || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-tabular text-mu whitespace-nowrap">
+                          {rec.cccd || '—'}
+                        </td>
+                        <td className={`py-2.5 px-3 font-semibold whitespace-nowrap ${reasonColor}`}>
+                          {meta.label}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
+                          {formatDateDDMMYYYY(rec.departedDate)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 font-mono font-tabular font-semibold whitespace-nowrap ${
+                            remainDays <= 10 ? 'text-dgr' : 'text-ok'
+                          }`}
+                        >
+                          {remainDays} ngày
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={isRestoring || bulkRestoring}
+                            onClick={() => requestRestore([rec])}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-bg hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            {isRestoring ? (
+                              <Loader2 size={12} className="animate-spin text-pri2" />
+                            ) : (
+                              <RotateCcw size={12} className="text-pri2" />
+                            )}
+                            <span>Khôi phục</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 

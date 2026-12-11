@@ -8,10 +8,12 @@ import WorkerFilters from './WorkerFilters';
 import BulkActionBar from './BulkActionBar';
 import TamTruBatchPanel, { type TamTruCardFilterType } from './TamTruBatchPanel';
 import Link from 'next/link';
-import { Plus, Download, Upload, X, FileText, AlertCircle, AlertTriangle, FileCheck, ChevronDown, ChevronLeft, ChevronRight, Trash2, Building2, CheckSquare, Filter, Users, ArrowRightLeft, ShieldAlert, UserMinus, MoreHorizontal, Sparkles, Clock, BedDouble, CheckCircle2, CalendarCheck, Columns3, Bookmark, BookmarkPlus, RotateCcw, Rows3 } from 'lucide-react';
+import { Plus, Download, Upload, X, FileText, AlertCircle, AlertTriangle, FileCheck, ChevronDown, ChevronLeft, ChevronRight, Trash2, Building2, CheckSquare, Filter, Users, ArrowRightLeft, ShieldAlert, UserMinus, MoreHorizontal, Sparkles, Clock, BedDouble, CheckCircle2, CalendarCheck, Columns3, Bookmark, BookmarkPlus, RotateCcw, Rows3, MapPin } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { exportToExcel, exportFormattedSheetToExcel } from '@/lib/exportExcel';
 import {
+  buildFullTamTruExportRows,
+  buildFullWorkerExportRows,
   buildTamTruDocumentTitle,
   buildTamTruExcelDocOptions,
   DEFAULT_TAM_TRU_SIGNATURES,
@@ -51,11 +53,12 @@ import {
   saveWorkerTablePrefs,
 } from '@/lib/workerTablePrefs';
 import { analyzeWorkerHygiene } from './DataHygieneModal';
-import { getTamTruLoaiLabel, getDateExpiryStatus } from '@/lib/cccdHelpers';
+import { getTamTruLoaiLabel, getDateExpiryStatus, normalizeToDDMMYYYY } from '@/lib/cccdHelpers';
 import type { TamTruBatchUpdatePayload } from './TamTruBatchUpdateModal';
 import type { DepartureConfirmPayload } from './DeleteConfirmModal';
 import { bulkUpdateTamTruAtomic } from '@/lib/databaseUpgrade';
 import { DEPARTURE_REASON_META, recordDepartedWorkers } from '@/lib/departedWorkers';
+import { analyzeVietnameseAddress } from '@/lib/vnAddress2025';
 
 const WorkerFormModal = dynamic(() => import('./WorkerFormModal'), { ssr: false });
 const WorkerDetailModal = dynamic(() => import('./WorkerDetailModal'), { ssr: false });
@@ -65,6 +68,7 @@ const BatchCheckoutReconcileModal = dynamic(() => import('./BatchCheckoutReconci
 const DataHygieneModal = dynamic(() => import('./DataHygieneModal'), { ssr: false });
 const TamTruBatchUpdateModal = dynamic(() => import('./TamTruBatchUpdateModal'), { ssr: false });
 const QuickReentryModal = dynamic(() => import('./QuickReentryModal'), { ssr: false });
+const AddressStandardizationModal = dynamic(() => import('@/components/AddressStandardizationModal'), { ssr: false });
 const TeamsManagementClient = dynamic(() => import('@/app/teams/components/TeamsManagementClient'), { ssr: false });
 
 export interface FilterState {
@@ -218,14 +222,27 @@ interface ParsedWorkerRow {
   hoTen: string;
   maCongNhan: string;
   soCCCD: string;
+  cmndCu: string;
+  cccdNgayCap: string;
+  cccdNgayHetHan: string;
+  cccdNoiCap: string;
+  danToc: string;
+  quocTich: string;
+  queQuanCccd: string;
+  ngheNghiep: string;
   soDienThoai: string;
   dayNha: string;
   soPhong: string;
   ngaySinh: string;
   queQuan: string;
+  hoKhauMoi: string;
   toTruong: string;
   sdtToTruong: string;
   ngayVao: string;
+  ngayDuKienRa: string;
+  tamTruNgayDK: string;
+  tamTruHetHan: string;
+  tamTruMaHoSo: string;
   ghiChu: string;
   ktxFromExcel: string;
   gioiTinh: string;
@@ -434,20 +451,33 @@ function ExcelImportModal({
 
         const iHoTen = findCol('HỌ VÀ TÊN', 'HO VA TEN', 'HỌ TÊN', 'HO TEN');
         const iMaNV = findCol('MÃ NV', 'MA NV', 'MÃ NHÂN VIÊN', 'MA NHAN VIEN', 'MANV');
-        const iCCCD = findCol('CCCD', 'SỐ CCCD', 'SO CCCD', 'CMND', 'CCCD/CMND');
+        const iCCCD = findCol('SỐ CCCD / ĐDCN', 'SO CCCD / DDCN', 'SỐ ĐDCN / CCCD', 'SỐ CCCD', 'SO CCCD', 'CCCD', 'CCCD/CMND');
+        const iCmndCu = findCol('SỐ CMND CŨ', 'SO CMND CU', 'CMND CŨ', 'CMND CU');
+        const iCccdNgayCap = findCol('NGÀY CẤP CCCD', 'NGAY CAP CCCD', 'NGÀY CẤP', 'NGAY CAP');
+        const iCccdHetHan = findCol('CÓ GIÁ TRỊ ĐẾN', 'CO GIA TRI DEN', 'NGÀY HẾT HẠN CCCD', 'NGAY HET HAN CCCD', 'HẠN CCCD', 'HAN CCCD');
+        const iCccdNoiCap = findCol('NƠI CẤP CCCD', 'NOI CAP CCCD', 'NƠI CẤP', 'NOI CAP');
+        const iDanToc = findCol('DÂN TỘC', 'DAN TOC');
+        const iQuocTich = findCol('QUỐC TỊCH', 'QUOC TICH');
+        const iNgheNghiep = findCol('NGHỀ NGHIỆP', 'NGHE NGHIEP', 'LÝ DO LƯU TRÚ', 'LY DO LUU TRU');
         const iSDT = findCol('SỐ ĐIỆN THOẠI', 'SO DIEN THOAI', 'SĐT', 'SDT', 'ĐIỆN THOẠI', 'DIEN THOAI');
-        const iDay = findCol('DÃY', 'DAY', 'DÃY NHÀ', 'DAY NHA');
+        const iDay = findCol('DÃY NHÀ', 'DAY NHA', 'DÃY', 'DAY');
         const iPhong = findCol('PHÒNG SỐ', 'PHONG SO', 'PHÒNG', 'PHONG', 'SỐ PHÒNG', 'SO PHONG');
-        const iNgaySinh = findCol('NGÀY SINH', 'NGAY SINH', 'NS');
-        const iQueQuan = findCol('HỘ KHẨU (TỈNH/TP)', 'HO KHAU (TINH/TP)', 'HỘ KHẨU', 'HO KHAU', 'TỈNH/TP', 'TINH/TP', 'QUÊ QUÁN', 'QUE QUAN');
+        const iNgaySinh = findCol('NGÀY THÁNG NĂM SINH', 'NGAY THANG NAM SINH', 'NGÀY SINH', 'NGAY SINH', 'NS');
+        const iHoKhau = findCol('NƠI THƯỜNG TRÚ (THEO CCCD)', 'NOI THUONG TRU (THEO CCCD)', 'NƠI THƯỜNG TRÚ (HỘ KHẨU)', 'NOI THUONG TRU (HO KHAU)', 'ĐỊA CHỈ THƯỜNG TRÚ', 'DIA CHI THUONG TRU', 'NƠI THƯỜNG TRÚ', 'NOI THUONG TRU', 'HỘ KHẨU (TỈNH/TP)', 'HO KHAU (TINH/TP)', 'HỘ KHẨU', 'HO KHAU', 'TỈNH/TP', 'TINH/TP');
+        const iHoKhauMoi = findCol('ĐỊA CHỈ SAU SÁP NHẬP (2025)', 'DIA CHI SAU SAP NHAP (2025)', 'ĐỊA CHỈ SAU SÁP NHẬP', 'DIA CHI SAU SAP NHAP', 'ĐỊA CHỈ MỚI (2025)', 'DIA CHI MOI (2025)', 'HO_KHAU_MOI');
+        const iQueQuanCccd = findCol('QUÊ QUÁN (THEO CCCD)', 'QUE QUAN (THEO CCCD)', 'QUÊ QUÁN', 'QUE QUAN');
         const iToTruong = findCol('TỔ TRƯỞNG', 'TO TRUONG');
-        const iSdtToTruong = findCol('SĐT TỔ TRƯỞNG', 'SDT TO TRUONG', 'SĐT TỔ TRƯỞNG');
+        const iSdtToTruong = findCol('SĐT TỔ TRƯỞNG', 'SDT TO TRUONG');
         const iNgayVao = findCol('NGÀY VÀO KTX', 'NGAY VAO KTX', 'NGÀY VÀO', 'NGAY VAO');
+        const iNgayDuKienRa = findCol('DỰ KIẾN LƯU TRÚ ĐẾN', 'DU KIEN LUU TRU DEN', 'DỰ KIẾN ĐẾN NGÀY', 'DU KIEN DEN NGAY');
+        const iTamTruNgayDK = findCol('NGÀY ĐK TẠM TRÚ', 'NGAY DK TAM TRU', 'NGÀY KHAI BÁO TẠM TRÚ', 'NGAY KHAI BAO TAM TRU');
+        const iTamTruHetHan = findCol('HẠN TẠM TRÚ', 'HAN TAM TRU');
+        const iTamTruMaHoSo = findCol('MÃ HỒ SƠ DVC', 'MA HO SO DVC', 'MÃ HỒ SƠ', 'MA HO SO');
         const iGhiChu = findCol('GHI CHÚ', 'GHI CHU', 'GHICHU');
-        const iKtx = findCol('KTX', 'KÝ TÚC XÁ', 'KY TUC XA', 'KÝ TÚC XÁ', 'KTX_NAME');
+        const iKtx = findCol('NƠI TẠM TRÚ (KTX)', 'NOI TAM TRU (KTX)', 'KTX', 'KÝ TÚC XÁ', 'KY TUC XA', 'KTX_NAME');
         const iGioiTinh = findCol('GIỚI TÍNH', 'GIOI TINH', 'GIOITINH', 'GENDER', 'GT');
-        const iDonVi = findCol('ĐƠN VỊ', 'DON VI', 'DONVI', 'NHÀ THẦU', 'NHA THAU', 'UNIT');
-        const iTieuDoan = findCol('TIỂU ĐOÀN', 'TIEU DOAN', 'TRUNG ĐOÀN', 'TRUNG DOAN', 'TIEUDOAN');
+        const iDonVi = findCol('ĐƠN VỊ / NHÀ THẦU', 'DON VI / NHA THAU', 'ĐƠN VỊ', 'DON VI', 'DONVI', 'NHÀ THẦU', 'NHA THAU', 'UNIT');
+        const iTieuDoan = findCol('TIỂU ĐOÀN / ĐỘI', 'TIEU DOAN / DOI', 'TIỂU ĐOÀN', 'TIEU DOAN', 'TRUNG ĐOÀN', 'TRUNG DOAN', 'TIEUDOAN');
         const iGiuong = findCol('SỐ GIƯỜNG', 'SO GIUONG', 'GIƯỜNG', 'GIUONG', 'BED', 'GIƯỜNG SỐ');
 
         const foundKtxCol = iKtx >= 0;
@@ -478,6 +508,8 @@ function ExcelImportModal({
             if (!val) return '';
             const s = cellToString(val);
             if (!s) return '';
+            const normalized = normalizeToDDMMYYYY(s);
+            if (normalized !== s) return normalized;
             const d = new Date(s);
             if (!isNaN(d.getTime())) {
               return `${d.getDate().toString().padStart(2,'0')}/${(d.getMonth()+1).toString().padStart(2,'0')}/${d.getFullYear()}`;
@@ -486,19 +518,34 @@ function ExcelImportModal({
           };
 
           const ktxFromExcel = foundKtxCol ? normalizeKtxValue(cellToString(row[iKtx])) : '';
+          const hoKhauVal = iHoKhau >= 0 ? cellToString(row[iHoKhau]) : '';
+          const queQuanCccdVal = iQueQuanCccd >= 0 ? cellToString(row[iQueQuanCccd]) : '';
 
           dataRows.push({
             hoTen,
             maCongNhan: iMaNV >= 0 ? cellToString(row[iMaNV]) : '',
             soCCCD: cccdRaw,
+            cmndCu: iCmndCu >= 0 ? cellToString(row[iCmndCu]) : '',
+            cccdNgayCap: iCccdNgayCap >= 0 ? parseExcelDate(row[iCccdNgayCap]) : '',
+            cccdNgayHetHan: iCccdHetHan >= 0 ? parseExcelDate(row[iCccdHetHan]) : '',
+            cccdNoiCap: iCccdNoiCap >= 0 ? cellToString(row[iCccdNoiCap]) : '',
+            danToc: iDanToc >= 0 ? cellToString(row[iDanToc]) : '',
+            quocTich: iQuocTich >= 0 ? cellToString(row[iQuocTich]) : '',
+            queQuanCccd: queQuanCccdVal,
+            ngheNghiep: iNgheNghiep >= 0 ? cellToString(row[iNgheNghiep]) : '',
             soDienThoai: sdtRaw,
             dayNha: iDay >= 0 ? cellToString(row[iDay]) : '',
             soPhong: iPhong >= 0 ? cellToString(row[iPhong]) : '',
             ngaySinh: iNgaySinh >= 0 ? parseExcelDate(row[iNgaySinh]) : '',
-            queQuan: iQueQuan >= 0 ? cellToString(row[iQueQuan]) : '',
+            queQuan: hoKhauVal || queQuanCccdVal,
+            hoKhauMoi: iHoKhauMoi >= 0 ? cellToString(row[iHoKhauMoi]) : '',
             toTruong: iToTruong >= 0 ? cellToString(row[iToTruong]) : '',
             sdtToTruong: sdtTTRaw,
             ngayVao: iNgayVao >= 0 ? parseExcelDate(row[iNgayVao]) : '',
+            ngayDuKienRa: iNgayDuKienRa >= 0 ? parseExcelDate(row[iNgayDuKienRa]) : '',
+            tamTruNgayDK: iTamTruNgayDK >= 0 ? parseExcelDate(row[iTamTruNgayDK]) : '',
+            tamTruHetHan: iTamTruHetHan >= 0 ? parseExcelDate(row[iTamTruHetHan]) : '',
+            tamTruMaHoSo: iTamTruMaHoSo >= 0 ? cellToString(row[iTamTruMaHoSo]) : '',
             ghiChu: iGhiChu >= 0 ? cellToString(row[iGhiChu]) : '',
             ktxFromExcel,
             gioiTinh: iGioiTinh >= 0 ? cellToString(row[iGioiTinh]) : '',
@@ -839,13 +886,27 @@ function ExcelImportModal({
         phongSo: phongNorm || matched?.phongSo || '',
         giuong: r.giuong || matched?.giuong || '',
         cccd: r.soCCCD || matched?.cccd || '',
+        cmndCu: r.cmndCu || matched?.cmndCu || '',
+        cccdNgayCap: r.cccdNgayCap || matched?.cccdNgayCap || '',
+        cccdNgayHetHan: r.cccdNgayHetHan || matched?.cccdNgayHetHan || '',
+        cccdNoiCap: r.cccdNoiCap || matched?.cccdNoiCap || '',
+        danToc: r.danToc || matched?.danToc || 'Kinh',
+        quocTich: r.quocTich || matched?.quocTich || 'Việt Nam',
+        queQuan: r.queQuanCccd || matched?.queQuan || '',
+        ngheNghiep: r.ngheNghiep || matched?.ngheNghiep || '',
         hoKhauTinh: r.queQuan || matched?.hoKhauTinh || '',
+        hoKhauMoi: r.hoKhauMoi || matched?.hoKhauMoi || '',
         toTruong: r.toTruong || matched?.toTruong || '',
         sdtToTruong: r.sdtToTruong || matched?.sdtToTruong || '',
         ngayVaoKTX: r.ngayVao || matched?.ngayVaoKTX || '',
+        ngayDuKienRa: r.ngayDuKienRa || matched?.ngayDuKienRa || '',
         ghiChu: r.ghiChu || matched?.ghiChu || '',
         khoaTraCuu: `${ktxValue}|${dayNorm || matched?.day || ''}|${phongNorm || matched?.phongSo || ''}`,
         tamTruStatus: matched?.tamTruStatus ?? ('unregistered' as const),
+        tamTruLoai: matched?.tamTruLoai ?? 'tam_tru',
+        tamTruNgayDK: r.tamTruNgayDK || matched?.tamTruNgayDK || '',
+        tamTruHetHan: r.tamTruHetHan || matched?.tamTruHetHan || '',
+        tamTruMaHoSo: r.tamTruMaHoSo || matched?.tamTruMaHoSo || '',
       };
     });
 
@@ -1465,43 +1526,31 @@ function TamTruExportModal({
   const handleExport = () => {
     const data: Record<string, unknown>[] =
       template === 'ct01_asm'
-        ? targetList.map((w, idx) => ({
-            'STT': idx + 1,
-            'Họ và tên': w.hoVaTen,
-            'Ngày sinh': w.ngaySinh,
-            'Giới tính': w.gioiTinh,
-            'Số ĐDCN / CCCD': w.cccd,
-            'CMND cũ': w.cmndCu || '',
-            'Ngày cấp CCCD': w.cccdNgayCap || '',
-            'Ngày hết hạn CCCD': w.cccdNgayHetHan || '',
-            'Nơi cấp CCCD': w.cccdNoiCap || '',
-            'Dân tộc': w.danToc || 'Kinh',
-            'Quốc tịch': w.quocTich || 'Việt Nam',
-            'Quê quán': w.queQuan || '',
-            'Địa chỉ thường trú': w.hoKhauTinh,
-            'Nghề nghiệp': w.ngheNghiep || '',
-            'SĐT': w.soDienThoai,
-            'Loại hình cư trú': getTamTruLoaiLabel(w.tamTruLoai),
-            'Nơi tạm trú (KTX)': [w.ktx, w.day, w.phongSo ? `Phòng ${w.phongSo}` : ''].filter(Boolean).join(' - '),
-            'Ngày vào KTX': w.ngayVaoKTX,
-            'Dự kiến đến ngày': w.ngayDuKienRa || '',
-            'Trạng thái tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
-            'Ngày ĐK tạm trú': w.tamTruNgayDK || '',
-            'Hạn tạm trú': w.tamTruHetHan || '',
-            'Mã hồ sơ DVC': w.tamTruMaHoSo || '',
-          }))
+        ? buildFullTamTruExportRows(targetList)
         : targetList.map((w, idx) => ({
             'STT': idx + 1,
-            'Họ và tên': w.hoVaTen,
-            'Ngày sinh': w.ngaySinh,
-            'CCCD': w.cccd,
-            'SĐT': w.soDienThoai,
-            'Địa chỉ thường trú': w.hoKhauTinh,
-            'KTX': w.ktx,
-            'Dãy': w.day,
-            'Phòng': w.phongSo,
-            'Ngày vào KTX': w.ngayVaoKTX,
+            'Họ và tên': w.hoVaTen || '',
+            'Mã NV': w.maNV || '',
+            'Ngày sinh': normalizeToDDMMYYYY(w.ngaySinh),
+            'Giới tính': w.gioiTinh || '',
+            'Dân tộc': (w.danToc || '').trim() || 'Kinh',
+            'Quốc tịch': (w.quocTich || '').trim() || 'Việt Nam',
+            'Số CCCD / ĐDCN': w.cccd || w.soCCCD || '',
+            'Số CMND cũ': w.cmndCu || '',
+            'Ngày cấp CCCD': normalizeToDDMMYYYY(w.cccdNgayCap),
+            'Có giá trị đến': normalizeToDDMMYYYY(w.cccdNgayHetHan),
+            'Nơi cấp CCCD': w.cccdNoiCap || '',
+            'Quê quán': w.queQuan || '',
+            'Nơi thường trú (Hộ khẩu)': w.hoKhauTinh || '',
+            'SĐT': w.soDienThoai || '',
+            'KTX': w.ktx || '',
+            'Dãy nhà': w.day || '',
+            'Phòng': w.phongSo || '',
+            'Giường': w.giuong || '',
+            'Ngày vào KTX': normalizeToDDMMYYYY(w.ngayVaoKTX),
             'Trạng thái tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
+            'Ngày ĐK tạm trú': normalizeToDDMMYYYY(w.tamTruNgayDK),
+            'Hạn tạm trú': normalizeToDDMMYYYY(w.tamTruHetHan),
           }));
 
     const vnDate = formatDateVN(nowVN()).replace(/\//g, '-');
@@ -1593,8 +1642,8 @@ function TamTruExportModal({
                         : 'border-border hover:bg-muted/30 text-mu'
                     }`}
                   >
-                    <p className="text-xs font-bold text-tx">Chuẩn CT01 / ASM</p>
-                    <p className="text-[10px] text-mu mt-0.5">Đầy đủ 23 cột pháp lý</p>
+                    <p className="text-xs font-bold text-tx">Chuẩn CT01 / ASM (Đầy đủ)</p>
+                    <p className="text-[10px] text-mu mt-0.5">Toàn bộ 33 cột CCCD, KTX &amp; tạm trú</p>
                   </button>
                   <button
                     type="button"
@@ -1605,8 +1654,8 @@ function TamTruExportModal({
                         : 'border-border hover:bg-muted/30 text-mu'
                     }`}
                   >
-                    <p className="text-xs font-bold text-tx">Mẫu rút gọn</p>
-                    <p className="text-[10px] text-mu mt-0.5">11 cột đối chiếu nhanh</p>
+                    <p className="text-xs font-bold text-tx">Mẫu đối chiếu gọn</p>
+                    <p className="text-[10px] text-mu mt-0.5">23 cột (đủ toàn bộ CCCD &amp; lưu trú)</p>
                   </button>
                 </div>
               </div>
@@ -2213,7 +2262,7 @@ function BulkTransferWorkersModal({
 }
 
 export function WorkerManagementClient() {
-  const { workers, loading, addWorker, updateWorker, deleteWorkers, deleteAllWorkers, importWorkers, updateTamTruStatus, bulkUpdateKtx, bulkUpdateWorkers, refreshWorkers } = useWorkers();
+  const { workers, loading, addWorker, updateWorker, deleteWorkers, deleteAllWorkers, importWorkers, updateTamTruStatus, bulkUpdateKtx, bulkUpdateWorkers, bulkUpdateAddresses, refreshWorkers } = useWorkers();
   const searchParams = useSearchParams();
   const [hubTab, setHubTab] = useState<'residents' | 'tam_tru' | 'teams'>(() => {
     const t = searchParams?.get('tab');
@@ -2243,6 +2292,7 @@ export function WorkerManagementClient() {
     initialTab: 'selected' | 'reconcile';
   }>({ open: false, targetIds: [], initialTab: 'reconcile' });
   const [showDataHygiene, setShowDataHygiene] = useState(false);
+  const [showAddressStandardize, setShowAddressStandardize] = useState(false);
   const [quickChip, setQuickChip] = useState<'none' | 'overdue_tamtru' | 'missing_cccd_phone' | 'entered_today' | 'no_bed'>('none');
   const [tablePrefs, setTablePrefs] = useState<WorkerTablePrefs>(DEFAULT_WORKER_TABLE_PREFS);
   const [savedViews, setSavedViews] = useState<SavedWorkerView[]>([]);
@@ -2259,7 +2309,29 @@ export function WorkerManagementClient() {
 
   const { currentUser, canDeleteSingle, canBulkDelete, canDeleteAll, isAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
-  const { policy } = useOperations();
+  const { policy, selectedKtxScope } = useOperations();
+  const addressNeedsReviewCount = useMemo(() => {
+    const scopeLower = (selectedKtxScope || 'all').trim().toLowerCase();
+    let count = 0;
+    for (const w of workers) {
+      if ((w.ngayRaKTX || '').trim()) continue;
+      if (scopeLower !== 'all' && scopeLower !== '' && (w.ktx || '').trim().toLowerCase() !== scopeLower) continue;
+      if ((w.hoKhauMoi || '').trim()) continue;
+      if (analyzeVietnameseAddress(w.hoKhauTinh).needsReview) count++;
+    }
+    return count;
+  }, [workers, selectedKtxScope]);
+  const [compactTableView, setCompactTableView] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return localStorage.getItem('ktx_worker_table_compact_v1') !== '0';
+  });
+  const toggleCompactTableView = useCallback((next: boolean) => {
+    setCompactTableView(next);
+    try {
+      localStorage.setItem('ktx_worker_table_compact_v1', next ? '1' : '0');
+    } catch {}
+  }, []);
+  const prevGlobalKtxRef = useRef<string | null>(null);
   const [roomCapacities, setRoomCapacities] = useState<RoomCapacityMap>(() => getCachedData<RoomCapacityMap>(CACHE_KEYS.BEDS_CAPACITIES) ?? {});
   const [facilitiesCatalog, setFacilitiesCatalog] = useState<FacilityItem[]>(() => getCachedData<FacilityItem[]>(CACHE_KEYS.BEDS_FACILITIES) ?? []);
   const [showBatchSmartAssign, setShowBatchSmartAssign] = useState(false);
@@ -2503,8 +2575,29 @@ export function WorkerManagementClient() {
     const actParam = searchParams?.get('action');
     if (actParam === 'batch-checkout' || actParam === 'reconcile') {
       setBatchReconcileTab(actParam);
+    } else if (actParam === 'add') {
+      setReentryPrefill(null);
+      setShowAddModal(true);
     }
   }, [searchParams]);
+
+  // Sync GlobalTopBar KTX Scope with worker table filter
+  useEffect(() => {
+    const hasExplicitUrlKtx = Boolean(searchParams?.get('ktx'));
+    if (prevGlobalKtxRef.current === null) {
+      prevGlobalKtxRef.current = selectedKtxScope;
+      if (!hasExplicitUrlKtx && selectedKtxScope && selectedKtxScope !== 'all') {
+        setFilters(prev => (prev.ktx === selectedKtxScope ? prev : { ...prev, ktx: selectedKtxScope, day: '', phongSo: '' }));
+      }
+      return;
+    }
+    if (prevGlobalKtxRef.current !== selectedKtxScope) {
+      prevGlobalKtxRef.current = selectedKtxScope;
+      const nextKtx = selectedKtxScope === 'all' ? '' : selectedKtxScope;
+      setFilters(prev => (prev.ktx === nextKtx ? prev : { ...prev, ktx: nextKtx, day: '', phongSo: '' }));
+      setPage(1);
+    }
+  }, [selectedKtxScope, searchParams]);
 
   const hiddenColumnsSet = useMemo(() => new Set<string>(tablePrefs.hiddenColumns), [tablePrefs.hiddenColumns]);
 
@@ -3197,34 +3290,11 @@ export function WorkerManagementClient() {
   );
 
   const handleExport = useCallback(() => {
-    const data = filtered.map((w, idx) => {
-      const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
-      return {
-        'STT': idx + 1, // Sequential STT in export
-        'Họ và Tên': w.hoVaTen,
-        'Mã NV': w.maNV,
-        'Tiểu Đoàn': w.tieuDoan,
-        'Đơn vị': w.donVi || '',
-        'KTX': w.ktx,
-        'Dãy': w.day,
-        'Phòng': w.phongSo,
-        'Giới tính': w.gioiTinh || '',
-        'SĐT': w.soDienThoai,
-        'CCCD': w.cccd,
-        'Ngày Tháng Năm Sinh': formatNgaySinh(w.ngaySinh),
-        'Ngày Vào KTX': w.ngayVaoKTX,
-        'Ngày Ra KTX': w.ngayRaKTX || '',
-        'Số Ngày Lưu Trú': soNgay ?? '',
-        'Tỉnh/TP': w.hoKhauTinh,
-        'Tổ Trưởng': w.toTruong,
-        'SĐT Tổ Trưởng': w.sdtToTruong || '',
-        'Trạng thái tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
-      };
-    });
+    const data = buildFullWorkerExportRows(filtered);
     const vnDate = formatDateVN(nowVN()).replace(/\//g, '-');
     const fileName = `KTX_CongNhan_${vnDate}.xlsx`;
     exportToExcel(data, fileName, 'Danh sách');
-    toast.success(`Đã xuất ${filtered.length} bản ghi (theo bộ lọc hiện tại)`);
+    toast.success(`Đã xuất ${filtered.length} bản ghi đầy đủ thông tin CCCD & lưu trú`);
   }, [filtered]);
 
   const handleImport = useCallback(async (rows: Worker[]) => {
@@ -3266,6 +3336,28 @@ export function WorkerManagementClient() {
     toast.success(`Đã nhập thành công ${normalizedRows.length} công nhân vào hệ thống`);
   }, [writeAuditLog, importWorkers, isAdmin, canWriteBlock, currentUser?.assignedBlocks]);
 
+  const hubStats = useMemo(() => {
+    const activeResidents = workers.filter(w => !w.ngayRaKTX);
+    let tamTruReg = 0;
+    let tamTruUnreg = 0;
+    let tamTruOverdue3 = 0;
+    let tamTruExpiring = 0;
+    let tamTruExpired = 0;
+    for (const w of activeResidents) {
+      if (w.tamTruStatus === 'registered') {
+        tamTruReg++;
+        const exp = getDateExpiryStatus(w.tamTruHetHan, 15);
+        if (exp.state === 'expired') tamTruExpired++;
+        else if (exp.state === 'expiring') tamTruExpiring++;
+      } else {
+        tamTruUnreg++;
+        const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        if (d !== null && d > policy.tamTruOverdueDays) tamTruOverdue3++;
+      }
+    }
+    return { activeResidents, tamTruReg, tamTruUnreg, tamTruOverdue3, tamTruExpiring, tamTruExpired };
+  }, [workers, policy.tamTruOverdueDays]);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-page text-tx">
@@ -3295,18 +3387,66 @@ export function WorkerManagementClient() {
 
   return (
     <div className="min-h-screen bg-transparent text-tx">
-      <div className={`px-3 sm:px-6 lg:px-8 xl:px-10 py-4 sm:py-5 max-w-screen-2xl mx-auto space-y-4 transition-[padding] duration-150 ${selectedIds.size > 0 ? 'pb-24' : ''}`}>
-        {/* ── Compact Module Header ── */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-bdr">
-          <div className="flex items-center gap-3">
-            <CraftIconBadge icon={Users} badgeIcon={FileCheck} tone="blue" size="md" />
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="text-lg sm:text-xl font-extrabold text-tx tracking-tight">
-                Quản Lý Công Nhân
-              </h1>
-              <span className="text-xs text-lnk font-bold px-2.5 py-0.5 rounded-md bg-bdg border border-bdr2 font-mono font-tabular">
-                {workers.length.toLocaleString('vi-VN')} hồ sơ
-              </span>
+      <div className={`px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 max-w-screen-2xl mx-auto space-y-3 transition-[padding] duration-150 ${selectedIds.size > 0 ? 'pb-24' : ''}`}>
+        {/* ── Layer 1: Unified Header + 3-Tab Hub Switcher + Actions ── */}
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pb-3 border-b border-bdr">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <CraftIconBadge icon={Users} badgeIcon={FileCheck} tone="blue" size="sm" />
+              <div className="flex items-baseline gap-2">
+                <h1 className="text-base sm:text-lg font-extrabold text-tx tracking-tight whitespace-nowrap">
+                  Quản Lý Công Nhân
+                </h1>
+                <span className="text-xs text-mu font-mono tabular-nums font-semibold whitespace-nowrap">
+                  {workers.length.toLocaleString('vi-VN')} hồ sơ
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 p-0.5 rounded-xl bg-surf border border-bdr w-fit overflow-x-auto max-w-full">
+              {[
+                { id: 'residents' as const, label: 'Đang ở', count: hubStats.activeResidents.length },
+                { id: 'tam_tru' as const, label: 'Tạm trú', count: hubStats.tamTruUnreg },
+                { id: 'teams' as const, label: 'Tổ đội & Đơn vị', count: undefined },
+              ].map(t => {
+                const active = hubTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setHubTab(t.id);
+                      if (t.id === 'tam_tru' && tamTruCardFilter === 'all' && !filters.tamTruStatus) {
+                        setFilters(prev => ({ ...prev, tamTruStatus: 'unregistered' }));
+                        setTamTruCardFilter('unregistered');
+                        setPage(1);
+                      } else if (t.id === 'residents' && tamTruCardFilter !== 'all') {
+                        setTamTruCardFilter('all');
+                        setFilters(prev => ({ ...prev, tamTruStatus: '' }));
+                        setPage(1);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active ? 'bg-pri text-white shadow-sm' : 'text-mu hover:text-tx hover:bg-act/60'
+                    }`}
+                  >
+                    <span>{t.label}</span>
+                    {t.count !== undefined && (
+                      <span
+                        className={`text-[11px] font-mono tabular-nums ${
+                          active
+                            ? 'text-white/90'
+                            : t.id === 'tam_tru' && t.count > 0
+                            ? 'text-wn font-extrabold'
+                            : 'text-mu'
+                        }`}
+                      >
+                        {t.count.toLocaleString('vi-VN')}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -3316,9 +3456,9 @@ export function WorkerManagementClient() {
               <button
                 type="button"
                 onClick={() => { setReentryPrefill(null); setShowAddModal(true); }}
-                className="flex-1 flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer whitespace-nowrap"
+                className="flex-1 flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer whitespace-nowrap"
               >
-                <Plus size={16} />
+                <Plus size={15} />
                 <span>Thêm Công Nhân</span>
               </button>
             )}
@@ -3327,10 +3467,10 @@ export function WorkerManagementClient() {
               <button
                 type="button"
                 onClick={() => setBatchReconcileTab('batch-checkout')}
-                className="flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 rounded-xl border border-dgr/40 bg-dgrbg/60 text-dgr text-xs font-bold hover:bg-dgrbg transition-colors cursor-pointer whitespace-nowrap"
+                className="flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl border border-dgr/40 bg-dgrbg/60 text-dgr text-xs font-bold hover:bg-dgrbg transition-colors cursor-pointer whitespace-nowrap"
               >
-                <UserMinus size={15} />
-                <span>Check-out loạt</span>
+                <UserMinus size={14} />
+                <span>Check-out</span>
               </button>
             )}
 
@@ -3338,7 +3478,7 @@ export function WorkerManagementClient() {
               type="button"
               onClick={() => setMobileMoreOpen(prev => !prev)}
               aria-label="Thêm thao tác"
-              className="relative flex items-center justify-center min-h-[42px] min-w-[42px] px-2.5 rounded-xl border border-bdr3 bg-surf text-tx hover:bg-act transition-colors cursor-pointer shrink-0"
+              className="relative flex items-center justify-center min-h-[44px] min-w-[44px] px-2.5 rounded-xl border border-bdr3 bg-surf text-tx hover:bg-act transition-colors cursor-pointer shrink-0"
             >
               <MoreHorizontal size={18} />
               {isAdmin && noKtxCount > 0 && (
@@ -3395,6 +3535,21 @@ export function WorkerManagementClient() {
                   <CheckCircle2 size={15} className="text-ok" />
                   <span>Cập nhật Tạm Trú (Nạp file)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => { setMobileMoreOpen(false); setShowAddressStandardize(true); }}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <MapPin size={15} className="text-wn" />
+                    <span>Chuẩn hóa địa chỉ 2025</span>
+                  </span>
+                  {addressNeedsReviewCount > 0 && (
+                    <span className="text-[11px] font-mono tabular-nums font-bold text-wn">
+                      {addressNeedsReviewCount}
+                    </span>
+                  )}
+                </button>
                 {isAdmin && (
                   <button
                     type="button"
@@ -3439,16 +3594,15 @@ export function WorkerManagementClient() {
 
           {/* ── Desktop Action Buttons (lg+): Clean 3-Control Architecture ── */}
           <div className="hidden lg:flex items-center gap-2 shrink-0">
-            {/* 1. Nhập / Xuất Excel dropdown */}
             <div className="relative" ref={excelMenuRef}>
               <button
                 type="button"
                 onClick={() => { setExcelMenuOpen(v => !v); setBulkToolsMenuOpen(false); }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-bdr2 bg-surf text-tx text-xs sm:text-sm font-semibold hover:bg-act transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-bdr2 bg-surf text-tx text-xs font-semibold hover:bg-act transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Download size={15} className="text-mu" />
-                <span>Nhập / Xuất Excel</span>
-                <ChevronDown size={14} className={`text-mu transition-transform ${excelMenuOpen ? 'rotate-180' : ''}`} />
+                <Download size={14} className="text-mu" />
+                <span>Excel</span>
+                <ChevronDown size={13} className={`text-mu transition-transform ${excelMenuOpen ? 'rotate-180' : ''}`} />
               </button>
               {excelMenuOpen && (
                 <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-bdr2 bg-surf shadow-xl py-1.5 z-50">
@@ -3481,21 +3635,20 @@ export function WorkerManagementClient() {
               )}
             </div>
 
-            {/* 2. Thao tác hàng loạt dropdown */}
             <div className="relative" ref={bulkToolsMenuRef}>
               <button
                 type="button"
                 onClick={() => { setBulkToolsMenuOpen(v => !v); setExcelMenuOpen(false); }}
-                className="relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-bdr2 bg-surf text-tx text-xs sm:text-sm font-semibold hover:bg-act transition-colors cursor-pointer whitespace-nowrap"
+                className="relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-bdr2 bg-surf text-tx text-xs font-semibold hover:bg-act transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Sparkles size={15} className="text-mu" />
-                <span>Thao tác hàng loạt</span>
+                <Sparkles size={14} className="text-mu" />
+                <span>Hàng loạt</span>
                 {noKtxCount > 0 && (
                   <span className="ml-0.5 text-[11px] font-mono font-bold text-dgr">
                     ({noKtxCount})
                   </span>
                 )}
-                <ChevronDown size={14} className={`text-mu transition-transform ${bulkToolsMenuOpen ? 'rotate-180' : ''}`} />
+                <ChevronDown size={13} className={`text-mu transition-transform ${bulkToolsMenuOpen ? 'rotate-180' : ''}`} />
               </button>
               {bulkToolsMenuOpen && (
                 <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-bdr2 bg-surf shadow-xl py-1.5 z-50">
@@ -3506,6 +3659,21 @@ export function WorkerManagementClient() {
                   >
                     <Sparkles size={14} className="text-wn shrink-0" />
                     <span>Chuẩn hóa &amp; Lọc trùng dữ liệu</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setBulkToolsMenuOpen(false); setShowAddressStandardize(true); }}
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <MapPin size={14} className="text-wn shrink-0" />
+                      <span>Chuẩn hóa địa chỉ 2025 (63→34)</span>
+                    </span>
+                    {addressNeedsReviewCount > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums font-bold text-wn">
+                        {addressNeedsReviewCount}
+                      </span>
+                    )}
                   </button>
                   {isAdmin && (
                     <button
@@ -3571,134 +3739,64 @@ export function WorkerManagementClient() {
               )}
             </div>
 
-            {/* 3. Primary CTA: Thêm Công Nhân */}
             {(isAdmin || (currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
               <button
                 type="button"
                 onClick={() => { setReentryPrefill(null); setShowAddModal(true); }}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl btn-glow-primary text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Plus size={16} />
+                <Plus size={15} />
                 <span>Thêm Công Nhân</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* ── Unified 3-Tab Nhân sự Hub Switcher ── */}
-        {(() => {
-          const activeResidents = workers.filter(w => !w.ngayRaKTX);
-          let tamTruReg = 0;
-          let tamTruUnreg = 0;
-          let tamTruOverdue3 = 0;
-          let tamTruExpiring = 0;
-          let tamTruExpired = 0;
-          for (const w of activeResidents) {
-            if (w.tamTruStatus === 'registered') {
-              tamTruReg++;
-              const exp = getDateExpiryStatus(w.tamTruHetHan, 15);
-              if (exp.state === 'expired') tamTruExpired++;
-              else if (exp.state === 'expiring') tamTruExpiring++;
-            } else {
-              tamTruUnreg++;
-              const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-              if (d !== null && d > 3) tamTruOverdue3++;
+        {hubTab === 'tam_tru' && (
+          <TamTruBatchPanel
+            activeResidents={hubStats.activeResidents}
+            selectedIds={selectedIds}
+            counts={{
+              overdue3: hubStats.tamTruOverdue3,
+              unregistered: hubStats.tamTruUnreg,
+              registered: hubStats.tamTruReg,
+              expiring: hubStats.tamTruExpiring,
+              expired: hubStats.tamTruExpired,
+            }}
+            activeFilter={tamTruCardFilter}
+            onSelectCardFilter={nextId => {
+              setTamTruCardFilter(nextId);
+              setFilters(prev => ({
+                ...prev,
+                tamTruStatus:
+                  nextId === 'all'
+                    ? ''
+                    : nextId === 'unregistered' || nextId === 'overdue3'
+                      ? 'unregistered'
+                      : 'registered',
+              }));
+              setPage(1);
+            }}
+            onOpenBatchUpdate={() =>
+              setTamTruBatchState({
+                open: true,
+                targetIds: Array.from(selectedIds),
+                initialTab: selectedIds.size > 0 ? 'selected' : 'reconcile',
+              })
             }
-          }
-          return (
-            <>
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr w-fit overflow-x-auto max-w-full">
-                {[
-                  { id: 'residents' as const, label: 'Danh sách đang ở', count: activeResidents.length },
-                  { id: 'tam_tru' as const, label: 'Đăng ký tạm trú', count: tamTruUnreg },
-                  { id: 'teams' as const, label: 'Tổ đội & Đơn vị', count: undefined },
-                ].map(t => {
-                  const active = hubTab === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        setHubTab(t.id);
-                        if (t.id === 'tam_tru' && tamTruCardFilter === 'all' && !filters.tamTruStatus) {
-                          setFilters(prev => ({ ...prev, tamTruStatus: 'unregistered' }));
-                          setTamTruCardFilter('unregistered');
-                          setPage(1);
-                        } else if (t.id === 'residents' && tamTruCardFilter !== 'all') {
-                          setTamTruCardFilter('all');
-                          setFilters(prev => ({ ...prev, tamTruStatus: '' }));
-                          setPage(1);
-                        }
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active ? 'bg-pri text-white shadow-sm' : 'text-mu hover:text-tx hover:bg-act/60'
-                      }`}
-                    >
-                      <span>{t.label}</span>
-                      {t.count !== undefined && (
-                        <span
-                          className={`text-[11px] font-mono font-tabular px-1.5 py-0.5 rounded-md ${
-                            active
-                              ? 'bg-white/20 text-white'
-                              : t.id === 'tam_tru' && t.count > 0
-                              ? 'tint-wn text-wn'
-                              : 'bg-act text-mu'
-                          }`}
-                        >
-                          {t.count.toLocaleString('vi-VN')}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {hubTab === 'tam_tru' && (
-                <TamTruBatchPanel
-                  activeResidents={activeResidents}
-                  selectedIds={selectedIds}
-                  counts={{
-                    overdue3: tamTruOverdue3,
-                    unregistered: tamTruUnreg,
-                    registered: tamTruReg,
-                    expiring: tamTruExpiring,
-                    expired: tamTruExpired,
-                  }}
-                  activeFilter={tamTruCardFilter}
-                  onSelectCardFilter={nextId => {
-                    setTamTruCardFilter(nextId);
-                    setFilters(prev => ({
-                      ...prev,
-                      tamTruStatus:
-                        nextId === 'all'
-                          ? ''
-                          : nextId === 'unregistered' || nextId === 'overdue3'
-                            ? 'unregistered'
-                            : 'registered',
-                    }));
-                    setPage(1);
-                  }}
-                  onOpenBatchUpdate={() =>
-                    setTamTruBatchState({
-                      open: true,
-                      targetIds: Array.from(selectedIds),
-                      initialTab: selectedIds.size > 0 ? 'selected' : 'reconcile',
-                    })
-                  }
-                  onOpenTamTruExport={() => setShowTamTruExport(true)}
-                  onBulkUpdateFallback={bulkUpdateWorkers}
-                  onRefreshWorkers={refreshWorkers}
-                  actorName={currentUser?.name || currentUser?.email || 'Quản lý'}
-                  onAuditLog={detail => {
-                    try {
-                      addLog(currentUser?.email || 'system', 'Đổi trạng thái tạm trú', detail);
-                    } catch {}
-                  }}
-                />
-              )}
-            </>
-          );
-        })()}
+            onOpenTamTruExport={() => setShowTamTruExport(true)}
+            onOpenAddressStandardize={() => setShowAddressStandardize(true)}
+            addressNeedsReviewCount={addressNeedsReviewCount}
+            onBulkUpdateFallback={bulkUpdateWorkers}
+            onRefreshWorkers={refreshWorkers}
+            actorName={currentUser?.name || currentUser?.email || 'Quản lý'}
+            onAuditLog={detail => {
+              try {
+                addLog(currentUser?.email || 'system', 'Đổi trạng thái tạm trú', detail);
+              } catch {}
+            }}
+          />
+        )}
 
       {hubTab === 'teams' ? (
         <TeamsManagementClient embedded />
@@ -3767,21 +3865,49 @@ export function WorkerManagementClient() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Desktop Smart 7-Column / Full 16-Column Mode Switcher */}
+          <div
+            className="hidden md:inline-flex items-center p-0.5 rounded-lg bg-surf border border-bdr2 shrink-0"
+            role="group"
+            aria-label="Chế độ hiển thị bảng công nhân"
+          >
+            <button
+              type="button"
+              onClick={() => toggleCompactTableView(true)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                compactTableView ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+              }`}
+              title="Gọn 7 cột chính — không cần cuộn ngang trên laptop"
+            >
+              Gọn 7 cột
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleCompactTableView(false)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                !compactTableView ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+              }`}
+              title="Đầy đủ 16 cột chi tiết (có thể ẩn/hiện từng cột)"
+            >
+              Đầy đủ
+            </button>
+          </div>
+
           {/* Desktop Column Visibility & Density Picker */}
           <div ref={columnPopoverRef} className="relative hidden md:block">
             <button
               type="button"
               onClick={() => setShowColumnPopover(prev => !prev)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border transition-colors cursor-pointer ${
-                showColumnPopover || tablePrefs.hiddenColumns.length > 0 || tablePrefs.density === 'compact'
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border transition-colors cursor-pointer ${
+                showColumnPopover || (!compactTableView && tablePrefs.hiddenColumns.length > 0) || tablePrefs.density === 'compact'
                   ? 'bg-bdg border-pri2/50 text-lnk'
                   : 'bg-surf border-bdr2 text-tx hover:bg-act'
               }`}
-              title="Ẩn/hiện cột bảng và chọn mật độ dòng"
+              title="Chọn mật độ dòng và ẩn/hiện cột bảng"
             >
               <Columns3 size={13} />
-              <span>Cột &amp; Mật độ</span>
-              {tablePrefs.hiddenColumns.length > 0 && (
+              <span>{compactTableView ? 'Mật độ' : 'Cột & Mật độ'}</span>
+              {!compactTableView && tablePrefs.hiddenColumns.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded bg-pri text-white text-[10px] font-tabular font-bold">
                   -{tablePrefs.hiddenColumns.length}
                 </span>
@@ -3824,41 +3950,56 @@ export function WorkerManagementClient() {
                   </div>
                 </div>
 
-                <div className="border-t border-bdr pt-2.5 space-y-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu block">
-                    Hiển thị cột trên bảng
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5 max-h-56 overflow-y-auto scrollbar-thin pr-1">
-                    {TOGGLEABLE_WORKER_COLUMNS.map(col => {
-                      const visible = !hiddenColumnsSet.has(col.key);
-                      return (
-                        <label
-                          key={col.key}
-                          className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-act cursor-pointer text-xs text-tx select-none"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={visible}
-                            onChange={() => toggleTableColumn(col.key)}
-                            className="w-3.5 h-3.5 rounded accent-primary cursor-pointer"
-                          />
-                          <span className="truncate">{col.label}</span>
-                        </label>
-                      );
-                    })}
+                {!compactTableView && (
+                  <div className="border-t border-bdr pt-2.5 space-y-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-mu block">
+                      Hiển thị cột trên bảng
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5 max-h-56 overflow-y-auto scrollbar-thin pr-1">
+                      {TOGGLEABLE_WORKER_COLUMNS.map(col => {
+                        const visible = !hiddenColumnsSet.has(col.key);
+                        return (
+                          <label
+                            key={col.key}
+                            className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-act cursor-pointer text-xs text-tx select-none"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={visible}
+                              onChange={() => toggleTableColumn(col.key)}
+                              className="w-3.5 h-3.5 rounded accent-primary cursor-pointer"
+                            />
+                            <span className="truncate">{col.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </div>
 
+          {!showSaveViewInput && savedViews.length === 0 && (
+            <button
+              type="button"
+              onClick={() => setShowSaveViewInput(true)}
+              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-dashed border-bdr2 text-[11px] font-semibold text-mu hover:text-lnk hover:bg-act transition-colors cursor-pointer whitespace-nowrap"
+              title="Lưu tổ hợp bộ lọc hiện tại để mở nhanh lần sau"
+            >
+              <BookmarkPlus size={12} />
+              <span>Lưu bộ lọc</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowDataHygiene(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border border-bdr2 bg-surf text-lnk hover:bg-act transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border border-bdr2 bg-surf text-lnk hover:bg-act transition-colors cursor-pointer shrink-0"
           >
             <Sparkles size={13} />
-            <span>Làm sạch dữ liệu</span>
+            <span className="hidden xl:inline">Làm sạch dữ liệu</span>
+            <span className="xl:hidden">Làm sạch</span>
             {hygieneStats.totalIssues > 0 && (
               <span className="px-1.5 py-0.2 rounded-md bg-wn/20 text-wn font-tabular text-[11px]">
                 {hygieneStats.totalIssues}
@@ -3868,73 +4009,75 @@ export function WorkerManagementClient() {
         </div>
       </div>
 
-      {/* Saved Filter Views Strip */}
-      <div className="flex items-center gap-1.5 flex-wrap text-xs">
-        <span className="text-[11px] font-bold text-mu inline-flex items-center gap-1 mr-0.5">
-          <Bookmark size={12} /> Bộ lọc đã lưu:
-        </span>
-        {savedViews.map(v => (
-          <div
-            key={v.id}
-            className="inline-flex items-center rounded-lg border border-bdr2 bg-surf hover:border-pri2/50 overflow-hidden transition-colors"
-          >
+      {/* Saved Filter Views Strip (only shown when views exist or adding a new view) */}
+      {(savedViews.length > 0 || showSaveViewInput) && (
+        <div className="flex items-center gap-1.5 flex-wrap text-xs">
+          <span className="text-[11px] font-bold text-mu inline-flex items-center gap-1 mr-0.5">
+            <Bookmark size={12} /> Bộ lọc đã lưu:
+          </span>
+          {savedViews.map(v => (
+            <div
+              key={v.id}
+              className="inline-flex items-center rounded-lg border border-bdr2 bg-surf hover:border-pri2/50 overflow-hidden transition-colors"
+            >
+              <button
+                type="button"
+                onClick={() => handleApplySavedView(v)}
+                className="px-2.5 py-1 text-[11px] font-semibold text-tx hover:text-lnk hover:bg-act/60 transition-colors cursor-pointer"
+                title="Bấm để áp dụng nhanh bộ lọc này"
+              >
+                {v.name}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteSavedView(v.id)}
+                aria-label={`Xóa bộ lọc ${v.name}`}
+                className="px-1.5 py-1 text-mu hover:text-dgr hover:bg-dgrbg/50 border-l border-bdr transition-colors cursor-pointer"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          ))}
+          {showSaveViewInput ? (
+            <div className="inline-flex items-center gap-1 bg-surf border border-pri2/60 rounded-lg px-2 py-0.5">
+              <input
+                autoFocus
+                value={newViewName}
+                onChange={e => setNewViewName(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') handleSaveCurrentView();
+                  if (e.key === 'Escape') { setShowSaveViewInput(false); setNewViewName(''); }
+                }}
+                placeholder="VD: KTX 1 chưa ĐK tạm trú..."
+                className="bg-transparent text-xs text-tx placeholder-mu focus:outline-none w-44 py-0.5"
+              />
+              <button
+                type="button"
+                onClick={handleSaveCurrentView}
+                className="px-2 py-0.5 rounded bg-pri text-white text-[11px] font-bold cursor-pointer"
+              >
+                Lưu
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowSaveViewInput(false); setNewViewName(''); }}
+                className="p-0.5 text-mu hover:text-tx cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
-              onClick={() => handleApplySavedView(v)}
-              className="px-2.5 py-1 text-[11px] font-semibold text-tx hover:text-lnk hover:bg-act/60 transition-colors cursor-pointer"
-              title="Bấm để áp dụng nhanh bộ lọc này"
+              onClick={() => setShowSaveViewInput(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-bdr2 text-[11px] font-semibold text-lnk hover:bg-bdg/50 transition-colors cursor-pointer"
             >
-              {v.name}
+              <BookmarkPlus size={12} />
+              <span>Lưu bộ lọc hiện tại</span>
             </button>
-            <button
-              type="button"
-              onClick={() => handleDeleteSavedView(v.id)}
-              aria-label={`Xóa bộ lọc ${v.name}`}
-              className="px-1.5 py-1 text-mu hover:text-dgr hover:bg-dgrbg/50 border-l border-bdr transition-colors cursor-pointer"
-            >
-              <X size={11} />
-            </button>
-          </div>
-        ))}
-        {showSaveViewInput ? (
-          <div className="inline-flex items-center gap-1 bg-surf border border-pri2/60 rounded-lg px-2 py-0.5">
-            <input
-              autoFocus
-              value={newViewName}
-              onChange={e => setNewViewName(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') handleSaveCurrentView();
-                if (e.key === 'Escape') { setShowSaveViewInput(false); setNewViewName(''); }
-              }}
-              placeholder="VD: KTX 1 chưa ĐK tạm trú..."
-              className="bg-transparent text-xs text-tx placeholder-mu focus:outline-none w-44 py-0.5"
-            />
-            <button
-              type="button"
-              onClick={handleSaveCurrentView}
-              className="px-2 py-0.5 rounded bg-pri text-white text-[11px] font-bold cursor-pointer"
-            >
-              Lưu
-            </button>
-            <button
-              type="button"
-              onClick={() => { setShowSaveViewInput(false); setNewViewName(''); }}
-              className="p-0.5 text-mu hover:text-tx cursor-pointer"
-            >
-              <X size={12} />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setShowSaveViewInput(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-bdr2 text-[11px] font-semibold text-lnk hover:bg-bdg/50 transition-colors cursor-pointer"
-          >
-            <BookmarkPlus size={12} />
-            <span>Lưu bộ lọc hiện tại</span>
-          </button>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       <BulkActionBar
         selectedCount={selectedIds.size}
@@ -3962,6 +4105,8 @@ export function WorkerManagementClient() {
         hiddenColumns={hiddenColumnsSet}
         density={tablePrefs.density}
         getDisciplineSummary={disciplineIndex?.getSummary}
+        compactView={compactTableView}
+        activeWorkerId={viewingWorker?.id ?? null}
       />
 
       {/* Pagination */}
@@ -4010,7 +4155,21 @@ export function WorkerManagementClient() {
         />
       )}
       {editingWorker && <WorkerFormModal worker={editingWorker} onSave={handleSave} onClose={() => setEditingWorker(null)} allWorkers={workers} />}
-      {viewingWorker && <WorkerDetailModal worker={viewingWorker} onClose={() => setViewingWorker(null)} onEdit={w => { setViewingWorker(null); setEditingWorker(w); }} canEdit={canWriteBlock(viewingWorker.day, viewingWorker.ktx)} onDelete={canDeleteSingle && canWriteBlock(viewingWorker.day, viewingWorker.ktx) ? w => { setViewingWorker(null); setDeleteTarget(w); } : undefined} />}
+      {viewingWorker && (() => {
+        const idx = paginated.findIndex(item => item.id === viewingWorker.id);
+        return (
+          <WorkerDetailModal
+            worker={viewingWorker}
+            onClose={() => setViewingWorker(null)}
+            onEdit={w => { setViewingWorker(null); setEditingWorker(w); }}
+            canEdit={canWriteBlock(viewingWorker.day, viewingWorker.ktx)}
+            onDelete={canDeleteSingle && canWriteBlock(viewingWorker.day, viewingWorker.ktx) ? w => { setViewingWorker(null); setDeleteTarget(w); } : undefined}
+            onNavigatePrev={idx > 0 ? () => setViewingWorker(paginated[idx - 1]) : undefined}
+            onNavigateNext={idx >= 0 && idx < paginated.length - 1 ? () => setViewingWorker(paginated[idx + 1]) : undefined}
+            positionLabel={idx >= 0 ? `${idx + 1}/${paginated.length}` : undefined}
+          />
+        );
+      })()}
       {deleteTarget && canDeleteSingle && <DeleteConfirmModal target={deleteTarget} onConfirm={(payload) => handleDelete(deleteTarget, payload)} onClose={() => setDeleteTarget(null)} />}
       {showImport && <ExcelImportModal onClose={() => setShowImport(false)} onImport={handleImport} existingWorkers={workers} />}
       {showTamTruExport && (
@@ -4051,6 +4210,23 @@ export function WorkerManagementClient() {
           }}
           canWriteBlock={canWriteBlock}
           isAdmin={isAdmin}
+        />
+      )}
+      {showAddressStandardize && (
+        <AddressStandardizationModal
+          open={showAddressStandardize}
+          onClose={() => setShowAddressStandardize(false)}
+          workers={workers}
+          ktxScope={selectedKtxScope}
+          canWriteBlock={canWriteBlock}
+          isAdmin={isAdmin}
+          onSaveBatch={async updates => {
+            await bulkUpdateAddresses(updates);
+            writeAuditLog(
+              'UPDATE',
+              `Chuẩn hóa địa chỉ sau sáp nhập 2025 cho ${updates.length} công nhân`
+            );
+          }}
         />
       )}
       {showBulkAssignKtx && isAdmin && <BulkAssignKtxModal workers={workers} onClose={() => setShowBulkAssignKtx(false)} onAssign={handleBulkAssignKtx} />}

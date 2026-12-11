@@ -381,14 +381,14 @@ export default function NotificationCenter({
         <button
           type="button"
           onClick={() => setOpen(v => !v)}
-          className="relative p-2 rounded-xl text-nav hover:text-tx hover:bg-act transition-colors duration-100 cursor-pointer"
+          className="relative inline-flex items-center justify-center min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-0 lg:p-2 rounded-xl text-nav hover:text-tx hover:bg-act transition-colors duration-100 cursor-pointer"
           title="Trung tâm thông báo"
           aria-label="Mở trung tâm thông báo"
         >
-          <Bell size={17} className={hasCritical ? 'text-dgr' : 'text-tx'} />
+          <Bell size={18} className={hasCritical ? 'text-dgr' : 'text-tx'} />
           {totalActionCount > 0 && (
             <span
-              className={`absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center font-tabular ${
+              className={`absolute top-1.5 right-1.5 lg:-top-0.5 lg:-right-0.5 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center font-tabular ${
                 hasCritical ? 'bg-dgr' : 'bg-amber-500'
               }`}
             >

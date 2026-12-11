@@ -50,12 +50,12 @@ export default function OperationsHubClient() {
   return (
     <div className="w-full">
       {!isTechnician && (
-        <div className="sticky top-0 z-20 bg-side/95 backdrop-blur border-b border-bdr px-4 sm:px-6 py-2.5">
-          <div className="max-w-screen-2xl mx-auto flex items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto max-w-full">
+        <div className="mobile-sticky-below-header z-20 bg-side/95 backdrop-blur border-b border-bdr px-3 sm:px-6 py-2 sm:py-2.5">
+          <div className="max-w-screen-2xl mx-auto flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto max-w-full scrollbar-thin">
               {[
                 { id: 'handover' as OpsTab, label: 'Sổ Giao Ca 24/7', icon: ClipboardCheck },
-                { id: 'security' as OpsTab, label: 'An Ninh, Kỷ Luật & Rà Soát Ảo', icon: ShieldAlert },
+                { id: 'security' as OpsTab, label: 'An Ninh & Kỷ Luật', icon: ShieldAlert },
               ].map(tab => {
                 const Icon = tab.icon;
                 const active = activeTab === tab.id;
@@ -64,7 +64,7 @@ export default function OperationsHubClient() {
                     key={tab.id}
                     type="button"
                     onClick={() => switchTab(tab.id)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active ? 'bg-pri text-white shadow-sm' : 'text-mu hover:text-tx hover:bg-act/60'
                     }`}
                   >

@@ -20,13 +20,18 @@ interface PrintBedRow {
   ho_va_ten: string | null;
 }
 
-const QR_BASE = 'https://phuocvinhtaynew2027.vercel.app/qr-portal?tab=bed_inspect&bed_qr=';
+function getBedQrBase(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/qr-portal?tab=bed_inspect&bed_qr=`;
+  }
+  return '/qr-portal?tab=bed_inspect&bed_qr=';
+}
 
 function bedQrUrl(bed: PrintBedRow): string {
   const data = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bed?.id || '')
     ? bed.id
     : encodeURIComponent([bed?.ktx, bed?.day, bed?.phong_so, bed?.giuong].filter(Boolean).join('|'));
-  return `${QR_BASE}${data}`;
+  return `${getBedQrBase()}${data}`;
 }
 
 interface Props {

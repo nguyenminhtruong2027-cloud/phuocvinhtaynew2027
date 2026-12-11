@@ -17,6 +17,8 @@ import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 import { compareKtxNames, DEFAULT_ROOM_CAPACITY } from '@/data/workers';
 import { fetchRoomCapacities, fetchFacilitiesList, FacilityItem, resolveRoomCapacity, RoomCapacityMap, formatRoomDisplay, normalizeRoomLabel, extractRoomNumber, invalidateFacilitiesCache } from '@/lib/facilityCapacity';
 import { reconcileBedsWithWorkers, releaseBedsForWorkers, releaseBedByLocation, normalizeBedLabel, deduplicateBedRows } from '@/lib/bedSync';
@@ -196,6 +198,8 @@ export default function BedManagementClient() {
   const searchParams = useSearchParams();
   const { isAdmin, canWriteBlock, currentUser } = useAuth();
   const { addLog } = useAudit();
+  const { selectedKtxScope } = useOperations();
+  const { openWorker360, openRoom360 } = useWorkspace();
   const {
     workers: contextWorkers,
     setWorkers: setContextWorkers,
@@ -271,6 +275,23 @@ export default function BedManagementClient() {
   const [filterDay, setFilterDay] = useState(() => searchParams?.get('day') || '');
   const [filterRoom, setFilterRoom] = useState(() => searchParams?.get('room') || '');
   const [filterStatus, setFilterStatus] = useState<BedFilterStatus>(initialStatus);
+
+  // Sync with GlobalTopBar KTX Scope (preserving explicit URL ?ktx= on initial mount)
+  const prevGlobalKtxRef = useRef<string | null>(null);
+  useEffect(() => {
+    const isInitial = prevGlobalKtxRef.current === null;
+    if (prevGlobalKtxRef.current === selectedKtxScope) return;
+    prevGlobalKtxRef.current = selectedKtxScope;
+    if (isInitial) {
+      if (!searchParams?.get('ktx') && selectedKtxScope !== 'all') {
+        setFilterKtx(selectedKtxScope);
+      }
+      return;
+    }
+    setFilterKtx(selectedKtxScope === 'all' ? '' : selectedKtxScope);
+    setFilterDay('');
+    setFilterRoom('');
+  }, [selectedKtxScope, searchParams]);
   const [roomLocks, setRoomLocks] = useState<RoomLockMap>(() => loadLocalRoomLocks());
   const [showUnassignedDock, setShowUnassignedDock] = useState<boolean>(false);
   const [pickedWorker, setPickedWorker] = useState<UnassignedWorkerItem | null>(null);
@@ -2473,8 +2494,8 @@ export default function BedManagementClient() {
           </div>
         </div>
 
-        {/* Clean Stats Strip (3-col mobile / 6-col desktop) */}
-        <div className="grid grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
+        {/* Clean Stats Strip (2-col mobile / 3-col sm / 6-col desktop) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
           {[
             { label: 'Tổng giường', value: bedsFiltered.length, color: 'text-tx' },
             { label: 'Đã ở', value: occupiedCount, color: 'text-ok' },
@@ -2483,9 +2504,9 @@ export default function BedManagementClient() {
             { label: 'Bảo trì', value: maintenanceCount, color: 'text-wn' },
             { label: 'Lấp đầy', value: `${fillRateInView}%`, color: 'text-lnk' },
           ].map(s => (
-            <div key={s.label} className="rounded-xl border border-bdr bg-page/45 px-2.5 py-2">
-              <p className="text-[10.5px] sm:text-[11px] text-mu font-medium truncate">{s.label}</p>
-              <p className={`text-base sm:text-xl font-extrabold font-tabular mt-0.5 ${s.color}`}>
+            <div key={s.label} className="rounded-xl border border-bdr bg-page/45 px-3 py-2.5 sm:px-2.5 sm:py-2">
+              <p className="text-[11px] text-mu font-medium truncate">{s.label}</p>
+              <p className={`text-lg sm:text-xl font-extrabold font-tabular mt-0.5 ${s.color}`}>
                 {typeof s.value === 'number' ? s.value.toLocaleString('vi-VN') : s.value}
               </p>
             </div>
@@ -2493,25 +2514,27 @@ export default function BedManagementClient() {
         </div>
 
         {/* Sub-View Switcher + Unassigned Queue Toggle + Compact Legend */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-bdr">
-          <div className="flex flex-wrap items-center gap-2">
-            <SlidingTabs
-              layoutId="bed-management-subview"
-              compact
-              value={view}
-              onChange={setView}
-              tabs={[
-                { id: 'rooms', label: 'Thẻ Phòng', icon: Building2 },
-                { id: 'grid', label: 'Sơ Đồ Giường', icon: LayoutGrid },
-                { id: 'table', label: 'Danh Sách', icon: Table2 },
-                { id: 'analytics', label: 'Lấp Đầy', icon: BarChart3 },
-              ]}
-            />
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 pt-2.5 border-t border-bdr">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 min-w-0">
+            <div className="overflow-x-auto scrollbar-thin max-w-full">
+              <SlidingTabs
+                layoutId="bed-management-subview"
+                compact
+                value={view}
+                onChange={setView}
+                tabs={[
+                  { id: 'rooms', label: 'Thẻ Phòng', icon: Building2 },
+                  { id: 'grid', label: 'Sơ Đồ Giường', icon: LayoutGrid },
+                  { id: 'table', label: 'Danh Sách', icon: Table2 },
+                  { id: 'analytics', label: 'Lấp Đầy', icon: BarChart3 },
+                ]}
+              />
+            </div>
 
             <button
               type="button"
               onClick={() => setShowUnassignedDock(prev => !prev)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto ${
                 showUnassignedDock
                   ? 'bg-pri text-white border-pri'
                   : unassignedWorkersList.length > 0
@@ -3348,9 +3371,31 @@ export default function BedManagementClient() {
                 <h3 className="font-bold text-tx flex items-center gap-2">
                   <BedDouble size={16} className="text-pri2" /> Giường {drawerBed?.giuong || '?'}
                 </h3>
-                <p className="text-xs text-mu mt-0.5 font-tabular truncate">
-                  {[drawerBed?.ktx, drawerBed?.day, `Phòng ${drawerBed?.phong_so || '?'}`].filter(Boolean).join(' · ')}
-                </p>
+                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                  <p className="text-xs text-mu font-tabular truncate">
+                    {[drawerBed?.ktx, drawerBed?.day, `Phòng ${drawerBed?.phong_so || '?'}`].filter(Boolean).join(' · ')}
+                  </p>
+                  {drawerBed?.ktx && drawerBed?.day && drawerBed?.phong_so && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = drawerBed;
+                        setDrawerBed(null);
+                        setShowTransferModal(false);
+                        const normR = normalizeRoomLabel(target.phong_so);
+                        openRoom360(target.ktx, target.day, normR, {
+                          label: `${target.day} · P.${normR}`,
+                          sublabel: target.ktx,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-bdg hover:bg-act border border-bdr2 text-[10px] font-bold text-lnk cursor-pointer whitespace-nowrap"
+                      title="Mở ngăn kéo 360° toàn phòng (cư dân + CSVC + bảo trì)"
+                    >
+                      <DoorOpen size={10} />
+                      <span>Phòng 360°</span>
+                    </button>
+                  )}
+                </div>
               </div>
               {drawerBed?.status === 'maintenance' && (
                 <span className="hidden sm:inline-flex mx-2 items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md tint-wn text-wn border border-wn shrink-0"><Wrench size={10} /> Bảo trì</span>
@@ -3363,6 +3408,7 @@ export default function BedManagementClient() {
                 const w = getWorkerForBed(drawerBed);
                 const name = drawerBed?.ho_va_ten || w?.hoVaTen || '';
                 const female = isFemale(w);
+                const resolvedWid = drawerBed?.worker_id || w?.id || null;
                 if (!name) {
                   return (
                     <div className="rounded-xl border border-bdr2 bg-bdg p-4 text-sm text-lnk">
@@ -3376,10 +3422,47 @@ export default function BedManagementClient() {
                       {name.charAt(0).toUpperCase()}
                     </div>
                     <div className="flex-1 min-w-0 space-y-1">
-                      <p className="text-base font-bold text-tx flex items-center gap-2 truncate">
-                        {name}
-                        {female && <VenusAndMars size={14} className="text-pink-tone shrink-0" />}
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        {resolvedWid ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerBed(null);
+                              setShowTransferModal(false);
+                              openWorker360(resolvedWid, {
+                                label: name,
+                                sublabel: [drawerBed?.day, drawerBed?.phong_so ? `P.${drawerBed.phong_so}` : '', drawerBed?.giuong ? `G${drawerBed.giuong}` : ''].filter(Boolean).join(' · '),
+                              });
+                            }}
+                            className="text-base font-bold text-tx hover:text-lnk hover:underline flex items-center gap-2 truncate text-left cursor-pointer"
+                            title="Mở hồ sơ 360° (Tạm trú · Kỷ luật · Bảo trì)"
+                          >
+                            <span className="truncate">{name}</span>
+                            {female && <VenusAndMars size={14} className="text-pink-tone shrink-0" />}
+                          </button>
+                        ) : (
+                          <p className="text-base font-bold text-tx flex items-center gap-2 truncate">
+                            {name}
+                            {female && <VenusAndMars size={14} className="text-pink-tone shrink-0" />}
+                          </p>
+                        )}
+                        {resolvedWid && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerBed(null);
+                              setShowTransferModal(false);
+                              openWorker360(resolvedWid, {
+                                label: name,
+                                sublabel: [drawerBed?.day, drawerBed?.phong_so ? `P.${drawerBed.phong_so}` : ''].filter(Boolean).join(' · '),
+                              });
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-bg hover:bg-act border border-bdr2 text-[11px] font-semibold text-lnk shrink-0 cursor-pointer whitespace-nowrap"
+                          >
+                            Hồ sơ 360°
+                          </button>
+                        )}
+                      </div>
                       <p className="text-xs text-mu font-tabular flex items-center gap-1.5"><User size={11} className="shrink-0" /> Mã NV: {drawerBed?.ma_nv || w?.maNV || '—'}</p>
                       <p className="text-xs text-mu flex items-center gap-1.5 truncate"><Briefcase size={11} className="shrink-0" /> Đơn vị: {w?.donVi || '—'}</p>
                       <p className="text-xs text-mu font-tabular flex items-center gap-1.5"><Phone size={11} className="shrink-0" /> SĐT: {w?.soDienThoai || '—'}</p>

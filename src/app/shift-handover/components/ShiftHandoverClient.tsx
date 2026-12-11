@@ -29,6 +29,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAudit } from '@/context/AuditContext';
+import { useOperations } from '@/context/OperationsContext';
 import { createClient } from '@/lib/supabase/client';
 import { fetchFacilitiesList, FacilityItem } from '@/lib/facilityCapacity';
 import {
@@ -110,6 +111,7 @@ export default function ShiftHandoverClient() {
   const { currentUser, isAdmin } = useAuth();
   const { workers } = useWorkers();
   const { addLog } = useAudit();
+  const { selectedKtxScope } = useOperations();
 
   const currentShiftInfo = useMemo(() => detectCurrentShiftVN(), []);
   const todayVN = useMemo(() => getTodayDateVietnam(), []);
@@ -135,7 +137,13 @@ export default function ShiftHandoverClient() {
   // Composer form state
   const [shiftDate, setShiftDate] = useState(currentShiftInfo.date);
   const [shiftType, setShiftType] = useState<ShiftType>(currentShiftInfo.shiftType);
-  const [ktxScope, setKtxScope] = useState<string>('Tất cả KTX');
+  const [ktxScope, setKtxScope] = useState<string>(() =>
+    selectedKtxScope === 'all' ? 'Tất cả KTX' : selectedKtxScope
+  );
+
+  useEffect(() => {
+    setKtxScope(selectedKtxScope === 'all' ? 'Tất cả KTX' : selectedKtxScope);
+  }, [selectedKtxScope]);
   const [checklist, setChecklist] = useState<ShiftChecklistItem[]>(() =>
     buildDefaultHandoverChecklist()
   );

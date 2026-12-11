@@ -764,6 +764,28 @@ export default function CCCDScannerModal({
                     />
                   </div>
                 </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-semibold text-mu block mb-1">Ngày cấp CCCD</label>
+                    <input
+                      type="text"
+                      value={ocrDraft.cccdNgayCap || ''}
+                      onChange={e => setOcrDraft(d => ({ ...(d || {}), cccdNgayCap: e.target.value }))}
+                      className="input-field text-sm font-mono"
+                      placeholder="DD/MM/YYYY"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-mu block mb-1">Nơi cấp CCCD</label>
+                    <input
+                      type="text"
+                      value={ocrDraft.cccdNoiCap || ''}
+                      onChange={e => setOcrDraft(d => ({ ...(d || {}), cccdNoiCap: e.target.value }))}
+                      className="input-field text-sm"
+                      placeholder="Cục CS QLHC về TTXH"
+                    />
+                  </div>
+                </div>
                 <div>
                   <label className="text-[11px] font-semibold text-mu block mb-1">Quê quán</label>
                   <input

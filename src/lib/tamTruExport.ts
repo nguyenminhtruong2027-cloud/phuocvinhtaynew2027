@@ -1,4 +1,4 @@
-import { Worker, naturalSortCompare } from '@/data/workers';
+import { Worker, calcSoNgay, naturalSortCompare } from '@/data/workers';
 import {
   exportToExcel,
   exportFormattedSheetToExcel,
@@ -9,12 +9,14 @@ import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import {
   getDateExpiryStatus,
+  getTamTruLoaiLabel,
   normalizeToDDMMYYYY,
   parseFlexibleVnDate,
   validateWorkerForTamTru,
   type TamTruExportTemplate,
   type TamTruValidationItem,
 } from '@/lib/cccdHelpers';
+import { getEffectivePostMergerAddress } from '@/lib/vnAddress2025';
 
 export type TamTruExportScope = 'unregistered' | 'overdue' | 'expiring' | 'today' | 'all';
 export type { TamTruExportTemplate };
@@ -239,9 +241,128 @@ export function summarizeTamTruValidation(
 }
 
 /**
+ * Canonical full-field row builder for exporting Worker Lists (Danh sách công nhân / Báo cáo KTX).
+ * Guarantees 100% of CCCD identity fields, KTX room/bed info, unit/team leader info, and temporary residence fields.
+ */
+export function buildFullWorkerExportRows(list: Worker[]): Record<string, string | number>[] {
+  return list.map((w, idx) => {
+    const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
+    const tamTruExpiry = w.tamTruStatus === 'registered' ? getDateExpiryStatus(w.tamTruHetHan, 15) : null;
+    const statusText =
+      w.tamTruStatus === 'registered'
+        ? tamTruExpiry?.state === 'expired' || tamTruExpiry?.state === 'expiring'
+          ? `Đã đăng ký (${tamTruExpiry.label})`
+          : 'Đã đăng ký'
+        : 'Chưa đăng ký';
+
+    const postMerger = getEffectivePostMergerAddress(w.hoKhauTinh, w.hoKhauMoi);
+
+    return {
+      'STT': idx + 1,
+      'Họ và tên': w.hoVaTen || '',
+      'Mã NV': w.maNV || '',
+      'Ngày sinh': normalizeToDDMMYYYY(w.ngaySinh),
+      'Giới tính': w.gioiTinh || '',
+      'Dân tộc': (w.danToc || '').trim() || 'Kinh',
+      'Quốc tịch': (w.quocTich || '').trim() || 'Việt Nam',
+      'Số CCCD / ĐDCN': w.cccd || w.soCCCD || '',
+      'Số CMND cũ': w.cmndCu || '',
+      'Ngày cấp CCCD': normalizeToDDMMYYYY(w.cccdNgayCap),
+      'Có giá trị đến': normalizeToDDMMYYYY(w.cccdNgayHetHan),
+      'Nơi cấp CCCD': w.cccdNoiCap || '',
+      'Quê quán (theo CCCD)': w.queQuan || '',
+      'Nơi thường trú (theo CCCD)': w.hoKhauTinh || '',
+      'Địa chỉ sau sáp nhập (2025)': postMerger.address || '',
+      'Nghề nghiệp': (w.ngheNghiep || '').trim() || '',
+      'Số điện thoại': w.soDienThoai || '',
+      'KTX': w.ktx || '',
+      'Dãy nhà': w.day || '',
+      'Phòng': w.phongSo || '',
+      'Giường': w.giuong || '',
+      'Đơn vị': w.donVi || '',
+      'Tiểu đoàn': w.tieuDoan || '',
+      'Tổ trưởng': w.toTruong || '',
+      'SĐT Tổ trưởng': w.sdtToTruong || '',
+      'Ngày vào KTX': normalizeToDDMMYYYY(w.ngayVaoKTX),
+      'Ngày ra KTX': normalizeToDDMMYYYY(w.ngayRaKTX),
+      'Dự kiến lưu trú đến': normalizeToDDMMYYYY(w.ngayDuKienRa),
+      'Số ngày lưu trú': soNgay ?? '',
+      'Loại hình cư trú': getTamTruLoaiLabel(w.tamTruLoai),
+      'Trạng thái tạm trú': statusText,
+      'Ngày ĐK tạm trú': normalizeToDDMMYYYY(w.tamTruNgayDK),
+      'Hạn tạm trú': normalizeToDDMMYYYY(w.tamTruHetHan),
+      'Mã hồ sơ DVC': w.tamTruMaHoSo || '',
+      'Ghi chú': w.ghiChu || '',
+    };
+  });
+}
+
+/**
+ * Canonical full-field row builder for Temporary Residence declarations (Mẫu CT01 / ASM / Đợt nộp Công an xã).
+ * Ensures every CCCD, personal, residence, KTX, and temporary-residence column is always exported completely.
+ */
+export function buildFullTamTruExportRows(list: Worker[]): Record<string, string | number>[] {
+  return list.map((w, idx) => {
+    const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+    const isOverdue = w.tamTruStatus !== 'registered' && stayDays !== null && stayDays > 7;
+    const tamTruExpiry = w.tamTruStatus === 'registered' ? getDateExpiryStatus(w.tamTruHetHan, 15) : null;
+
+    let statusText = 'Chưa đăng ký';
+    if (w.tamTruStatus === 'registered') {
+      if (tamTruExpiry?.state === 'expired' || tamTruExpiry?.state === 'expiring') {
+        statusText = `Đã ĐK (${tamTruExpiry.label})`;
+      } else {
+        statusText = 'Đã đăng ký';
+      }
+    } else if (isOverdue) {
+      statusText = `Quá hạn (${stayDays} ngày)`;
+    }
+
+    const postMerger = getEffectivePostMergerAddress(w.hoKhauTinh, w.hoKhauMoi);
+
+    return {
+      'STT': idx + 1,
+      'Họ và tên': w.hoVaTen || '',
+      'Mã NV': w.maNV || '',
+      'Ngày sinh': normalizeToDDMMYYYY(w.ngaySinh),
+      'Giới tính': w.gioiTinh || '',
+      'Dân tộc': (w.danToc || '').trim() || 'Kinh',
+      'Quốc tịch': (w.quocTich || '').trim() || 'Việt Nam',
+      'Số CCCD / ĐDCN': w.cccd || w.soCCCD || '',
+      'Số CMND cũ': w.cmndCu || '',
+      'Ngày cấp CCCD': normalizeToDDMMYYYY(w.cccdNgayCap),
+      'Có giá trị đến': normalizeToDDMMYYYY(w.cccdNgayHetHan),
+      'Nơi cấp CCCD': w.cccdNoiCap || '',
+      'Quê quán (theo CCCD)': w.queQuan || '',
+      'Nơi thường trú (theo CCCD)': w.hoKhauTinh || '',
+      'Địa chỉ sau sáp nhập (2025)': postMerger.address || '',
+      'Nghề nghiệp': (w.ngheNghiep || '').trim() || '',
+      'Số điện thoại': w.soDienThoai || '',
+      'Nơi tạm trú (KTX)': w.ktx || 'KTX Phước Vĩnh Tây',
+      'Dãy nhà': w.day || '',
+      'Phòng': w.phongSo ? formatRoomDisplay(w.phongSo) : '',
+      'Giường': w.giuong || '',
+      'Đơn vị / Nhà thầu': w.donVi || '',
+      'Tiểu đoàn / Đội': w.tieuDoan || '',
+      'Tổ trưởng': w.toTruong || '',
+      'SĐT Tổ trưởng': w.sdtToTruong || '',
+      'Loại hình cư trú': getTamTruLoaiLabel(w.tamTruLoai),
+      'Ngày vào KTX': normalizeToDDMMYYYY(w.ngayVaoKTX),
+      'Dự kiến lưu trú đến': normalizeToDDMMYYYY(w.ngayDuKienRa),
+      'Số ngày lưu trú': stayDays !== null ? stayDays : '',
+      'Trạng thái tạm trú': statusText,
+      'Ngày ĐK tạm trú': normalizeToDDMMYYYY(w.tamTruNgayDK),
+      'Hạn tạm trú': normalizeToDDMMYYYY(w.tamTruHetHan),
+      'Mã hồ sơ DVC': w.tamTruMaHoSo || '',
+      'Ghi chú': w.ghiChu || '',
+    };
+  });
+}
+
+/**
  * Exports standard Vietnamese temporary-residence declaration Excel sheet:
  * - template = 'ct01': Full CT01 / Local Police submission sheet
- * - template = 'asm': ASM / Cổng DVC Cư trú import-ready sheet
+ * - template = 'asm': ASM / Cổng DVC Cư trú import-ready sheet (with complete CCCD & residence fields)
  */
 export function exportTamTruDeclaration(
   workers: Worker[],
@@ -285,21 +406,40 @@ export function exportTamTruDeclaration(
       const roomLabel = [w.day, w.phongSo ? formatRoomDisplay(w.phongSo) : '']
         .filter(Boolean)
         .join(' - ');
+      const postMerger = getEffectivePostMergerAddress(w.hoKhauTinh, w.hoKhauMoi);
       return {
         'STT': idx + 1,
         'Họ và tên': w.hoVaTen || '',
+        'Mã NV': w.maNV || '',
         'Ngày sinh': normalizeToDDMMYYYY(w.ngaySinh),
         'Giới tính': w.gioiTinh || '',
-        'Số định danh cá nhân / CCCD': w.cccd || w.soCCCD || '',
-        'Ngày cấp': normalizeToDDMMYYYY(w.cccdNgayCap),
         'Dân tộc': (w.danToc || '').trim() || 'Kinh',
         'Quốc tịch': (w.quocTich || '').trim() || 'Việt Nam',
+        'Số định danh cá nhân / CCCD': w.cccd || w.soCCCD || '',
+        'Số CMND cũ': w.cmndCu || '',
+        'Ngày cấp CCCD': normalizeToDDMMYYYY(w.cccdNgayCap),
+        'Có giá trị đến': normalizeToDDMMYYYY(w.cccdNgayHetHan),
+        'Nơi cấp CCCD': w.cccdNoiCap || '',
+        'Quê quán (theo CCCD)': w.queQuan || '',
+        'Địa chỉ thường trú (theo CCCD)': w.hoKhauTinh || '',
+        'Địa chỉ sau sáp nhập (2025)': postMerger.address || '',
         'Số điện thoại': w.soDienThoai || '',
-        'Địa chỉ thường trú': w.hoKhauTinh || '',
+        'Lý do lưu trú / Nghề nghiệp': (w.ngheNghiep || '').trim() || 'Công nhân làm việc',
+        'Nơi tạm trú (KTX)': w.ktx || 'KTX Phước Vĩnh Tây',
+        'Số phòng': roomLabel,
+        'Giường': w.giuong || '',
+        'Đơn vị': w.donVi || '',
+        'Tiểu đoàn': w.tieuDoan || '',
+        'Tổ trưởng': w.toTruong || '',
+        'SĐT Tổ trưởng': w.sdtToTruong || '',
+        'Loại hình cư trú': getTamTruLoaiLabel(w.tamTruLoai),
         'Từ ngày': normalizeToDDMMYYYY(w.ngayVaoKTX),
         'Đến ngày': normalizeToDDMMYYYY(w.ngayDuKienRa || w.tamTruHetHan),
-        'Lý do lưu trú': (w.ngheNghiep || '').trim() || 'Công nhân làm việc',
-        'Số phòng': roomLabel,
+        'Trạng thái tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
+        'Ngày ĐK tạm trú': normalizeToDDMMYYYY(w.tamTruNgayDK),
+        'Hạn tạm trú': normalizeToDDMMYYYY(w.tamTruHetHan),
+        'Mã hồ sơ DVC': w.tamTruMaHoSo || '',
+        'Ghi chú': w.ghiChu || '',
       };
     });
     const ok = formalOptions
@@ -308,54 +448,7 @@ export function exportTamTruDeclaration(
     return { ok, count: list.length, fileName };
   }
 
-  const ct01Rows = list.map((w, idx) => {
-    const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-    const isOverdue = w.tamTruStatus !== 'registered' && stayDays !== null && stayDays > 7;
-    const tamTruExpiry = w.tamTruStatus === 'registered' ? getDateExpiryStatus(w.tamTruHetHan, 15) : null;
-
-    let statusText = 'Chưa đăng ký';
-    if (w.tamTruStatus === 'registered') {
-      if (tamTruExpiry?.state === 'expired') statusText = `Đã ĐK (${tamTruExpiry.label})`;
-      else if (tamTruExpiry?.state === 'expiring') statusText = `Đã ĐK (${tamTruExpiry.label})`;
-      else statusText = 'Đã đăng ký';
-    } else if (isOverdue) {
-      statusText = `Quá hạn (${stayDays} ngày)`;
-    }
-
-    return {
-      'STT': idx + 1,
-      'Họ và tên': w.hoVaTen || '',
-      'Ngày sinh': normalizeToDDMMYYYY(w.ngaySinh),
-      'Giới tính': w.gioiTinh || '',
-      'Dân tộc': (w.danToc || '').trim() || 'Kinh',
-      'Quốc tịch': (w.quocTich || '').trim() || 'Việt Nam',
-      'Số CCCD / ĐDCN': w.cccd || w.soCCCD || '',
-      'CMND cũ': w.cmndCu || '',
-      'Ngày cấp CCCD': normalizeToDDMMYYYY(w.cccdNgayCap),
-      'Có giá trị đến': normalizeToDDMMYYYY(w.cccdNgayHetHan),
-      'Nơi cấp CCCD': w.cccdNoiCap || '',
-      'Số điện thoại': w.soDienThoai || '',
-      'Quê quán': w.queQuan || '',
-      'Địa chỉ thường trú': w.hoKhauTinh || '',
-      'Nghề nghiệp': (w.ngheNghiep || '').trim() || '',
-      'Nơi tạm trú (KTX)': w.ktx || 'KTX Phước Vĩnh Tây',
-      'Dãy nhà': w.day || '',
-      'Phòng': w.phongSo ? formatRoomDisplay(w.phongSo) : '',
-      'Giường': w.giuong || '',
-      'Hình thức lưu trú': w.tamTruLoai === 'luu_tru' ? 'Thông báo lưu trú (<30N)' : 'Đăng ký tạm trú (≥30N)',
-      'Ngày vào KTX': normalizeToDDMMYYYY(w.ngayVaoKTX),
-      'Dự kiến lưu trú đến': normalizeToDDMMYYYY(w.ngayDuKienRa),
-      'Số ngày lưu trú': stayDays !== null ? stayDays : '',
-      'Ngày ĐK tạm trú': normalizeToDDMMYYYY(w.tamTruNgayDK),
-      'Hạn tạm trú': normalizeToDDMMYYYY(w.tamTruHetHan),
-      'Mã hồ sơ DVC': w.tamTruMaHoSo || '',
-      'Mã NV': w.maNV || '',
-      'Đơn vị / Nhà thầu': w.donVi || '',
-      'Tiểu đoàn / Đội': w.tieuDoan || '',
-      'Trạng thái tạm trú': statusText,
-      'Ghi chú': w.ghiChu || '',
-    };
-  });
+  const ct01Rows = buildFullTamTruExportRows(list);
 
   const ok = formalOptions
     ? exportFormattedSheetToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01', formalOptions)

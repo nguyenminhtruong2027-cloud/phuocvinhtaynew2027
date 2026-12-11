@@ -16,6 +16,8 @@ import { useAuth } from '@/context/AuthContext';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import { type DecodedCCCDData } from '@/lib/cccdQrDecoder';
 import CCCDScannerModal from '@/components/CCCDScannerModal';
+import ParallelAddressAssistant from '@/components/ParallelAddressAssistant';
+import type { AddressStandardizationStatus } from '@/lib/vnAddress2025';
 import {
   VN_ETHNIC_GROUPS,
   VN_NATIONALITIES,
@@ -45,6 +47,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   const [saving, setSaving] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [scanSuccess, setScanSuccess] = useState(false);
+  const [addressAutoTrigger, setAddressAutoTrigger] = useState(0);
   const [confirmDuplicateCccd, setConfirmDuplicateCccd] = useState(false);
   const [confirmGenderMismatch, setConfirmGenderMismatch] = useState(false);
   const [blacklistRecords, setBlacklistRecords] = useState<BlacklistRecord[]>([]);
@@ -160,6 +163,9 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       gioiTinh: worker.gioiTinh || 'Nam', ngaySinh: worker.ngaySinh,
       soDienThoai: worker.soDienThoai, day: worker.day, phongSo: worker.phongSo,
       giuong: worker.giuong, cccd: worker.cccd, hoKhauTinh: worker.hoKhauTinh,
+      hoKhauMoi: worker.hoKhauMoi || '',
+      queQuanMoi: worker.queQuanMoi || '',
+      diaChiStatus: worker.diaChiStatus || undefined,
       toTruong: worker.toTruong, sdtToTruong: worker.sdtToTruong,
       ngayVaoKTX: worker.ngayVaoKTX, ngayRaKTX: worker.ngayRaKTX, ghiChu: worker.ghiChu,
       avatar: worker.avatar,
@@ -191,6 +197,9 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       soDienThoai: prefillData?.soDienThoai || '',
       cccd: prefillData?.cccd || '',
       hoKhauTinh: prefillData?.hoKhauTinh || '',
+      hoKhauMoi: prefillData?.hoKhauMoi || '',
+      queQuanMoi: prefillData?.queQuanMoi || '',
+      diaChiStatus: prefillData?.diaChiStatus || undefined,
       toTruong: prefillData?.toTruong || '',
       sdtToTruong: prefillData?.sdtToTruong || '',
       ngayVaoKTX: prefillData?.ngayVaoKTX || '',
@@ -305,6 +314,8 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   const watchedDay = watch('day') || '';
   const watchedPhong = watch('phongSo') || '';
   const watchedGiuong = watch('giuong') || '';
+  const watchedHoKhauTinh = watch('hoKhauTinh') || '';
+  const watchedHoKhauMoi = watch('hoKhauMoi') || '';
   const previewDays = calcSoNgay(watchedCheckIn || '', watchedCheckOut || '');
 
   const cccdExpiryStatus = useMemo(
@@ -640,7 +651,10 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       if (parsed.ngaySinh) setValue('ngaySinh', parsed.ngaySinh, { shouldDirty: true });
       if (parsed.gioiTinh) setValue('gioiTinh', parsed.gioiTinh as 'Nam' | 'Nữ', { shouldDirty: true });
       if (parsed.queQuan) setValue('queQuan', parsed.queQuan, { shouldDirty: true });
-      if (parsed.hoKhauTinh) setValue('hoKhauTinh', parsed.hoKhauTinh, { shouldDirty: true });
+      if (parsed.hoKhauTinh) {
+        setValue('hoKhauTinh', parsed.hoKhauTinh, { shouldDirty: true });
+        setAddressAutoTrigger(c => c + 1);
+      }
       if (parsed.cccdNgayCap) setValue('cccdNgayCap', parsed.cccdNgayCap, { shouldDirty: true });
       if (parsed.cccdNgayHetHan) setValue('cccdNgayHetHan', parsed.cccdNgayHetHan, { shouldDirty: true });
       if (parsed.cccdNoiCap) setValue('cccdNoiCap', parsed.cccdNoiCap, { shouldDirty: true });
@@ -824,6 +838,22 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                     <input {...register('maNV')} className="input-field font-tabular" placeholder="VD: 4218645 hoặc Chờ mã" />
                   </div>
                   <div className="form-group">
+                    <label className="label-field">Số điện thoại</label>
+                    <input {...register('soDienThoai')} type="tel" className="input-field font-tabular" placeholder="VD: 0912345678" />
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Số CCCD / ĐDCN (12 số)</label>
+                    <input {...register('cccd')} className="input-field font-tabular font-mono" placeholder="12 chữ số" maxLength={12} />
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Số CMND cũ (9 số, nếu có)</label>
+                    <input {...register('cmndCu')} className="input-field font-tabular font-mono" placeholder="Tự điền khi quét QR" maxLength={12} />
+                  </div>
+                  <div className="form-group">
+                    <label className="label-field">Ngày sinh</label>
+                    <input {...register('ngaySinh')} className="input-field font-tabular" placeholder="VD: 15/06/1990" />
+                  </div>
+                  <div className="form-group">
                     <label className="label-field">Giới tính</label>
                     <select {...register('gioiTinh')} className="input-field">
                       <option value="">-- Chọn giới tính --</option>
@@ -832,20 +862,37 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                     </select>
                   </div>
                   <div className="form-group">
-                    <label className="label-field">Ngày sinh</label>
-                    <input {...register('ngaySinh')} className="input-field font-tabular" placeholder="VD: 15/06/1990" />
+                    <label className="label-field">Dân tộc</label>
+                    <input {...register('danToc')} list="vn-ethnic-list" className="input-field" placeholder="VD: Kinh" />
+                    <datalist id="vn-ethnic-list">
+                      {VN_ETHNIC_GROUPS.map(g => <option key={g} value={g} />)}
+                    </datalist>
                   </div>
                   <div className="form-group">
-                    <label className="label-field">Số điện thoại</label>
-                    <input {...register('soDienThoai')} type="tel" className="input-field font-tabular" placeholder="VD: 0912345678" />
+                    <label className="label-field">Quốc tịch</label>
+                    <input {...register('quocTich')} list="vn-nationality-list" className="input-field" placeholder="VD: Việt Nam" />
+                    <datalist id="vn-nationality-list">
+                      {VN_NATIONALITIES.map(n => <option key={n} value={n} />)}
+                    </datalist>
                   </div>
-                  <div className="form-group">
-                    <label className="label-field">Số CCCD (12 số)</label>
-                    <input {...register('cccd')} className="input-field font-tabular font-mono" placeholder="12 chữ số" maxLength={12} />
+                  <div className="sm:col-span-2 form-group">
+                    <label className="label-field">Quê quán (theo CCCD)</label>
+                    <input {...register('queQuan')} className="input-field" placeholder="VD: Xã A, Huyện B, Tỉnh C" />
                   </div>
-                  <div className="form-group">
-                    <label className="label-field">Số CMND cũ (9 số, nếu có)</label>
-                    <input {...register('cmndCu')} className="input-field font-tabular font-mono" placeholder="Tự điền khi quét QR" maxLength={12} />
+                  <div className="sm:col-span-2 form-group">
+                    <label className="label-field">Nơi thường trú (theo CCCD — giữ nguyên gốc)</label>
+                    <input {...register('hoKhauTinh')} className="input-field" placeholder="VD: Ấp 17, Xã Khánh Lâm, Huyện U Minh, Cà Mau" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <ParallelAddressAssistant
+                      oldAddress={watchedHoKhauTinh}
+                      newAddress={watchedHoKhauMoi}
+                      autoResolveTrigger={addressAutoTrigger}
+                      onNewAddressChange={(nextVal, status?: AddressStandardizationStatus) => {
+                        setValue('hoKhauMoi', nextVal, { shouldDirty: true });
+                        if (status) setValue('diaChiStatus', status, { shouldDirty: true });
+                      }}
+                    />
                   </div>
                   <div className="form-group">
                     <label className="label-field">Ngày cấp CCCD</label>
@@ -918,34 +965,12 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                       {CCCD_ISSUING_AUTHORITIES.map(a => <option key={a} value={a} />)}
                     </datalist>
                   </div>
-                  <div className="form-group">
-                    <label className="label-field">Dân tộc</label>
-                    <input {...register('danToc')} list="vn-ethnic-list" className="input-field" placeholder="VD: Kinh" />
-                    <datalist id="vn-ethnic-list">
-                      {VN_ETHNIC_GROUPS.map(g => <option key={g} value={g} />)}
-                    </datalist>
-                  </div>
-                  <div className="form-group">
-                    <label className="label-field">Quốc tịch</label>
-                    <input {...register('quocTich')} list="vn-nationality-list" className="input-field" placeholder="VD: Việt Nam" />
-                    <datalist id="vn-nationality-list">
-                      {VN_NATIONALITIES.map(n => <option key={n} value={n} />)}
-                    </datalist>
-                  </div>
-                  <div className="form-group">
+                  <div className="sm:col-span-2 form-group">
                     <label className="label-field">Nghề nghiệp / Lý do lưu trú</label>
                     <input {...register('ngheNghiep')} list="occupation-list" className="input-field" placeholder="VD: Công nhân xây dựng" />
                     <datalist id="occupation-list">
                       {OCCUPATION_SUGGESTIONS.map(o => <option key={o} value={o} />)}
                     </datalist>
-                  </div>
-                  <div className="form-group">
-                    <label className="label-field">Quê quán (theo CCCD)</label>
-                    <input {...register('queQuan')} className="input-field" placeholder="VD: Xã A, Huyện B, Tỉnh C" />
-                  </div>
-                  <div className="sm:col-span-2 form-group">
-                    <label className="label-field">Địa chỉ thường trú (Hộ khẩu đầy đủ — dùng khai Mẫu CT01 / ASM)</label>
-                    <input {...register('hoKhauTinh')} className="input-field" placeholder="VD: Ấp 17, Xã Khánh Lâm, Huyện U Minh, Cà Mau" />
                   </div>
                 </div>
               </div>

@@ -34,9 +34,11 @@ import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 import { Worker } from '@/data/workers';
 import { exportToExcel } from '@/lib/exportExcel';
-import { formatRoomDisplay } from '@/lib/facilityCapacity';
+import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
@@ -118,6 +120,8 @@ export default function SecurityDisciplineClient() {
   const { currentUser, isAdmin, isTechnician } = useAuth();
   const { addLog } = useAudit();
   const { workers } = useWorkers();
+  const { selectedKtxScope } = useOperations();
+  const { openWorker360, openRoom360 } = useWorkspace();
 
   type SecurityBundleCache = {
     disciplines: DisciplineRecord[];
@@ -248,11 +252,15 @@ export default function SecurityDisciplineClient() {
     void loadData(hasWarm);
   }, [loadData]);
 
-  // Handle deep links from WorkerDetailModal & Command Palette:
-  // ?search=..., ?recordWorker={id}, ?subtab=regulations|blacklist|disciplines|ghost, ?ruleCode=..., ?action=new
+  // Handle deep links from WorkerDetailModal, GlobalInspectorDrawer & Command Palette:
+  // ?search=..., ?recordWorker={id} | ?workerId={id}, ?subtab=regulations|blacklist|disciplines|ghost, ?ruleCode=..., ?action=new
   useEffect(() => {
     const qSearch = (searchParams?.get('search') || '').trim();
-    const recordWorkerId = (searchParams?.get('recordWorker') || '').trim();
+    const recordWorkerId = (
+      searchParams?.get('recordWorker') ||
+      searchParams?.get('workerId') ||
+      ''
+    ).trim();
     const subtab = (searchParams?.get('subtab') || '').trim() as SecurityTab | '';
     const ruleCode = (searchParams?.get('ruleCode') || '').trim();
     const action = (searchParams?.get('action') || '').trim();
@@ -284,7 +292,7 @@ export default function SecurityDisciplineClient() {
         return;
       }
 
-      if (action === 'new') {
+      if (action === 'new' && !recordWorkerId) {
         handledDeepLinkRef.current = linkKey;
         setActiveTab('disciplines');
         setEditingRecord(null);
@@ -336,6 +344,8 @@ export default function SecurityDisciplineClient() {
           try {
             const url = new URL(window.location.href);
             url.searchParams.delete('recordWorker');
+            url.searchParams.delete('workerId');
+            url.searchParams.delete('action');
             window.history.replaceState(null, '', url.toString());
           } catch {}
         }
@@ -635,6 +645,13 @@ export default function SecurityDisciplineClient() {
   const filteredDisciplines = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return disciplines.filter(d => {
+      if (
+        selectedKtxScope !== 'all' &&
+        d.ktx &&
+        d.ktx.trim().toLowerCase() !== selectedKtxScope.trim().toLowerCase()
+      ) {
+        return false;
+      }
       const meta = extractDisciplineMeta(d);
       if (severityFilter !== 'all' && d.severity !== severityFilter) return false;
       if (ruleGroupFilter !== 'all' && meta.ruleGroup !== ruleGroupFilter) return false;
@@ -656,7 +673,7 @@ export default function SecurityDisciplineClient() {
         meta.witnessName.toLowerCase().includes(q)
       );
     });
-  }, [disciplines, severityFilter, ruleGroupFilter, statusFilter, searchQuery]);
+  }, [disciplines, selectedKtxScope, severityFilter, ruleGroupFilter, statusFilter, searchQuery]);
 
   const filteredBlacklist = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1330,15 +1347,48 @@ export default function SecurityDisciplineClient() {
                       <div key={rec.id} className="p-3.5 space-y-2 bg-surf">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-tx">{rec.ho_va_ten}</div>
+                            {rec.worker_id ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openWorker360(rec.worker_id!, {
+                                    label: rec.ho_va_ten,
+                                    sublabel: [rec.day, rec.phong_so ? formatRoomDisplay(rec.phong_so) : ''].filter(Boolean).join(' · ') || rec.don_vi,
+                                  })
+                                }
+                                className="text-sm font-bold text-tx hover:text-lnk hover:underline text-left cursor-pointer"
+                                title="Mở hồ sơ 360° công nhân tại chỗ"
+                              >
+                                {rec.ho_va_ten}
+                              </button>
+                            ) : (
+                              <div className="text-sm font-bold text-tx">{rec.ho_va_ten}</div>
+                            )}
                             <div className="text-[11px] text-mu mt-0.5 font-tabular">
                               {rec.incident_date} · {rec.cccd ? `CCCD: ${rec.cccd}` : 'Chưa có CCCD'}
                               {rec.don_vi ? ` · ${rec.don_vi}` : ''}
                             </div>
                             {(rec.day || rec.phong_so) && (
-                              <div className="text-[11px] text-lnk mt-0.5 font-medium">
-                                {[rec.ktx, rec.day, rec.phong_so ? formatRoomDisplay(rec.phong_so) : ''].filter(Boolean).join(' · ')}
-                              </div>
+                              rec.ktx && rec.day && rec.phong_so ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const normR = normalizeRoomLabel(rec.phong_so);
+                                    openRoom360(rec.ktx, rec.day, normR, {
+                                      label: `${rec.day} · ${formatRoomDisplay(rec.phong_so)}`,
+                                      sublabel: rec.ktx,
+                                    });
+                                  }}
+                                  className="text-[11px] text-lnk hover:underline mt-0.5 font-medium text-left cursor-pointer"
+                                  title="Mở ngăn kéo 360° của phòng này"
+                                >
+                                  {[rec.ktx, rec.day, formatRoomDisplay(rec.phong_so)].filter(Boolean).join(' · ')}
+                                </button>
+                              ) : (
+                                <div className="text-[11px] text-lnk mt-0.5 font-medium">
+                                  {[rec.ktx, rec.day, rec.phong_so ? formatRoomDisplay(rec.phong_so) : ''].filter(Boolean).join(' · ')}
+                                </div>
+                              )
                             )}
                           </div>
                           <div className="flex flex-col items-end gap-1 shrink-0">
@@ -1483,15 +1533,48 @@ export default function SecurityDisciplineClient() {
                           {rec.incident_date}
                         </td>
                         <td className="px-4 py-3">
-                          <div className="font-bold text-tx">{rec.ho_va_ten}</div>
+                          {rec.worker_id ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openWorker360(rec.worker_id!, {
+                                  label: rec.ho_va_ten,
+                                  sublabel: [rec.day, rec.phong_so ? formatRoomDisplay(rec.phong_so) : ''].filter(Boolean).join(' · ') || rec.don_vi,
+                                })
+                              }
+                              className="font-bold text-tx hover:text-lnk hover:underline text-left cursor-pointer"
+                              title="Mở hồ sơ 360° công nhân tại chỗ"
+                            >
+                              {rec.ho_va_ten}
+                            </button>
+                          ) : (
+                            <div className="font-bold text-tx">{rec.ho_va_ten}</div>
+                          )}
                           <div className="text-[11px] text-mu mt-0.5 font-tabular">
                             {rec.cccd ? `CCCD: ${rec.cccd}` : 'Chưa có CCCD'}
                             {rec.don_vi ? ` · ${rec.don_vi}` : ''}
                           </div>
                           {(rec.day || rec.phong_so) && (
-                            <div className="text-[11px] text-lnk mt-0.5">
-                              {[rec.ktx, rec.day, rec.phong_so ? formatRoomDisplay(rec.phong_so) : ''].filter(Boolean).join(' · ')}
-                            </div>
+                            rec.ktx && rec.day && rec.phong_so ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const normR = normalizeRoomLabel(rec.phong_so);
+                                  openRoom360(rec.ktx, rec.day, normR, {
+                                    label: `${rec.day} · ${formatRoomDisplay(rec.phong_so)}`,
+                                    sublabel: rec.ktx,
+                                  });
+                                }}
+                                className="text-[11px] text-lnk hover:underline mt-0.5 text-left cursor-pointer"
+                                title="Mở ngăn kéo 360° của phòng này"
+                              >
+                                {[rec.ktx, rec.day, formatRoomDisplay(rec.phong_so)].filter(Boolean).join(' · ')}
+                              </button>
+                            ) : (
+                              <div className="text-[11px] text-lnk mt-0.5">
+                                {[rec.ktx, rec.day, rec.phong_so ? formatRoomDisplay(rec.phong_so) : ''].filter(Boolean).join(' · ')}
+                              </div>
+                            )
                           )}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">

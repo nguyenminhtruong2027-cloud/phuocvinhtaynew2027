@@ -19,9 +19,13 @@ import {
   Wrench,
   SlidersHorizontal,
   Search,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace, makeRoomWorkspaceKey } from '@/context/WorkspaceContext';
 import { printHtmlViaIframe, escapeHtml } from '@/lib/printHtml';
 import { getVNDateTimeDisplay } from '@/lib/vnDate';
 import { FacilityItem, fetchFacilitiesList, normalizeRoomLabel } from '@/lib/facilityCapacity';
@@ -73,6 +77,8 @@ export default function RoomDrawer({
   onRoomGenderUpdated,
 }: Props) {
   const { isAdmin, canWriteBlock } = useAuth();
+  const { activeTickets } = useOperations();
+  const { openWorker360, togglePin, isPinned, recordRecent } = useWorkspace();
 
   // --- Room Note state ---
   const [noteInput, setNoteInput] = useState(roomNote ?? '');
@@ -176,12 +182,49 @@ export default function RoomDrawer({
     };
   }, [ktx, room, buildingRaw, building, roomNote, resolveEffectiveDayNha]);
 
+  const effectiveDayForWorkspace = useMemo(() => resolveEffectiveDayNha(), [resolveEffectiveDayNha]);
+  const normRoomCode = useMemo(() => normalizeRoomLabel(room), [room]);
+  const workspaceRoomKey = useMemo(
+    () => makeRoomWorkspaceKey(ktx, effectiveDayForWorkspace, normRoomCode),
+    [ktx, effectiveDayForWorkspace, normRoomCode]
+  );
+  const roomPinned = isPinned(workspaceRoomKey);
+
+  const roomActiveTickets = useMemo(
+    () =>
+      activeTickets.filter(
+        t =>
+          t.ktx.trim() === ktx.trim() &&
+          t.day.trim() === effectiveDayForWorkspace.trim() &&
+          normalizeRoomLabel(t.phong_so) === normRoomCode
+      ),
+    [activeTickets, ktx, effectiveDayForWorkspace, normRoomCode]
+  );
+
+  useEffect(() => {
+    const label = `${effectiveDayForWorkspace || building} · P.${normRoomCode}`;
+    recordRecent({
+      key: workspaceRoomKey,
+      type: 'room',
+      label,
+      sublabel: ktx,
+      ktx,
+      day: effectiveDayForWorkspace || building,
+      room: normRoomCode,
+    });
+  }, [workspaceRoomKey, effectiveDayForWorkspace, building, normRoomCode, ktx, recordRecent]);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
+    return () => {
+      document.removeEventListener('keydown', handler);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [onClose]);
 
   const canEditRoomGender = useMemo(
@@ -386,24 +429,24 @@ export default function RoomDrawer({
 
       {/* Drawer / Bottom Sheet */}
       <div
-        className="fixed inset-x-0 bottom-0 max-h-[92vh] sm:max-h-full sm:top-0 sm:right-0 sm:left-auto sm:inset-x-auto sm:h-full z-50 w-full sm:max-w-lg bg-surf border-t sm:border-t-0 sm:border-l border-bdr2 text-tx shadow-2xl flex flex-col rounded-t-3xl sm:rounded-none overflow-hidden sheet-enter-bottom sm:animate-slide-in-right"
+        className="fixed inset-x-0 bottom-0 max-h-[92dvh] sm:max-h-full sm:top-0 sm:right-0 sm:left-auto sm:inset-x-auto sm:h-full z-50 w-full sm:max-w-lg bg-surf border-t sm:border-t-0 sm:border-l border-bdr2 text-tx shadow-2xl flex flex-col rounded-t-3xl sm:rounded-none overflow-hidden sheet-enter-bottom sm:animate-slide-in-right"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-1 bg-act/55 shrink-0">
           <span className="w-10 h-1 rounded-full bg-bdr3" />
         </div>
 
-        {/* Compact Pinned Header */}
-        <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-bdr bg-act/55 space-y-2.5 shrink-0">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
+        {/* Compact Pinned Header (2-tier on mobile so title is never squashed) */}
+        <div className="px-4 sm:px-5 pt-2.5 sm:pt-3.5 pb-3 border-b border-bdr bg-act/55 space-y-2.5 shrink-0">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <CraftIconBadge
                 icon={DoorOpen}
                 tone={genderInfo.gender === 'female' ? 'pink' : 'blue'}
                 size="sm"
                 interactive={false}
               />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <h2 className="text-base font-extrabold text-tx tracking-tight leading-snug">
                     {building} — {roomDisplayTitle}
                   </h2>
@@ -420,43 +463,104 @@ export default function RoomDrawer({
               </div>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  togglePin({
+                    key: workspaceRoomKey,
+                    type: 'room',
+                    label: `${effectiveDayForWorkspace || building} · P.${normRoomCode}`,
+                    sublabel: ktx,
+                    ktx,
+                    day: effectiveDayForWorkspace || building,
+                    room: normRoomCode,
+                  })
+                }
+                className={`w-10 h-10 sm:w-auto sm:h-auto inline-flex items-center justify-center gap-1 sm:px-2 sm:py-1.5 rounded-xl sm:rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  roomPinned
+                    ? 'bg-pri/15 border-pri2/50 text-lnk'
+                    : 'bg-surf hover:bg-act border-bdr2 text-mu hover:text-tx'
+                }`}
+                title={roomPinned ? 'Bỏ ghim phòng khỏi thanh đa nhiệm' : 'Ghim phòng lên thanh đầu trang'}
+              >
+                {roomPinned ? <PinOff size={15} /> : <Pin size={15} />}
+                <span className="hidden sm:inline">{roomPinned ? 'Đã ghim' : 'Ghim'}</span>
+              </button>
               <Link
                 href={`/maintenance?create=1&ktx=${encodeURIComponent(ktx)}&day=${encodeURIComponent(resolveEffectiveDayNha())}&room=${encodeURIComponent(normalizeRoomLabel(room))}`}
-                className="flex items-center gap-1 px-2 py-1.5 rounded-lg tint-wn hover:opacity-90 border border-wn/40 text-xs font-semibold text-wn transition-colors whitespace-nowrap"
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg tint-wn hover:opacity-90 border border-wn/40 text-xs font-semibold text-wn transition-colors whitespace-nowrap"
                 title="Tạo phiếu báo hỏng thiết bị cho phòng này"
               >
                 <Wrench size={13} />
-                <span className="hidden sm:inline">Báo hỏng</span>
+                <span>Báo hỏng</span>
+                {roomActiveTickets.length > 0 && (
+                  <span className="font-mono font-tabular text-[10px] font-bold px-1 rounded bg-wn/20">
+                    {roomActiveTickets.length}
+                  </span>
+                )}
               </Link>
               <Link
                 href={`/ktx-3d?ktx=${encodeURIComponent(ktx)}&day=${encodeURIComponent(resolveEffectiveDayNha())}&room=${encodeURIComponent(normalizeRoomLabel(room))}`}
-                className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-bdg hover:opacity-90 border border-bdr2 text-xs font-semibold text-lnk transition-colors whitespace-nowrap"
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-bdg hover:opacity-90 border border-bdr2 text-xs font-semibold text-lnk transition-colors whitespace-nowrap"
                 title="Mở phòng này trong Bản đồ 3D KTX"
               >
                 <Box size={13} />
-                <span className="hidden sm:inline">3D</span>
+                <span>3D</span>
               </Link>
               {workers.length > 0 && (
                 <button
                   type="button"
                   onClick={handlePrintRoster}
-                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors cursor-pointer"
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors cursor-pointer"
                   title="In danh sách nhân khẩu phòng (A4)"
                 >
                   <Printer size={13} className="text-lnk" />
-                  <span className="hidden sm:inline">In</span>
+                  <span>In</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer"
+                className="w-10 h-10 sm:w-auto sm:h-auto sm:p-1.5 inline-flex items-center justify-center rounded-xl sm:rounded-lg bg-surf sm:bg-transparent border sm:border-0 border-bdr2 text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer"
                 aria-label="Đóng"
               >
                 <X size={17} />
               </button>
             </div>
+          </div>
+
+          {/* Mobile Clean Labeled Action Strip */}
+          <div className="sm:hidden flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+            <Link
+              href={`/maintenance?create=1&ktx=${encodeURIComponent(ktx)}&day=${encodeURIComponent(resolveEffectiveDayNha())}&room=${encodeURIComponent(normalizeRoomLabel(room))}`}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl tint-wn border border-wn/40 text-xs font-bold text-wn whitespace-nowrap shrink-0"
+            >
+              <Wrench size={13} />
+              <span>Báo hỏng</span>
+              {roomActiveTickets.length > 0 && (
+                <span className="font-mono text-[10px] font-bold px-1 rounded bg-wn/20">
+                  {roomActiveTickets.length}
+                </span>
+              )}
+            </Link>
+            <Link
+              href={`/ktx-3d?ktx=${encodeURIComponent(ktx)}&day=${encodeURIComponent(resolveEffectiveDayNha())}&room=${encodeURIComponent(normalizeRoomLabel(room))}`}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-bdg border border-bdr2 text-xs font-bold text-lnk whitespace-nowrap shrink-0"
+            >
+              <Box size={13} />
+              <span>Bản đồ 3D</span>
+            </Link>
+            {workers.length > 0 && (
+              <button
+                type="button"
+                onClick={handlePrintRoster}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surf border border-bdr2 text-xs font-semibold text-tx whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Printer size={13} className="text-lnk" />
+                <span>In danh sách</span>
+              </button>
+            )}
           </div>
 
           {/* Slim Live Occupancy Strip */}
@@ -631,14 +735,22 @@ export default function RoomDrawer({
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <Link
-                                  href={`/worker-management?view=${encodeURIComponent(w.id)}`}
-                                  onClick={onClose}
-                                  className="text-sm font-bold text-tx hover:text-lnk hover:underline whitespace-normal break-words leading-tight transition-colors"
-                                  title="Bấm để mở hồ sơ chi tiết công nhân"
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    openWorker360(w.id, {
+                                      label: w.hoVaTen,
+                                      sublabel: `${effectiveDayForWorkspace || building} · P.${normRoomCode}${
+                                        w.giuong ? ` · G${w.giuong}` : ''
+                                      }`,
+                                    });
+                                  }}
+                                  className="text-sm font-bold text-tx hover:text-lnk hover:underline text-left whitespace-normal break-words leading-tight transition-colors cursor-pointer"
+                                  title="Bấm để mở hồ sơ 360° tại chỗ"
                                 >
                                   {w.hoVaTen}
-                                </Link>
+                                </button>
                                 <StatusTag tone={isFemaleWorker ? 'pink' : 'blue'}>
                                   {isFemaleWorker ? 'Nữ' : 'Nam'}
                                 </StatusTag>

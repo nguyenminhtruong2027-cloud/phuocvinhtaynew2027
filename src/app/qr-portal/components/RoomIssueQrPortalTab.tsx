@@ -15,6 +15,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useOperations } from '@/context/OperationsContext';
 import { useKtxStructure } from '@/lib/ktxStructure';
 import {
   FacilityItem,
@@ -39,11 +40,20 @@ import {
 
 export default function RoomIssueQrPortalTab() {
   const { ktxGroups } = useKtxStructure();
+  const { selectedKtxScope } = useOperations();
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [dayOrderMap, setDayOrderMap] = useState<DayOrderMap>({});
-  const [selectedKtx, setSelectedKtx] = useState('');
+  const [selectedKtx, setSelectedKtx] = useState(() => (selectedKtxScope !== 'all' ? selectedKtxScope : ''));
   const [selectedDay, setSelectedDay] = useState('');
   const [selectedRoom, setSelectedRoom] = useState('');
+
+  useEffect(() => {
+    if (selectedKtxScope !== 'all') {
+      setSelectedKtx(selectedKtxScope);
+      setSelectedDay('');
+      setSelectedRoom('');
+    }
+  }, [selectedKtxScope]);
   const [paperSize, setPaperSize] = useState<PosterPaperSize>('A5');
   const [printing, setPrinting] = useState(false);
   const [printingBatch, setPrintingBatch] = useState(false);

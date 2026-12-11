@@ -1,13 +1,14 @@
 import React from 'react';
 import type { Metadata, Viewport } from 'next';
 import { Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
-import { Toaster } from 'sonner';
+import ResponsiveToaster from '@/components/ResponsiveToaster';
 import '../styles/tailwind.css';
 import '@/styles/index.css';
 import { AuthProvider } from '@/context/AuthContext';
 import { AuditProvider } from '@/context/AuditContext';
 import { WorkerProvider } from '@/context/WorkerContext';
 import { OperationsProvider } from '@/context/OperationsContext';
+import { WorkspaceProvider } from '@/context/WorkspaceContext';
 import { MotionProvider } from '@/components/ui/MotionPrimitives';
 import AppShell from '@/components/AppShell';
 
@@ -29,6 +30,7 @@ export const viewport: Viewport = {
   themeColor: '#0f172a',
   width: 'device-width',
   initialScale: 1,
+  viewportFit: 'cover',
 };
 
 export const metadata: Metadata = {
@@ -65,13 +67,15 @@ export default function RootLayout({
             <AuditProvider>
               <WorkerProvider>
                 <OperationsProvider>
-                  <AppShell>{children}</AppShell>
+                  <WorkspaceProvider>
+                    <AppShell>{children}</AppShell>
+                  </WorkspaceProvider>
                 </OperationsProvider>
               </WorkerProvider>
             </AuditProvider>
           </AuthProvider>
         </MotionProvider>
-        <Toaster position="bottom-right" richColors closeButton />
+        <ResponsiveToaster />
       </body>
     </html>
   );

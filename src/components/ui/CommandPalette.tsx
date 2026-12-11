@@ -42,6 +42,7 @@ import {
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 import { MonoChip, StatusTag } from '@/components/ui/StatusTag';
 import {
   FacilityItem,
@@ -139,6 +140,7 @@ export default function CommandPalette() {
   const { workers, refreshWorkers, refreshing } = useWorkers();
   const { isAdmin, isTechnician } = useAuth();
   const { activeTickets, policy, refreshOperations } = useOperations();
+  const { openWorker360, openRoom360 } = useWorkspace();
 
   const [themeMode, setThemeMode] = useState<'midnight' | 'light'>('midnight');
   const [roomsCatalog, setRoomsCatalog] = useState<FacilityItem[]>([]);
@@ -622,10 +624,16 @@ export default function CommandPalette() {
           </div>
         ),
         icon: UserCheck,
-        onSelect: () => navigate(`/worker-management?view=${encodeURIComponent(w.id)}`),
+        onSelect: () => {
+          setOpen(false);
+          openWorker360(w.id, {
+            label: w.hoVaTen || 'Công nhân',
+            sublabel: loc || w.donVi || undefined,
+          });
+        },
       };
     });
-  }, [isTechnician, query, workers, navigate]);
+  }, [isTechnician, query, workers, openWorker360]);
 
   const roomMatches: CommandItem[] = useMemo(() => {
     const q = stripVN(query.trim());
@@ -649,20 +657,23 @@ export default function CommandPalette() {
         id: `room-${f.id}`,
         group: 'room' as const,
         label: `${f.day} · ${roomLabel}`,
-        sublabel: `${f.ktx} · ${f.giuong || 20} chỗ · Mở trực tiếp trong Phòng 3D`,
+        sublabel: `${f.ktx} · ${f.giuong || 20} chỗ · Mở ngăn kéo 360° tại chỗ`,
         badge: (
           <div className="flex items-center gap-1.5">
-            <MonoChip tone="blue">Phòng 3D</MonoChip>
+            <MonoChip tone="blue">Xem 360°</MonoChip>
           </div>
         ),
         icon: DoorOpen,
-        onSelect: () =>
-          navigate(
-            `/ktx-3d?ktx=${encodeURIComponent(f.ktx)}&day=${encodeURIComponent(f.day)}&room=${encodeURIComponent(normR)}`
-          ),
+        onSelect: () => {
+          setOpen(false);
+          openRoom360(f.ktx, f.day, normR, {
+            label: `${f.day} · ${roomLabel}`,
+            sublabel: f.ktx,
+          });
+        },
       };
     });
-  }, [query, roomsCatalog, navigate]);
+  }, [query, roomsCatalog, openRoom360]);
 
   const teamMatches: CommandItem[] = useMemo(() => {
     if (isTechnician) return [];
@@ -974,7 +985,7 @@ export default function CommandPalette() {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-start justify-center pt-[10vh] sm:pt-[12vh] px-3 sm:px-4">
+    <div className="fixed inset-0 z-[70] flex items-stretch sm:items-start justify-center p-0 sm:pt-[12vh] sm:px-4">
       {/* Backdrop */}
       <div
         onClick={() => setOpen(false)}
@@ -982,15 +993,15 @@ export default function CommandPalette() {
         aria-hidden="true"
       />
 
-      {/* Palette Dialog */}
+      {/* Palette Dialog (Mobile: 100dvh full-screen keyboard-safe; Desktop: centered modal) */}
       <div
         role="dialog"
         aria-label="Tìm kiếm nhanh toàn hệ thống"
-        className="relative z-10 w-full max-w-2xl surface-elevated rounded-2xl overflow-hidden shadow-2xl border border-bdr3 modal-enter"
+        className="relative z-10 w-full h-[100dvh] sm:h-auto sm:max-w-2xl surface-elevated rounded-none sm:rounded-2xl overflow-hidden shadow-2xl sm:border border-bdr3 modal-enter flex flex-col pt-[env(safe-area-inset-top,0px)] sm:pt-0 pb-[env(safe-area-inset-bottom,0px)] sm:pb-0"
       >
         {/* Search Input Bar */}
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-bdr bg-surf/95">
-          <Search size={18} className="text-lnk shrink-0" />
+        <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3.5 border-b border-bdr bg-surf/95 shrink-0">
+          <Search size={18} className="text-lnk shrink-0 ml-1 sm:ml-0" />
           <input
             ref={inputRef}
             type="text"
@@ -999,30 +1010,38 @@ export default function CommandPalette() {
             onKeyDown={handleInputKeyDown}
             placeholder={
               isTechnician
-                ? 'Tìm phòng KTX (vd: Dãy 1 P.03), phiếu bảo trì hoặc mở bản đồ 3D...'
-                : 'Tìm công nhân, phòng 3D, 274 Quy định NBC (vd: nấu ăn, #100), biên bản kỷ luật...'
+                ? 'Tìm phòng KTX, phiếu bảo trì, 3D...'
+                : 'Tìm công nhân, phòng 360°, 274 Quy định NBC...'
             }
-            className="flex-1 bg-transparent text-sm text-tx placeholder:text-mu focus:outline-none"
+            className="flex-1 min-w-0 min-h-[40px] sm:min-h-0 bg-transparent text-sm text-tx placeholder:text-mu focus:outline-none"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="p-1 rounded-md text-mu hover:text-tx hover:bg-act transition-colors"
+              className="w-10 h-10 sm:w-auto sm:h-auto sm:p-1 inline-flex items-center justify-center rounded-xl text-mu hover:text-tx hover:bg-act transition-colors cursor-pointer shrink-0"
               title="Xóa từ khóa"
+              aria-label="Xóa từ khóa"
             >
-              <X size={14} />
+              <X size={16} />
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            className="sm:hidden inline-flex items-center justify-center min-h-[40px] px-3 rounded-xl bg-act text-xs font-bold text-tx hover:bg-bdg transition-colors cursor-pointer shrink-0"
+          >
+            Đóng
+          </button>
           <kbd className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-act border border-bdr2 text-[10px] font-mono font-semibold text-mu">
             ESC
           </kbd>
         </div>
 
         {/* Results List */}
-        <div className="max-h-[62vh] overflow-y-auto scrollbar-thin py-1.5 bg-surf/90">
+        <div className="flex-1 sm:flex-none sm:max-h-[62vh] overflow-y-auto scrollbar-thin py-1.5 bg-surf/90">
           {allItems.length === 0 ? (
-            <div className="py-12 text-center space-y-1.5">
+            <div className="py-12 px-4 text-center space-y-1.5">
               <p className="text-sm font-semibold text-tx">Không tìm thấy kết quả phù hợp</p>
               <p className="text-xs text-mu">
                 Thử nhập họ tên, CCCD, số phòng, từ khóa Quy định NBC (vd: rượu bia, nấu ăn, #86) hoặc chức năng
@@ -1031,8 +1050,8 @@ export default function CommandPalette() {
           ) : (
             <>
               {renderSection('Truy cập gần đây', recentItems)}
-              {renderSection(`Phòng KTX → Mở 3D (${roomMatches.length})`, roomMatches)}
-              {renderSection(`Công nhân (${workerMatches.length})`, workerMatches)}
+              {renderSection(`Phòng KTX → Xem nhanh 360° (${roomMatches.length})`, roomMatches)}
+              {renderSection(`Công nhân → Hồ sơ 360° (${workerMatches.length})`, workerMatches)}
               {renderSection(`Danh sách Đen — Blacklist (${blacklistMatches.length})`, blacklistMatches)}
               {renderSection(`Biên bản kỷ luật (${disciplineMatches.length})`, disciplineMatches)}
               {renderSection(`Quy định Nội bộ chung NBC — 274 tình huống (${regulationMatches.length})`, regulationMatches)}
@@ -1044,8 +1063,8 @@ export default function CommandPalette() {
           )}
         </div>
 
-        {/* Footer Hints */}
-        <div className="px-4 py-2.5 border-t border-bdr bg-act/60 flex items-center justify-between text-[11px] text-mu">
+        {/* Footer Hints (Desktop keyboard hints only) */}
+        <div className="hidden sm:flex px-4 py-2.5 border-t border-bdr bg-act/60 items-center justify-between text-[11px] text-mu shrink-0">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <kbd className="px-1.5 py-0.5 rounded bg-surf border border-bdr2 font-mono text-[10px]">↑↓</kbd>

@@ -40,6 +40,8 @@ import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { formatDraftAgeVN, useFormDraft } from '@/lib/useFormDraft';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
+import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import {
   MAINTENANCE_SETUP_SQL,
@@ -120,6 +122,8 @@ export default function MaintenanceCenterClient() {
     canAccessMaintenanceBlock,
   } = useAuth();
   const { addLog } = useAudit();
+  const { selectedKtxScope } = useOperations();
+  const { openRoom360 } = useWorkspace();
   const { ktxGroups } = useKtxStructure();
   const searchParams = useSearchParams();
   const supabase = useMemo(() => createClient(), []);
@@ -308,15 +312,26 @@ export default function MaintenanceCenterClient() {
     };
   }, [tableMissing, loadAll]);
 
+  // Reset day filter when global KTX scope changes
+  useEffect(() => {
+    setDayFilter('all');
+  }, [selectedKtxScope]);
+
   // Scope-filtered tickets
   const scopedTickets = useMemo(() => {
     return tickets.filter(t => {
+      if (
+        selectedKtxScope !== 'all' &&
+        (t.ktx || '').trim().toLowerCase() !== selectedKtxScope.trim().toLowerCase()
+      ) {
+        return false;
+      }
       if (isAdmin) return true;
       if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
       // Staff can monitor tickets across blocks or within their assigned blocks (all visible from RLS)
       return true;
     });
-  }, [tickets, isAdmin, isTechnician, canAccessMaintenanceBlock]);
+  }, [tickets, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock]);
 
   // Analytics & SLA metrics
   const analytics = useMemo(
@@ -1411,9 +1426,20 @@ export default function MaintenanceCenterClient() {
                               {ticket.ticket_code}
                             </span>
 
-                            <span className="text-xs sm:text-sm font-extrabold text-tx">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const normR = normalizeRoomLabel(ticket.phong_so);
+                                openRoom360(ticket.ktx, ticket.day, normR, {
+                                  label: `${ticket.day} · ${formatRoomDisplay(ticket.phong_so)}`,
+                                  sublabel: ticket.ktx,
+                                });
+                              }}
+                              className="text-xs sm:text-sm font-extrabold text-tx hover:text-lnk hover:underline cursor-pointer text-left"
+                              title="Mở ngăn kéo 360° xem công nhân & CSVC phòng này"
+                            >
                               {ticket.day} · {formatRoomDisplay(ticket.phong_so)}
-                            </span>
+                            </button>
 
                             <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-page border border-bdr text-tx">
                               {getTicketCategoryShortLabel(ticket.category)}

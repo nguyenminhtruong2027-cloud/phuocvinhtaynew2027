@@ -31,6 +31,11 @@ import {
 } from '@/lib/clientCache';
 import { setKnownWorkersForStructure } from '@/lib/ktxStructure';
 import { deleteWorkersAtomic, saveWorkerAtomic } from '@/lib/databaseUpgrade';
+import {
+  embedAddress2025InNote,
+  extractAddress2025FromNote,
+  type AddressStandardizationStatus,
+} from '@/lib/vnAddress2025';
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue'];
 
@@ -50,8 +55,32 @@ const EXTENDED_WORKER_DB_KEYS = [
   'tam_tru_ma_ho_so',
 ] as const;
 
-function stripExtendedColumns(row: Record<string, unknown>): Record<string, unknown> {
+const ADDRESS_2025_DB_KEYS = [
+  'ho_khau_moi',
+  'que_quan_moi',
+  'dia_chi_status',
+] as const;
+
+function stripAddress2025Columns(row: Record<string, unknown>, embedIntoNote = true): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...row };
+  const m = typeof copy.ho_khau_moi === 'string' ? copy.ho_khau_moi : '';
+  const q = typeof copy.que_quan_moi === 'string' ? copy.que_quan_moi : '';
+  const s = typeof copy.dia_chi_status === 'string' ? (copy.dia_chi_status as AddressStandardizationStatus) : undefined;
+  for (const key of ADDRESS_2025_DB_KEYS) {
+    delete copy[key];
+  }
+  if (embedIntoNote && (m.trim() || q.trim() || s)) {
+    copy.ghi_chu = embedAddress2025InNote(String(copy.ghi_chu ?? ''), {
+      hoKhauMoi: m,
+      queQuanMoi: q,
+      diaChiStatus: s,
+    });
+  }
+  return copy;
+}
+
+function stripExtendedColumns(row: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = stripAddress2025Columns(row, true);
   for (const key of EXTENDED_WORKER_DB_KEYS) {
     delete copy[key];
   }
@@ -68,6 +97,16 @@ function generateWorkerId(): string {
 }
 
 function dbRowToWorker(row: Record<string, unknown>): Worker {
+  const rawNotes = String(row.notes ?? row.ghi_chu ?? '');
+  const { cleanNote, meta: embeddedAddr } = extractAddress2025FromNote(rawNotes);
+  const hoKhauMoi = (row.ho_khau_moi ? String(row.ho_khau_moi) : '') || embeddedAddr.hoKhauMoi || '';
+  const queQuanMoi = (row.que_quan_moi ? String(row.que_quan_moi) : '') || embeddedAddr.queQuanMoi || '';
+  const diaChiStatus = (
+    (row.dia_chi_status ? String(row.dia_chi_status) : '') ||
+    embeddedAddr.diaChiStatus ||
+    ''
+  ) as Worker['diaChiStatus'];
+
   return {
     id: String(row.id ?? ''),
     stt: Number(row.stt ?? 0),
@@ -88,7 +127,7 @@ function dbRowToWorker(row: Record<string, unknown>): Worker {
     sdtToTruong: String(row.team_leader_phone ?? row.sdt_to_truong ?? ''),
     ngayVaoKTX: String(row.ktx_join_date ?? row.ngay_vao_ktx ?? ''),
     ngayRaKTX: row.ngay_ra_ktx ? String(row.ngay_ra_ktx) : undefined,
-    ghiChu: String(row.notes ?? row.ghi_chu ?? ''),
+    ghiChu: cleanNote,
     khoaTraCuu: String(row.khoa_tra_cuu ?? ''),
     avatar: row.avatar ? String(row.avatar) : undefined,
     tamTruStatus: (row.status ?? row.tam_tru_status ?? 'unregistered') as 'registered' | 'unregistered',
@@ -105,13 +144,25 @@ function dbRowToWorker(row: Record<string, unknown>): Worker {
     tamTruHetHan: row.tam_tru_het_han ? String(row.tam_tru_het_han) : '',
     ngayDuKienRa: row.ngay_du_kien_ra ? String(row.ngay_du_kien_ra) : '',
     tamTruMaHoSo: row.tam_tru_ma_ho_so ? String(row.tam_tru_ma_ho_so) : '',
+    hoKhauMoi,
+    queQuanMoi,
+    diaChiStatus: diaChiStatus || undefined,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     deletedAt: row.deleted_at ? String(row.deleted_at) : undefined,
   };
 }
 
-function workerToDbRow(w: Worker, options?: { includeEmptyAvatar?: boolean }): Record<string, unknown> {
+function workerToDbRow(w: Worker, options?: { includeEmptyAvatar?: boolean; embedAddressInNote?: boolean }): Record<string, unknown> {
+  const cleanNote = extractAddress2025FromNote(w.ghiChu).cleanNote;
+  const noteToSave = options?.embedAddressInNote
+    ? embedAddress2025InNote(cleanNote, {
+        hoKhauMoi: w.hoKhauMoi,
+        queQuanMoi: w.queQuanMoi,
+        diaChiStatus: w.diaChiStatus,
+      })
+    : cleanNote;
+
   const row: Record<string, unknown> = {
     stt: w.stt,
     ho_va_ten: w.hoVaTen,
@@ -131,7 +182,7 @@ function workerToDbRow(w: Worker, options?: { includeEmptyAvatar?: boolean }): R
     sdt_to_truong: w.sdtToTruong,
     ngay_vao_ktx: w.ngayVaoKTX,
     ngay_ra_ktx: w.ngayRaKTX ?? null,
-    ghi_chu: w.ghiChu,
+    ghi_chu: noteToSave,
     khoa_tra_cuu: w.khoaTraCuu || `${w.ktx}|${w.day}|${w.phongSo}`,
     tam_tru_status: w.tamTruStatus ?? 'unregistered',
     cccd_ngay_cap: w.cccdNgayCap ?? '',
@@ -147,6 +198,9 @@ function workerToDbRow(w: Worker, options?: { includeEmptyAvatar?: boolean }): R
     tam_tru_het_han: w.tamTruHetHan ?? '',
     ngay_du_kien_ra: w.ngayDuKienRa ?? '',
     tam_tru_ma_ho_so: w.tamTruMaHoSo ?? '',
+    ho_khau_moi: w.hoKhauMoi ?? '',
+    que_quan_moi: w.queQuanMoi ?? '',
+    dia_chi_status: w.diaChiStatus ?? '',
   };
 
   if (w.avatar !== undefined) {
@@ -204,6 +258,14 @@ interface WorkerContextValue {
       clearBedOnMove?: boolean;
     }
   ) => Promise<void>;
+  bulkUpdateAddresses: (
+    updates: Array<{
+      id: string;
+      hoKhauMoi: string;
+      queQuanMoi?: string;
+      diaChiStatus?: AddressStandardizationStatus;
+    }>
+  ) => Promise<void>;
   refreshWorkers: () => Promise<void>;
   markWorkersDeleted: (ids: string[]) => void;
   setWorkers: React.Dispatch<React.SetStateAction<Worker[]>>;
@@ -217,6 +279,8 @@ const WORKER_LIST_COLUMNS_BASE =
   'id, stt, ho_va_ten, ma_nv, tieu_doan, ktx, don_vi, gioi_tinh, ngay_sinh, so_dien_thoai, day, phong_so, giuong, cccd, ho_khau_tinh, to_truong, sdt_to_truong, ngay_vao_ktx, ngay_ra_ktx, ghi_chu, khoa_tra_cuu, tam_tru_status, created_at';
 const WORKER_LIST_COLUMNS_EXTENDED =
   `${WORKER_LIST_COLUMNS_BASE}, updated_at, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, que_quan, nghe_nghiep, tam_tru_loai, tam_tru_ngay_dk, tam_tru_het_han, ngay_du_kien_ra, tam_tru_ma_ho_so`;
+const WORKER_LIST_COLUMNS_FULL =
+  `${WORKER_LIST_COLUMNS_EXTENDED}, ho_khau_moi, que_quan_moi, dia_chi_status`;
 
 export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const { currentUser, isAdmin, isTechnician, canWriteBlock, loading: authLoading } = useAuth();
@@ -233,6 +297,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const fetchSeqRef = useRef<number>(0);
   const recentlyDeletedIdsRef = useRef<Map<string, number>>(new Map());
   const supportsExtendedSchemaRef = useRef<boolean>(true);
+  const supportsAddress2025SchemaRef = useRef<boolean>(true);
   const hasWarmHydratedRef = useRef<boolean>(false);
   const maxUpdatedAtRef = useRef<string>('');
 
@@ -314,42 +379,36 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       const allRows: Worker[] = [];
 
       const fetchPage = async (from: number, to: number, includeCount = false) => {
-        const selectCols: string = supportsExtendedSchemaRef.current
+        const selectCols: string = supportsAddress2025SchemaRef.current
+          ? WORKER_LIST_COLUMNS_FULL
+          : supportsExtendedSchemaRef.current
           ? WORKER_LIST_COLUMNS_EXTENDED
           : WORKER_LIST_COLUMNS_BASE;
 
-        const primaryRes = includeCount
-          ? await supabase
-              .from('workers')
-              .select(selectCols, { count: 'exact' })
-              .order('id', { ascending: true })
-              .range(from, to)
-          : await supabase
-              .from('workers')
-              .select(selectCols)
-              .order('id', { ascending: true })
-              .range(from, to);
+        const runSelect = (cols: string) =>
+          includeCount
+            ? supabase.from('workers').select(cols, { count: 'exact' }).order('id', { ascending: true }).range(from, to)
+            : supabase.from('workers').select(cols).order('id', { ascending: true }).range(from, to);
 
-        let rowsData: Record<string, unknown>[] = ((primaryRes.data ?? []) as unknown as Record<string, unknown>[]);
-        let queryError = primaryRes.error;
-        let exactCount = includeCount ? primaryRes.count : null;
+        let res = await runSelect(selectCols);
+        let rowsData: Record<string, unknown>[] = ((res.data ?? []) as unknown as Record<string, unknown>[]);
+        let queryError = res.error;
+        let exactCount = includeCount ? res.count : null;
+
+        if (queryError && supportsAddress2025SchemaRef.current && isMissingColumnError(queryError)) {
+          supportsAddress2025SchemaRef.current = false;
+          res = await runSelect(WORKER_LIST_COLUMNS_EXTENDED);
+          rowsData = ((res.data ?? []) as unknown as Record<string, unknown>[]);
+          queryError = res.error;
+          exactCount = includeCount ? res.count : null;
+        }
 
         if (queryError && supportsExtendedSchemaRef.current && isMissingColumnError(queryError)) {
           supportsExtendedSchemaRef.current = false;
-          const fallback = includeCount
-            ? await supabase
-                .from('workers')
-                .select(WORKER_LIST_COLUMNS_BASE, { count: 'exact' })
-                .order('id', { ascending: true })
-                .range(from, to)
-            : await supabase
-                .from('workers')
-                .select(WORKER_LIST_COLUMNS_BASE)
-                .order('id', { ascending: true })
-                .range(from, to);
-          rowsData = ((fallback.data ?? []) as unknown as Record<string, unknown>[]);
-          queryError = fallback.error;
-          exactCount = includeCount ? fallback.count : null;
+          res = await runSelect(WORKER_LIST_COLUMNS_BASE);
+          rowsData = ((res.data ?? []) as unknown as Record<string, unknown>[]);
+          queryError = res.error;
+          exactCount = includeCount ? res.count : null;
         }
 
         if (queryError) {
@@ -451,10 +510,13 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     setRefreshing(true);
     try {
       const sinceIso = maxUpdatedAtRef.current;
+      const deltaSelectCols = supportsAddress2025SchemaRef.current
+        ? WORKER_LIST_COLUMNS_FULL
+        : WORKER_LIST_COLUMNS_EXTENDED;
       const [deltaRes, countRes] = await Promise.all([
         supabase
           .from('workers')
-          .select(WORKER_LIST_COLUMNS_EXTENDED)
+          .select(deltaSelectCols)
           .gt('updated_at', sinceIso)
           .order('updated_at', { ascending: true })
           .limit(500),
@@ -709,18 +771,51 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   }, [fetchWorkers]);
 
   const addWorker = useCallback(async (worker: Worker) => {
-    const fullRow = workerToDbRow(worker, { includeEmptyAvatar: true });
+    const fullRow = workerToDbRow(worker, {
+      includeEmptyAvatar: true,
+      embedAddressInNote: !supportsAddress2025SchemaRef.current,
+    });
     const id = fullRow.id ? String(fullRow.id) : generateWorkerId();
     fullRow.id = id;
 
     // Fast path: Phase 4 single-transaction atomic RPC (validates bed lock + normalizes + syncs beds)
-    const atomicRes = await saveWorkerAtomic('insert', fullRow);
+    const atomicRow = supportsAddress2025SchemaRef.current ? fullRow : stripAddress2025Columns(fullRow, true);
+    const atomicRes = await saveWorkerAtomic('insert', atomicRow);
     if (!atomicRes.rpcMissing) {
       if (!atomicRes.ok) {
         throw new Error(atomicRes.error || 'Không thể thêm công nhân.');
       }
-      const savedWorker = atomicRes.worker
-        ? dbRowToWorker(atomicRes.worker)
+      // Best-effort persist native 2025 address columns if supported and atomic RPC didn't include them
+      if (supportsAddress2025SchemaRef.current && (worker.hoKhauMoi || worker.queQuanMoi || worker.diaChiStatus)) {
+        const { error: addrErr } = await supabase
+          .from('workers')
+          .update({
+            ho_khau_moi: worker.hoKhauMoi ?? '',
+            que_quan_moi: worker.queQuanMoi ?? '',
+            dia_chi_status: worker.diaChiStatus ?? '',
+          })
+          .eq('id', id);
+        if (addrErr && isMissingColumnError(addrErr)) {
+          supportsAddress2025SchemaRef.current = false;
+          await supabase
+            .from('workers')
+            .update({
+              ghi_chu: embedAddress2025InNote(worker.ghiChu, {
+                hoKhauMoi: worker.hoKhauMoi,
+                queQuanMoi: worker.queQuanMoi,
+                diaChiStatus: worker.diaChiStatus,
+              }),
+            })
+            .eq('id', id);
+        }
+      }
+      const savedWorker: Worker = atomicRes.worker
+        ? {
+            ...dbRowToWorker(atomicRes.worker),
+            hoKhauMoi: worker.hoKhauMoi || dbRowToWorker(atomicRes.worker).hoKhauMoi || '',
+            queQuanMoi: worker.queQuanMoi || dbRowToWorker(atomicRes.worker).queQuanMoi || '',
+            diaChiStatus: worker.diaChiStatus || dbRowToWorker(atomicRes.worker).diaChiStatus,
+          }
         : {
             ...worker,
             id,
@@ -741,13 +836,28 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Legacy fallback if Phase 4 SQL has not been deployed yet
-    const payload = supportsExtendedSchemaRef.current ? fullRow : stripExtendedColumns(fullRow);
+    const payload = supportsAddress2025SchemaRef.current
+      ? fullRow
+      : supportsExtendedSchemaRef.current
+      ? stripAddress2025Columns(fullRow, true)
+      : stripExtendedColumns(fullRow);
 
     let { data: insertedRow, error } = await supabase
       .from('workers')
       .insert(payload)
       .select('created_at')
       .maybeSingle();
+
+    if (error && supportsAddress2025SchemaRef.current && isMissingColumnError(error)) {
+      supportsAddress2025SchemaRef.current = false;
+      const fallback2025 = await supabase
+        .from('workers')
+        .insert(stripAddress2025Columns(fullRow, true))
+        .select('created_at')
+        .maybeSingle();
+      insertedRow = fallback2025.data;
+      error = fallback2025.error;
+    }
 
     if (error && isMissingColumnError(error)) {
       supportsExtendedSchemaRef.current = false;
@@ -785,11 +895,14 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Hồ sơ công nhân này đã bị xóa khỏi hệ thống ở phiên khác, không thể ghi đè khôi phục.');
     }
     const prevWorker = workerMetaByIdRef.current.get(worker.id) || workers.find(w => w.id === worker.id);
-    const fullRow = workerToDbRow(worker);
+    const fullRow = workerToDbRow(worker, {
+      embedAddressInNote: !supportsAddress2025SchemaRef.current,
+    });
 
     // Fast path: Phase 4 atomic RPC with Optimistic Locking (updated_at) & server-side bed lock
     const expectedUpdatedAt = worker.updatedAt || prevWorker?.updatedAt || null;
-    const atomicRes = await saveWorkerAtomic('update', fullRow, expectedUpdatedAt);
+    const atomicRow = supportsAddress2025SchemaRef.current ? fullRow : stripAddress2025Columns(fullRow, true);
+    const atomicRes = await saveWorkerAtomic('update', atomicRow, expectedUpdatedAt);
     if (!atomicRes.rpcMissing) {
       if (!atomicRes.ok) {
         if (atomicRes.notFound) {
@@ -797,8 +910,36 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         }
         throw new Error(atomicRes.error || 'Không thể cập nhật hồ sơ công nhân.');
       }
+      if (supportsAddress2025SchemaRef.current && (worker.hoKhauMoi !== undefined || worker.queQuanMoi !== undefined || worker.diaChiStatus !== undefined)) {
+        const { error: addrErr } = await supabase
+          .from('workers')
+          .update({
+            ho_khau_moi: worker.hoKhauMoi ?? '',
+            que_quan_moi: worker.queQuanMoi ?? '',
+            dia_chi_status: worker.diaChiStatus ?? '',
+          })
+          .eq('id', worker.id);
+        if (addrErr && isMissingColumnError(addrErr)) {
+          supportsAddress2025SchemaRef.current = false;
+          await supabase
+            .from('workers')
+            .update({
+              ghi_chu: embedAddress2025InNote(worker.ghiChu, {
+                hoKhauMoi: worker.hoKhauMoi,
+                queQuanMoi: worker.queQuanMoi,
+                diaChiStatus: worker.diaChiStatus,
+              }),
+            })
+            .eq('id', worker.id);
+        }
+      }
       const updatedWorker: Worker = atomicRes.worker
-        ? dbRowToWorker(atomicRes.worker)
+        ? {
+            ...dbRowToWorker(atomicRes.worker),
+            hoKhauMoi: worker.hoKhauMoi ?? dbRowToWorker(atomicRes.worker).hoKhauMoi ?? '',
+            queQuanMoi: worker.queQuanMoi ?? dbRowToWorker(atomicRes.worker).queQuanMoi ?? '',
+            diaChiStatus: worker.diaChiStatus ?? dbRowToWorker(atomicRes.worker).diaChiStatus,
+          }
         : {
             ...prevWorker,
             ...worker,
@@ -816,13 +957,28 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Legacy fallback if Phase 4 SQL has not been deployed yet
-    const payload = supportsExtendedSchemaRef.current ? fullRow : stripExtendedColumns(fullRow);
+    const payload = supportsAddress2025SchemaRef.current
+      ? fullRow
+      : supportsExtendedSchemaRef.current
+      ? stripAddress2025Columns(fullRow, true)
+      : stripExtendedColumns(fullRow);
 
     let { data: updatedRows, error } = await supabase
       .from('workers')
       .update(payload)
       .eq('id', worker.id)
       .select('id');
+
+    if (error && supportsAddress2025SchemaRef.current && isMissingColumnError(error)) {
+      supportsAddress2025SchemaRef.current = false;
+      const fallback2025 = await supabase
+        .from('workers')
+        .update(stripAddress2025Columns(fullRow, true))
+        .eq('id', worker.id)
+        .select('id');
+      updatedRows = fallback2025.data;
+      error = fallback2025.error;
+    }
 
     if (error && isMissingColumnError(error)) {
       supportsExtendedSchemaRef.current = false;
@@ -1184,12 +1340,21 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     const BATCH = 500;
     for (let i = 0; i < dbRows.length; i += BATCH) {
       const rawBatch = dbRows.slice(i, i + BATCH);
-      const batch = supportsExtendedSchemaRef.current
+      const batch = supportsAddress2025SchemaRef.current
         ? rawBatch
+        : supportsExtendedSchemaRef.current
+        ? rawBatch.map(r => stripAddress2025Columns(r, true))
         : rawBatch.map(stripExtendedColumns);
       let { error } = await supabase
         .from('workers')
         .upsert(batch, { onConflict: 'id' });
+      if (error && supportsAddress2025SchemaRef.current && isMissingColumnError(error)) {
+        supportsAddress2025SchemaRef.current = false;
+        const fallback2025 = await supabase
+          .from('workers')
+          .upsert(rawBatch.map(r => stripAddress2025Columns(r, true)), { onConflict: 'id' });
+        error = fallback2025.error;
+      }
       if (error && isMissingColumnError(error)) {
         supportsExtendedSchemaRef.current = false;
         const fallback = await supabase
@@ -1446,6 +1611,73 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     invalidateDomainCaches('workers');
   }, [supabase, persistWorkersSnapshot]);
 
+  const bulkUpdateAddresses = useCallback(async (
+    updates: Array<{
+      id: string;
+      hoKhauMoi: string;
+      queQuanMoi?: string;
+      diaChiStatus?: AddressStandardizationStatus;
+    }>
+  ) => {
+    if (updates.length === 0) return;
+    const updateMap = new Map(updates.map(u => [u.id, u]));
+
+    // Process in small concurrent waves to stay responsive without overloading Supabase
+    const WAVE = 12;
+    for (let i = 0; i < updates.length; i += WAVE) {
+      const slice = updates.slice(i, i + WAVE);
+      await Promise.all(
+        slice.map(async item => {
+          const existing = workerMetaByIdRef.current.get(item.id) || workers.find(w => w.id === item.id);
+          if (supportsAddress2025SchemaRef.current) {
+            const { error } = await supabase
+              .from('workers')
+              .update({
+                ho_khau_moi: item.hoKhauMoi,
+                ...(item.queQuanMoi !== undefined ? { que_quan_moi: item.queQuanMoi } : {}),
+                dia_chi_status: item.diaChiStatus || 'da_chuan_hoa_day_du',
+              })
+              .eq('id', item.id);
+            if (!error) return;
+            if (!isMissingColumnError(error)) throw new Error(error.message);
+            supportsAddress2025SchemaRef.current = false;
+          }
+
+          const nextNote = embedAddress2025InNote(existing?.ghiChu, {
+            hoKhauMoi: item.hoKhauMoi,
+            queQuanMoi: item.queQuanMoi ?? existing?.queQuanMoi,
+            diaChiStatus: item.diaChiStatus || 'da_chuan_hoa_day_du',
+          });
+          const { error: noteErr } = await supabase
+            .from('workers')
+            .update({ ghi_chu: nextNote })
+            .eq('id', item.id);
+          if (noteErr) throw new Error(noteErr.message);
+        })
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    setWorkers(prev => {
+      const next = prev.map(w => {
+        const patch = updateMap.get(w.id);
+        if (!patch) return w;
+        const updated: Worker = {
+          ...w,
+          hoKhauMoi: patch.hoKhauMoi,
+          ...(patch.queQuanMoi !== undefined ? { queQuanMoi: patch.queQuanMoi } : {}),
+          diaChiStatus: patch.diaChiStatus || 'da_chuan_hoa_day_du',
+          updatedAt: nowIso,
+        };
+        workerMetaByIdRef.current.set(w.id, updated);
+        return updated;
+      });
+      persistWorkersSnapshot(next);
+      return next;
+    });
+    invalidateDomainCaches('workers');
+  }, [supabase, workers, persistWorkersSnapshot]);
+
   const contextValue = useMemo<WorkerContextValue>(() => ({
     workers,
     workerCount: workers.length,
@@ -1462,6 +1694,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     updateTamTruDetails,
     bulkUpdateKtx,
     bulkUpdateWorkers,
+    bulkUpdateAddresses,
     refreshWorkers,
     markWorkersDeleted,
     setWorkers,
@@ -1479,6 +1712,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     updateTamTruDetails,
     bulkUpdateKtx,
     bulkUpdateWorkers,
+    bulkUpdateAddresses,
     refreshWorkers,
     markWorkersDeleted,
   ]);

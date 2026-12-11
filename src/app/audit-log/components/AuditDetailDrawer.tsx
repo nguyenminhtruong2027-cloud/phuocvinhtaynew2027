@@ -50,11 +50,16 @@ export default function AuditDetailDrawer({
 
   useEffect(() => {
     if (!entry) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [entry, onClose]);
 
   const handleCopy = async (text: string, key: 'raw' | 'summary') => {
@@ -100,27 +105,30 @@ export default function AuditDetailDrawer({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={onClose}
-            className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex justify-end"
+            className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-end sm:items-stretch sm:justify-end"
           >
             <motion.aside
               key="audit-drawer-panel"
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
+              initial={{ opacity: 0.9, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0.9, y: 24 }}
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               onClick={e => e.stopPropagation()}
-              className="w-full max-w-xl h-full bg-surf border-l border-bdr shadow-2xl flex flex-col overflow-hidden"
+              className="w-full max-h-[92dvh] sm:max-h-full sm:max-w-xl sm:h-full bg-surf border-t sm:border-t-0 sm:border-l border-bdr rounded-t-3xl sm:rounded-none shadow-2xl flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom,0px)] sm:pb-0"
             >
+              <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
+                <span className="w-10 h-1 rounded-full bg-bdr3" />
+              </div>
               {/* Drawer Header */}
-              <div className="px-5 py-4 border-b border-bdr flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs text-mu">
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-bdr flex items-start justify-between gap-3 shrink-0">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-xs text-mu flex-wrap">
                     <span className={`font-semibold ${severityTextClass}`}>{severityLabel}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono text-[11px]">{entry.action}</span>
+                    <span className="font-mono text-[11px] truncate">{entry.action}</span>
                   </div>
-                  <h2 className="text-lg font-bold text-tx mt-1 leading-snug">{meta.labelVi}</h2>
-                  <p className="text-xs text-mu mt-1 flex items-center gap-1.5 font-tabular">
+                  <h2 className="text-base sm:text-lg font-bold text-tx mt-1 leading-snug">{meta.labelVi}</h2>
+                  <p className="text-xs text-mu mt-1 flex items-center gap-1.5 font-tabular flex-wrap">
                     <Clock size={12} className="shrink-0" />
                     <span>{formatTimestampVN(entry.timestamp)}</span>
                     <span aria-hidden="true">·</span>
@@ -130,7 +138,7 @@ export default function AuditDetailDrawer({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="p-2 rounded-lg text-mu hover:text-tx hover:bg-act transition-colors shrink-0 cursor-pointer"
+                  className="w-10 h-10 sm:w-auto sm:h-auto sm:p-2 inline-flex items-center justify-center rounded-xl text-mu hover:text-tx hover:bg-act transition-colors shrink-0 cursor-pointer"
                   aria-label="Đóng chi tiết"
                 >
                   <X size={18} />

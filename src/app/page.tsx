@@ -5,17 +5,18 @@ import AppLayout from '@/components/AppLayout';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
 import { getUniqueKTX, getUniqueBuildings, getUniqueRooms, countUniqueBuildings, aggregateKtxOccupancy, DEFAULT_ROOM_CAPACITY, naturalSortCompare, compareKtxNames } from '@/data/workers';
 import { buildRoomCapacityMapFromFacilities, fetchFacilitiesList, FacilityItem, getRoomCapacity, resolveRoomCapacity, RoomCapacityMap, normalizeRoomLabel, formatRoomDisplay } from '@/lib/facilityCapacity';
 import KtxOccupancyBreakdown, { type BuildingOccupancyItem } from './components/KtxOccupancyBreakdown';
 import {
   Users, LayoutGrid, FileSpreadsheet, Radio,
   ChevronDown, Search, X, Download, UserPlus, AlertTriangle,
-  TrendingUp, TrendingDown, XCircle, GitBranch, HardHat,
+  TrendingUp, TrendingDown, GitBranch, HardHat,
   VenusAndMars, Building2, Layers, UserCheck, CheckCircle, ArrowRight, Activity,
   Wrench, Printer, FileText, ClipboardCheck, ShieldAlert, MoreHorizontal,
 } from 'lucide-react';
-import { CraftIconBadge, type CraftTone } from '@/components/ui/CraftIcon';
+import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { AnimatedNumber, SlidingTabs, StaggerGrid, StaggerItem } from '@/components/ui/MotionPrimitives';
 import dynamic from 'next/dynamic';
 import { createClient } from '@/lib/supabase/client';
@@ -58,6 +59,7 @@ import {
 import { useKtxStructure } from '@/lib/ktxStructure';
 import { matchesAssignedBlock } from '@/lib/blockScope';
 import { exportToExcel } from '@/lib/exportExcel';
+import { buildFullWorkerExportRows } from '@/lib/tamTruExport';
 import { fetchWorkerFluctuationReport, getVNDateString } from '@/lib/workerFluctuation';
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
 import { daysSinceVN } from '@/lib/vnDate';
@@ -156,189 +158,7 @@ function getRoomHeatColor(count: number, capacity: number): { bg: string; border
   };
 }
 
-// ─── Circular Progress Ring Component (Motion Animated) ───────────────────
-function ProgressRing({
-  radius = 36,
-  stroke = 6,
-  progress = 0,
-  color = 'var(--ok2)',
-  trackColor = 'var(--bdr2)',
-  children,
-}: {
-  radius?: number;
-  stroke?: number;
-  progress: number;
-  color?: string;
-  trackColor?: string;
-  children?: React.ReactNode;
-}) {
-  const normalizedRadius = radius - stroke * 2;
-  const circumference = normalizedRadius * 2 * Math.PI;
-  const clampedProgress = Math.min(Math.max(progress, 0), 100);
-  const strokeDashoffset = circumference - (clampedProgress / 100) * circumference;
-
-  return (
-    <div className="relative inline-flex items-center justify-center flex-shrink-0">
-      <svg height={radius * 2} width={radius * 2} className="transform -rotate-90 drop-shadow-sm">
-        <circle
-          stroke={trackColor}
-          fill="transparent"
-          strokeWidth={stroke}
-          r={normalizedRadius}
-          cx={radius}
-          cy={radius}
-        />
-        <circle
-          stroke={color}
-          fill="transparent"
-          strokeWidth={stroke}
-          strokeDasharray={`${circumference} ${circumference}`}
-          strokeDashoffset={strokeDashoffset}
-          strokeLinecap="round"
-          className="transition-[stroke-dashoffset] duration-500 ease-out"
-          r={normalizedRadius}
-          cx={radius}
-          cy={radius}
-        />
-      </svg>
-      {children && (
-        <div className="absolute inset-0 flex items-center justify-center">
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Executive KPI Card ───────────────────────────────────────────────────
-function ExecutiveKPICard({
-  label,
-  value,
-  sub,
-  icon,
-  badgeIcon,
-  tone = 'blue',
-  alert,
-  onClick,
-  badge,
-  bottomInfo,
-  rightVisual,
-}: {
-  label: string;
-  value: React.ReactNode;
-  sub?: string;
-  icon: React.ComponentType<{ size?: number; className?: string; strokeWidth?: number }>;
-  badgeIcon?: React.ComponentType<{ size?: number; className?: string; strokeWidth?: number }>;
-  tone?: CraftTone;
-  alert?: boolean;
-  onClick?: () => void;
-  badge?: string;
-  bottomInfo?: React.ReactNode;
-  rightVisual?: React.ReactNode;
-}) {
-  const glowClass =
-    tone === 'teal'
-      ? 'kpi-glow-teal'
-      : tone === 'amber'
-      ? 'kpi-glow-amber'
-      : tone === 'rose'
-      ? 'kpi-glow-rose'
-      : tone === 'slate'
-      ? 'kpi-glow-slate'
-      : 'kpi-glow-blue';
-
-  return (
-    <div
-      className={`rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between relative overflow-hidden group w-full h-full ${
-        alert
-          ? 'tint-dgr border border-dgr'
-          : 'surface-elevated'
-      } ${onClick ? 'cursor-pointer hover:-translate-y-0.5 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]' : ''}`}
-      onClick={onClick}
-    >
-      {!alert && (
-        <span
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 ${glowClass} opacity-65 group-hover:opacity-100 transition-opacity duration-150`}
-        />
-      )}
-      <div className="relative z-10">
-        <div className="flex items-start justify-between gap-2.5 sm:gap-3">
-          <div className="space-y-1 min-w-0 flex-1">
-            <span className="text-[11px] font-semibold tracking-wide text-mu block truncate">
-              {label}
-            </span>
-            <div className="flex items-baseline gap-1.5 sm:gap-2 flex-wrap">
-              <div className={`text-xl sm:text-3xl lg:text-[34px] font-extrabold font-tabular tracking-tight whitespace-nowrap leading-tight ${alert ? 'text-dgr' : 'text-tx'}`}>
-                {value}
-              </div>
-              {badge && (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold tint-dgr text-dgr border border-dgr whitespace-nowrap">
-                  {badge}
-                </span>
-              )}
-            </div>
-            {sub && <p className="text-[11px] sm:text-xs text-mu mt-0.5 line-clamp-2 leading-snug">{sub}</p>}
-          </div>
-
-          {rightVisual ? (
-            rightVisual
-          ) : (
-            <div className="hidden sm:block shrink-0">
-              <CraftIconBadge
-                icon={icon}
-                badgeIcon={badgeIcon}
-                tone={tone}
-                size="md"
-              />
-            </div>
-          )}
-        </div>
-      </div>
-
-      {bottomInfo && <div className="relative z-10 mt-3 sm:mt-3.5 pt-2.5 sm:pt-3 border-t border-bdr">{bottomInfo}</div>}
-    </div>
-  );
-}
-
-// ─── Executive Alert Card ─────────────────────────────────────────────────
-function ExecutiveAlertCard({
-  icon,
-  tone = 'slate',
-  label,
-  value,
-  sub,
-  onClick,
-  className = '',
-}: {
-  icon: React.ComponentType<{ size?: number; className?: string; strokeWidth?: number }>;
-  tone?: CraftTone;
-  label: string;
-  value: React.ReactNode;
-  sub?: string;
-  onClick?: () => void;
-  className?: string;
-}) {
-  return (
-    <div
-      className={`flex items-center gap-2.5 sm:gap-3 rounded-xl sm:rounded-2xl px-3 sm:px-3.5 py-2.5 sm:py-3 surface-elevated group w-full min-w-0 ${
-        onClick ? 'cursor-pointer hover:-translate-y-0.5 active:scale-[0.98] transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]' : ''
-      } ${className}`}
-      onClick={onClick}
-    >
-      <CraftIconBadge icon={icon} tone={tone} size="sm" interactive={false} />
-      <div className="min-w-0 flex-1">
-        <p className="text-[11px] sm:text-xs text-mu font-medium truncate whitespace-nowrap">{label}</p>
-        <p className="text-sm sm:text-base font-extrabold text-tx font-tabular tracking-tight whitespace-nowrap truncate">{value}</p>
-        {sub && (
-          <p className="text-[10px] font-semibold text-wn font-tabular truncate whitespace-nowrap leading-tight mt-0.5">{sub}</p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ─── Global Search Bar (Longer, Top Header Beside Title) ───────────────────
+// ─── Global Search Bar (Mobile / Fallback Header Search) ───────────────────
 function GlobalSearchBar({ onSelectWorker }: { onSelectWorker: (id: string) => void }) {
   const { workers } = useWorkers();
   const [query, setQuery] = useState('');
@@ -754,9 +574,14 @@ export default function OccupancyDashboardPage() {
   const { currentUser, isAdmin, canWriteBlock, isTechnician } = useAuth();
   const { addLog } = useAudit();
   const { workers, loading, addWorker } = useWorkers();
+  const { selectedKtxScope, setSelectedKtxScope } = useOperations();
   const { ktxNames } = useKtxStructure();
   const router = useRouter();
-  const [selectedKTX, setSelectedKTX] = useState<string>('all');
+  const selectedKTX = selectedKtxScope || 'all';
+  const setSelectedKTX = useCallback(
+    (ktx: string) => setSelectedKtxScope(ktx || 'all'),
+    [setSelectedKtxScope]
+  );
   const [drawerRoom, setDrawerRoom] = useState<{ ktx: string; building: string; room: string } | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<string | null>(null);
   const cachedDashboardSupport = getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT);
@@ -807,8 +632,8 @@ export default function OccupancyDashboardPage() {
     };
   }, []);
   const [showReadinessCard, setShowReadinessCard] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    return localStorage.getItem('ktx_hide_readiness_checklist_v1') !== '1';
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('ktx_show_readiness_checklist_v2') === '1';
   });
   const [showMaintenanceModal, setShowMaintenanceModal] = useState(false);
   const [showBriefingModal, setShowBriefingModal] = useState(false);
@@ -1243,8 +1068,8 @@ export default function OccupancyDashboardPage() {
   const toggleReadinessCard = useCallback((show: boolean) => {
     setShowReadinessCard(show);
     try {
-      if (show) localStorage.removeItem('ktx_hide_readiness_checklist_v1');
-      else localStorage.setItem('ktx_hide_readiness_checklist_v1', '1');
+      if (show) localStorage.setItem('ktx_show_readiness_checklist_v2', '1');
+      else localStorage.removeItem('ktx_show_readiness_checklist_v2');
     } catch {}
   }, []);
 
@@ -1674,21 +1499,8 @@ export default function OccupancyDashboardPage() {
   const handleExportReport = useCallback(() => {
     const today = new Date();
     const dateStr = `${today.getDate().toString().padStart(2, '0')}-${(today.getMonth() + 1).toString().padStart(2, '0')}-${today.getFullYear()}`;
-    const rows = filteredWorkers.map(w => ({
-      'STT': w.stt,
-      'Họ và Tên': w.hoVaTen,
-      'Mã NV': w.maNV,
-      'KTX': w.ktx,
-      'Dãy': w.day,
-      'Phòng': w.phongSo,
-      'Giường': w.giuong || '',
-      'CCCD': w.cccd,
-      'SĐT': w.soDienThoai,
-      'Ngày vào KTX': w.ngayVaoKTX,
-      'Ngày ra KTX': w.ngayRaKTX || '',
-      'Ghi chú': w.ghiChu,
-    }));
-    const fileName = `BaoCao_${selectedKTX === 'all' ? 'TatCa' : selectedKTX.replace(' ', '')}_${dateStr}.xlsx`;
+    const rows = buildFullWorkerExportRows(filteredWorkers);
+    const fileName = `BaoCao_${selectedKTX === 'all' ? 'TatCa' : selectedKTX.replace(/\s+/g, '')}_${dateStr}.xlsx`;
     exportToExcel(rows, fileName, 'Báo Cáo');
   }, [filteredWorkers, selectedKTX]);
 
@@ -1996,71 +1808,70 @@ export default function OccupancyDashboardPage() {
     pendingQrSummary,
   ]);
 
+  // Hỗ trợ mở nhanh Kiểm phòng hành lang từ nút '+' Thao tác nhanh trên điện thoại (/?action=inspect)
+  useEffect(() => {
+    if (typeof window === 'undefined' || isTechnician) return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('action') === 'inspect') {
+        setShowHallwayInspector(true);
+        url.searchParams.delete('action');
+        window.history.replaceState(null, '', url.pathname + (url.search || ''));
+      }
+    } catch {}
+  }, [isTechnician]);
+
   return (
     <AppLayout>
       <div className="min-h-screen bg-transparent text-tx transition-colors duration-200">
-        <div className="px-2.5 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-5 max-w-screen-2xl mx-auto space-y-4 sm:space-y-5 w-full overflow-hidden">
+        <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 max-w-screen-2xl mx-auto space-y-4 w-full overflow-x-clip">
 
-          {/* ── 1. Sticky Executive Command Header ── */}
-          <div className="lg:sticky lg:top-0 lg:z-20 -mx-2.5 sm:-mx-6 lg:-mx-8 xl:-mx-10 px-2.5 sm:px-6 lg:px-8 xl:px-10 pt-2 pb-3 bg-page/95 border-b border-bdr space-y-2.5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3 w-full">
+          {/* ── 1. Executive Command Header ── */}
+          <div className="pb-3 border-b border-bdr space-y-2.5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3 w-full">
               {/* Title Section */}
-              <div className="flex items-center justify-between gap-3 min-w-0 shrink-0">
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                  <CraftIconBadge icon={Building2} tone="blue" size="md" />
+              <div className="flex items-center justify-between gap-2.5 min-w-0 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CraftIconBadge icon={Building2} tone="blue" size="sm" />
                   <div className="min-w-0">
-                    <h1 className="text-base sm:text-lg font-extrabold text-tx tracking-tight whitespace-nowrap leading-tight">
+                    <h1 className="text-base sm:text-lg font-extrabold text-tx tracking-tight truncate leading-tight">
                       Trung Tâm Điều Hành KTX
                     </h1>
-                    <p className="text-[11px] text-mu font-medium whitespace-nowrap truncate">
-                      Phước Vĩnh Tây · {selectedKTX === 'all' ? `${totalKTXAll} khu KTX` : selectedKTX} · {kpiWorkers.toLocaleString('vi-VN')} công nhân
+                    <p className="text-[11px] text-mu font-medium truncate">
+                      {selectedKTX === 'all' ? `${totalKTXAll} khu KTX` : selectedKTX} · {kpiWorkers.toLocaleString('vi-VN')} CN · {kpiRooms}P
                     </p>
                   </div>
                 </div>
-                {loading && (
-                  <span className="lg:hidden text-[11px] text-lnk font-medium inline-flex items-center gap-1 shrink-0">
-                    <Activity size={13} className="animate-spin text-pri2" />
-                  </span>
-                )}
+
+                {/* Mobile compact primary CTA on same row as title (no duplicate search/KTX!) */}
+                <div className="flex items-center gap-1.5 shrink-0 lg:hidden">
+                  {loading && (
+                    <Activity size={14} className="animate-spin text-pri2 shrink-0" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickAdd(true)}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
+                  >
+                    <UserPlus size={14} />
+                    <span>Xếp phòng</span>
+                    {missingData > 0 && (
+                      <span className="bg-white/20 text-white text-[11px] font-bold rounded-md px-1.5 py-0.5 leading-none font-tabular">
+                        {missingData}
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {/* Global Search Bar */}
-              <div className="flex-1 max-w-lg lg:mx-2">
-                <GlobalSearchBar
-                  onSelectWorker={(id) => {
-                    const w = workers.find(x => x.id === id);
-                    if (w?.ktx && w?.day && w?.phongSo) {
-                      setDrawerRoom({ ktx: w.ktx, building: w.day, room: w.phongSo });
-                    }
-                  }}
-                />
-              </div>
-
-              {/* Right Controls: KTX Filter + Primary CTA */}
-              <div className="flex items-center gap-2 shrink-0">
-                {!isEmpty && allKTX.length > 0 && (
-                  <div className="relative flex-1 sm:flex-none">
-                    <select
-                      value={selectedKTX}
-                      onChange={e => { setSelectedKTX(e.target.value); setSelectedBuilding(null); }}
-                      aria-label="Lọc theo KTX"
-                      className="w-full sm:w-auto appearance-none bg-surf border border-bdr2 rounded-xl pl-3 pr-8 py-2 text-xs font-bold text-tx focus:outline-none focus:ring-2 focus:ring-pri2/50 cursor-pointer sm:min-w-[124px]"
-                    >
-                      <option value="all">Tất cả KTX</option>
-                      {allKTX.map(ktx => (
-                        <option key={ktx} value={ktx}>{ktx}</option>
-                      ))}
-                    </select>
-                    <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
-                  </div>
-                )}
-
+              {/* Desktop Right Controls: Primary CTA */}
+              <div className="hidden lg:flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowQuickAdd(true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-xl btn-glow-primary text-xs font-bold cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
                 >
-                  <UserPlus size={15} />
+                  <UserPlus size={14} />
                   <span>Xếp phòng nhanh</span>
                   {missingData > 0 && (
                     <span className="bg-white/20 text-white text-[11px] font-bold rounded-md px-1.5 py-0.5 leading-none font-tabular">
@@ -2072,7 +1883,7 @@ export default function OccupancyDashboardPage() {
             </div>
 
             {/* Row 2: Executive Tab Switcher + Clean Consolidated Action Menu */}
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="min-w-0 flex-1 overflow-x-auto scrollbar-thin">
                 <SlidingTabs
                   layoutId="dashboard-main-tabs"
@@ -2220,189 +2031,261 @@ export default function OccupancyDashboardPage() {
             </div>
           </div>
 
-          {/* ══════════════════ TAB 1: ĐIỀU HÀNH NHANH (OVERVIEW) ══════════════════ */}
+          {/* ══════════════════ TAB 1: ĐIỀU HÀNH NHANH (1-VIEWPORT COMMAND CENTER) ══════════════════ */}
           {dashboardTab === 'overview' && (
           <>
-          {/* ── 3. Top 3 Unified Stats Cards (2-col Compact Mobile / 3-col Desktop) ── */}
-          <StaggerGrid className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4 w-full">
+          {/* ── Row 1: 4-Metric Executive Strip (Single-Elevation Hairline Cards) ── */}
+          <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-3 w-full">
+            {/* KPI 1: Đang lưu trú */}
             <StaggerItem>
-              <ExecutiveKPICard
-                label="Tổng Công Nhân"
-                value={<AnimatedNumber value={kpiWorkers} />}
-                sub={selectedKTX !== 'all'
-                  ? `${selectedKTX} · ${kpiBuildings} dãy`
-                  : `${totalKTXAll} KTX · ${kpiBuildings} dãy nhà`}
-                icon={Users}
-                tone="blue"
-                bottomInfo={
-                  <div className="flex items-center justify-between text-[11px] sm:text-xs text-mu font-medium gap-1">
-                    <span className="truncate">Hệ thống:</span>
-                    <span className="text-ok font-semibold inline-flex items-center gap-1 font-tabular shrink-0">
-                      <CheckCircle size={12} />
-                      Hoạt động
+              <div className="rounded-xl border border-bdr bg-surf p-3.5 h-full flex flex-col justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+                    Đang lưu trú
+                  </span>
+                  <Users size={15} className="text-lnk shrink-0" />
+                </div>
+                <div>
+                  <div className="text-2xl font-extrabold tracking-tight font-mono tabular-nums text-tx leading-none">
+                    <AnimatedNumber value={kpiWorkers} />
+                  </div>
+                  <p className="text-[11px] text-mu font-medium mt-1.5 truncate font-tabular">
+                    Nam <strong className="text-tx">{genderStats.male.toLocaleString('vi-VN')}</strong> · Nữ{' '}
+                    <strong className="text-tx">{genderStats.female.toLocaleString('vi-VN')}</strong>
+                  </p>
+                </div>
+                <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] text-mu gap-1">
+                  <span className="truncate">
+                    {selectedKTX !== 'all' ? `${selectedKTX} · ${kpiBuildings} dãy` : `${totalKTXAll} KTX · ${kpiBuildings} dãy`}
+                  </span>
+                  <span className="font-mono tabular-nums text-tx font-semibold shrink-0">{kpiRooms}P</span>
+                </div>
+              </div>
+            </StaggerItem>
+
+            {/* KPI 2: Công suất & Chỗ trống */}
+            <StaggerItem>
+              <div className="rounded-xl border border-bdr bg-surf p-3 sm:p-3.5 h-full flex flex-col justify-between gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+                    Công suất lấp đầy
+                  </span>
+                  <div
+                    className="inline-flex items-center self-start sm:self-auto p-0.5 rounded-md bg-act border border-bdr shrink-0"
+                    role="group"
+                    aria-label="Chế độ tính công suất"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleChangeCapacityMode('design')}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        capacityMode === 'design' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                      }`}
+                      title={`Định mức chuẩn ${DEFAULT_ROOM_CAPACITY} chỗ/phòng`}
+                    >
+                      20/P
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChangeCapacityMode('actual')}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        capacityMode === 'actual' ? 'bg-pri text-white' : 'text-mu hover:text-tx'
+                      }`}
+                      title="Giường thực tế đã lắp đặt (CSVC)"
+                    >
+                      CSVC
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span
+                      className={`text-2xl font-extrabold tracking-tight font-mono tabular-nums leading-none ${
+                        kpiFillRate > 100 ? 'text-dgr' : kpiFillRate >= 90 ? 'text-wn' : 'text-tx'
+                      }`}
+                    >
+                      <AnimatedNumber value={kpiFillRate} format={n => `${Math.round(n)}%`} />
+                    </span>
+                    <span className="text-xs font-semibold font-mono tabular-nums text-ok whitespace-nowrap">
+                      Trống {(hasCapacityTierGap ? (capacityMode === 'design' ? kpiDesignVacant : kpiReadyVacant) : kpiVacant).toLocaleString('vi-VN')}
                     </span>
                   </div>
-                }
-              />
+                  <div className="w-full h-1.5 bg-bdr rounded-full overflow-hidden mt-2">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        kpiFillRate > 100 ? 'bg-dgr' : kpiFillRate >= 90 ? 'bg-wn' : 'bg-ok2'
+                      }`}
+                      style={{ width: `${Math.min(kpiFillRate, 100)}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] text-mu gap-1.5 font-tabular">
+                  <span className="truncate">
+                    {kpiWithRoom.toLocaleString('vi-VN')}/{kpiCapacity.toLocaleString('vi-VN')} chỗ
+                  </span>
+                  {kpiUninstalledRooms > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomFilterMode('uninstalled');
+                        setDashboardTab('heatmap');
+                      }}
+                      className="text-wn font-bold hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {kpiUninstalledRooms}P 0G
+                    </button>
+                  ) : kpiUnderEquippedRooms > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => router.push('/facilities?filter=nonstandard')}
+                      className="text-dgr font-bold hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {kpiUnderEquippedRooms}P thiếu G
+                    </button>
+                  ) : (
+                    <span className="text-ok font-semibold shrink-0">Đủ giường</span>
+                  )}
+                </div>
+              </div>
             </StaggerItem>
 
+            {/* KPI 3: Biến động hôm nay */}
             <StaggerItem>
-              <ExecutiveKPICard
-                label="Quy Mô Cơ Sở"
-                value={
-                  <span className="inline-flex items-baseline gap-1">
-                    <AnimatedNumber value={kpiBuildings} />
-                    <span className="text-xs sm:text-lg font-bold text-mu">Dãy /</span>
-                    <AnimatedNumber value={kpiRooms} />
-                    <span className="text-xs sm:text-lg font-bold text-mu">P</span>
+              <button
+                type="button"
+                onClick={() => router.push('/report-dashboard?tab=bien-dong')}
+                className="w-full text-left rounded-xl border border-bdr hover:border-bdr2 bg-surf hover:bg-act/30 p-3.5 h-full flex flex-col justify-between gap-2 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+                    Biến động hôm nay
                   </span>
-                }
-                sub={
-                  hasCapacityTierGap
-                    ? capacityMode === 'design'
-                      ? `Thiết kế: ${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ · Khả dụng: ${kpiReadyCapacity.toLocaleString('vi-VN')} (${kpiReadyRooms}P)`
-                      : `Khả dụng: ${kpiReadyCapacity.toLocaleString('vi-VN')} chỗ (${kpiReadyRooms}P) · Thiết kế: ${kpiDesignCapacity.toLocaleString('vi-VN')}`
-                    : `Sức chứa: ${kpiCapacity.toLocaleString('vi-VN')} chỗ`
-                }
-                icon={LayoutGrid}
-                tone="slate"
-                bottomInfo={
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] sm:text-xs">
-                      <div
-                        className="inline-flex items-center p-0.5 rounded-lg bg-act border border-bdr2"
-                        role="group"
-                        aria-label="Chế độ tính công suất"
-                      >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleChangeCapacityMode('design');
-                          }}
-                          className={`px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                            capacityMode === 'design'
-                              ? 'bg-pri text-white shadow-sm'
-                              : 'text-mu hover:text-tx'
-                          }`}
-                          title={`Tính theo định mức chuẩn ${DEFAULT_ROOM_CAPACITY} chỗ/phòng (${kpiRooms}P × ${DEFAULT_ROOM_CAPACITY} = ${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ)`}
-                        >
-                          Định mức 20/P
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleChangeCapacityMode('actual');
-                          }}
-                          className={`px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                            capacityMode === 'actual'
-                              ? 'bg-pri text-white shadow-sm'
-                              : 'text-mu hover:text-tx'
-                          }`}
-                          title={`Tính theo số giường thực tế đã lắp ở CSVC (${kpiReadyCapacity.toLocaleString('vi-VN')} chỗ)`}
-                        >
-                          Giường CSVC
-                        </button>
-                      </div>
-                      {(kpiUninstalledRooms > 0 || kpiUnderEquippedRooms > 0) && (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {kpiUninstalledRooms > 0 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setRoomFilterMode('uninstalled');
-                                setDashboardTab('heatmap');
-                              }}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md tint-wn border border-wn/40 text-wn text-[10px] font-bold font-tabular hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
-                              title={`Bấm để xem ${kpiUninstalledRooms} phòng đang 0 giường (thiếu ${kpiUninstalledShortfall.toLocaleString('vi-VN')} chỗ so với thiết kế)`}
-                            >
-                              {kpiUninstalledRooms}P 0G (-{kpiUninstalledShortfall})
-                            </button>
-                          )}
-                          {kpiUnderEquippedRooms > 0 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                router.push('/facilities?filter=nonstandard');
-                              }}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md tint-dgr border border-dgr/40 text-dgr text-[10px] font-bold font-tabular hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
-                              title={`Có ${kpiUnderEquippedRooms} phòng đã lắp giường nhưng thiếu ${kpiUnderEquippedShortfall} chỗ so với định mức 20 chỗ/phòng — bấm để mở Cơ sở vật chất kiểm tra ngay`}
-                            >
-                              {kpiUnderEquippedRooms}P thiếu giường (-{kpiUnderEquippedShortfall})
-                            </button>
-                          )}
-                        </div>
+                  <Layers size={15} className="text-ok shrink-0" />
+                </div>
+                <div>
+                  <div className="flex items-baseline gap-3 font-mono tabular-nums leading-none">
+                    <span className="inline-flex items-center gap-1 text-2xl font-extrabold text-ok">
+                      <TrendingUp size={16} />+{todayStats.entered}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-lg font-bold text-wn">
+                      <TrendingDown size={14} />-{todayStats.left}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-mu font-medium mt-1.5 truncate">
+                    Vào mới · Rời KTX trong ngày
+                  </p>
+                </div>
+                <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] text-mu gap-1 font-tabular">
+                  <span className="truncate">
+                    {kpiUninstalledRooms > 0
+                      ? `${kpiReadyEmptyRooms} phòng trống sẵn`
+                      : `${systemMetrics.emptyRooms} phòng trống (0 CN)`}
+                  </span>
+                  <span className="text-lnk font-semibold shrink-0">Báo cáo →</span>
+                </div>
+              </button>
+            </StaggerItem>
+
+            {/* KPI 4: Cảnh báo & Xử lý ngay */}
+            <StaggerItem>
+              {(() => {
+                const pendingQrTotal = (pendingQrSummary?.registrations || 0) + (pendingQrSummary?.checkouts || 0);
+                const urgentTotal = totalMaintenanceCount + overloadedRooms + pendingQrTotal;
+                const isDanger = urgentTicketsCount > 0 || overdueSlaTicketsCount > 0 || overloadedRooms > 0;
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      totalMaintenanceCount > 0
+                        ? setShowMaintenanceModal(true)
+                        : overloadedRooms > 0
+                        ? (setShowOverloadedModal(true), setRoomFilterMode('overloaded'), setDashboardTab('heatmap'))
+                        : router.push('/qr-portal')
+                    }
+                    className={`w-full text-left rounded-xl border bg-surf hover:bg-act/30 p-3.5 h-full flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
+                      isDanger ? 'border-dgr/45' : urgentTotal > 0 ? 'border-wn/45' : 'border-bdr hover:border-bdr2'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-mu truncate">
+                        Cần xử lý ngay
+                      </span>
+                      {isDanger ? (
+                        <AlertTriangle size={15} className="text-dgr shrink-0" />
+                      ) : (
+                        <Wrench size={15} className={urgentTotal > 0 ? 'text-wn shrink-0' : 'text-ok shrink-0'} />
                       )}
                     </div>
-                  </div>
-                }
-              />
-            </StaggerItem>
-
-            <StaggerItem className="col-span-2 md:col-span-1">
-              <ExecutiveKPICard
-                label="Tỷ Lệ Lấp Đầy"
-                value={<AnimatedNumber value={kpiFillRate} format={n => `${Math.round(n)}%`} />}
-                sub={
-                  hasCapacityTierGap
-                    ? capacityMode === 'design'
-                      ? `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiDesignCapacity.toLocaleString('vi-VN')} thiết kế · Trống ${kpiDesignVacant.toLocaleString('vi-VN')} (${kpiReadyVacant.toLocaleString('vi-VN')} sẵn sàng)`
-                      : `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiReadyCapacity.toLocaleString('vi-VN')} khả dụng · Trống ${kpiReadyVacant.toLocaleString('vi-VN')} (${kpiDesignVacant.toLocaleString('vi-VN')} thiết kế)`
-                    : `${kpiWithRoom.toLocaleString('vi-VN')}/${kpiCapacity.toLocaleString('vi-VN')} đang ở · Trống ${kpiVacant.toLocaleString('vi-VN')} chỗ`
-                }
-                icon={Layers}
-                tone="teal"
-                rightVisual={
-                  <ProgressRing progress={kpiFillRate} radius={32} stroke={5} color="var(--ok2)" trackColor="var(--bdr2)">
-                    <span className="text-[11px] font-extrabold text-ok font-tabular">{kpiFillRate}%</span>
-                  </ProgressRing>
-                }
-                bottomInfo={
-                  <div className="w-full space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] sm:text-xs gap-1">
-                      <span className="text-mu font-medium truncate">
-                        {hasCapacityTierGap
-                          ? capacityMode === 'design'
-                            ? 'Đối chiếu khả dụng (CSVC):'
-                            : 'Đối chiếu thiết kế (20/P):'
-                          : 'Tiến độ lấp đầy'}
-                      </span>
-                      <span className="text-ok font-bold font-tabular whitespace-nowrap shrink-0">
-                        {hasCapacityTierGap
-                          ? capacityMode === 'design'
-                            ? `${kpiActualFillRate}% (${kpiWithRoom}/${kpiReadyCapacity})`
-                            : `${kpiDesignFillRate}% (${kpiWithRoom}/${kpiDesignCapacity})`
-                          : `${kpiFillRate}% công suất`}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-bdr rounded-full overflow-hidden">
+                    <div>
                       <div
-                        className={`h-full rounded-full transition-all duration-500 ${
-                          kpiFillRate > 100 ? 'bg-dgr' : kpiFillRate >= 90 ? 'bg-wn' : 'bg-ok2'
+                        className={`text-2xl font-extrabold tracking-tight font-mono tabular-nums leading-none ${
+                          isDanger ? 'text-dgr' : urgentTotal > 0 ? 'text-wn' : 'text-ok'
                         }`}
-                        style={{ width: `${Math.min(kpiFillRate, 100)}%` }}
-                      />
+                      >
+                        <AnimatedNumber value={urgentTotal} />
+                      </div>
+                      <p className="text-[11px] text-mu font-medium mt-1.5 truncate font-tabular">
+                        {totalMaintenanceCount} CSVC · {overloadedRooms} quá tải · {pendingQrTotal} QR
+                      </p>
                     </div>
-                  </div>
-                }
-              />
+                    <div className="pt-2 border-t border-bdr flex items-center justify-between text-[11px] gap-1">
+                      <span className={`font-semibold truncate ${isDanger ? 'text-dgr' : urgentTotal > 0 ? 'text-wn' : 'text-ok'}`}>
+                        {isDanger ? 'Có mục khẩn / quá tải' : urgentTotal > 0 ? 'Đang chờ tiếp nhận' : 'Vận hành ổn định'}
+                      </span>
+                      <span className="text-lnk font-semibold shrink-0">Mở →</span>
+                    </div>
+                  </button>
+                );
+              })()}
             </StaggerItem>
           </StaggerGrid>
 
-          {/* ── 3.0 Shift-Start Action Inbox ("Việc cần xử lý đầu ca") ── */}
-          {!loading && (
-            <ShiftActionInbox
-              workers={workers}
-              selectedKtx={selectedKTX}
-              pendingQrSummary={pendingQrSummary}
-              maintenanceTickets={allMaintenanceTickets}
-            />
-          )}
+          {/* ── Row 2: Above-the-Fold 2-Column Command Split (KTX Occupancy + Priority Action Inbox) ── */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start w-full">
+            <div className="xl:col-span-7 rounded-2xl border border-bdr bg-surf p-4 sm:p-5 w-full min-w-0">
+              <KtxOccupancyBreakdown
+                items={ktxOccupancy}
+                selectedKtx={selectedKTX}
+                capacityMode={capacityMode}
+                onSelectKtx={(ktx) => {
+                  setSelectedKTX(ktx);
+                  setSelectedBuilding(null);
+                }}
+                buildings={buildingOccupancyItems}
+                onSelectBuilding={(ktx, building) => {
+                  setSelectedKTX(ktx);
+                  setSelectedBuilding(building);
+                  setRoomFilterMode('all');
+                  setDashboardTab('heatmap');
+                }}
+              />
+            </div>
 
-          {/* ── 3a. Pre-flight Operational Readiness Checklist ── */}
+            <div className="xl:col-span-5 w-full min-w-0">
+              {!loading && (
+                <ShiftActionInbox
+                  layout="list"
+                  workers={workers}
+                  selectedKtx={selectedKTX}
+                  pendingQrSummary={pendingQrSummary}
+                  maintenanceTickets={allMaintenanceTickets}
+                  overloadedRooms={overloadedRooms}
+                  onClickOverloaded={() => {
+                    setShowOverloadedModal(true);
+                    setRoomFilterMode('overloaded');
+                    setDashboardTab('heatmap');
+                  }}
+                  missingDataCount={missingData}
+                  onClickMissingData={handleMissingDataClick}
+                  onClickMaintenance={() => setShowMaintenanceModal(true)}
+                />
+              )}
+            </div>
+          </div>
+
+          {/* ── Row 3: On-Demand Readiness Checklist + Data Hygiene + Specialists Duty Roster ── */}
           {!loading && showReadinessCard && (
             <OperationalReadinessCard
               totalRooms={kpiRooms}
@@ -2424,7 +2307,6 @@ export default function OccupancyDashboardPage() {
             />
           )}
 
-          {/* ── 3b. Smart Operational Alerts ── */}
           {!isEmpty && (
             <DataQualityAlert
               selectedKtx={selectedKTX}
@@ -2433,123 +2315,11 @@ export default function OccupancyDashboardPage() {
             />
           )}
 
-          {/* ── 4. Band 1: Full-Width 5 Operational Alert Cards ── */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 w-full">
-            <ExecutiveAlertCard
-              className="col-span-2 sm:col-span-1"
-              icon={XCircle}
-              tone="slate"
-              label={kpiUninstalledRooms > 0 ? 'Phòng Trống Sẵn Sàng' : 'Phòng Trống (0 người)'}
-              value={`${kpiUninstalledRooms > 0 ? kpiReadyEmptyRooms : systemMetrics.emptyRooms} phòng`}
-              sub={kpiUninstalledRooms > 0 ? `+${kpiUninstalledRooms}P chưa lắp giường` : undefined}
-              onClick={() => {
-                setRoomFilterMode('empty');
-                setDashboardTab('heatmap');
-              }}
-            />
-            <ExecutiveAlertCard
-              icon={AlertTriangle}
-              tone={overloadedRooms > 0 ? 'rose' : 'slate'}
-              label="Phòng Quá Tải"
-              value={`${overloadedRooms} phòng`}
-              onClick={() => {
-                setShowOverloadedModal(true);
-                setRoomFilterMode('overloaded');
-                setDashboardTab('heatmap');
-              }}
-            />
-            <ExecutiveAlertCard
-              icon={Wrench}
-              tone={
-                urgentTicketsCount > 0 || overdueSlaTicketsCount > 0
-                  ? 'rose'
-                  : totalMaintenanceCount > 0
-                  ? 'amber'
-                  : 'slate'
-              }
-              label="Sự cố & Bảo trì"
-              value={`${totalMaintenanceCount} mục`}
-              onClick={() => setShowMaintenanceModal(true)}
-            />
-            <ExecutiveAlertCard
-              icon={TrendingUp}
-              tone="teal"
-              label="Vào Hôm Nay"
-              value={`+${todayStats.entered} người`}
-              onClick={() => router.push('/report-dashboard?tab=bien-dong')}
-            />
-            <ExecutiveAlertCard
-              icon={TrendingDown}
-              tone="amber"
-              label="Ra Hôm Nay"
-              value={`-${todayStats.left} người`}
-              onClick={() => router.push('/report-dashboard?tab=bien-dong')}
-            />
-          </div>
-
-          {/* ── 5. Band 2: Full-Width KTX & Building Occupancy Breakdown ── */}
-          <div className="rounded-2xl surface-elevated p-4 sm:p-5 w-full">
-            <KtxOccupancyBreakdown
-              items={ktxOccupancy}
-              selectedKtx={selectedKTX}
-              capacityMode={capacityMode}
-              onSelectKtx={(ktx) => {
-                setSelectedKTX(ktx);
-                setSelectedBuilding(null);
-              }}
-              buildings={buildingOccupancyItems}
-              onSelectBuilding={(ktx, building) => {
-                setSelectedKTX(ktx);
-                setSelectedBuilding(building);
-                setRoomFilterMode('all');
-                setDashboardTab('heatmap');
-              }}
-            />
-          </div>
-
-          {/* ── 6. Band 3: Full-Width Specialists Duty Roster (2–3 Col Grid) ── */}
           <div className="w-full">
             <ExecutiveSpecialistsCard
               specialists={specialists}
               onDutyRosterChange={setDutyRoster}
             />
-          </div>
-
-          {/* Quick Jump Strip to Heatmap & Analytics */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <button
-              type="button"
-              onClick={() => setDashboardTab('heatmap')}
-              className="surface-elevated rounded-2xl p-4 flex items-center justify-between gap-4 text-left hover:-translate-y-0.5 transition-transform cursor-pointer group"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <CraftIconBadge icon={LayoutGrid} tone="blue" size="md" interactive={false} />
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-tx">Mở Sơ Đồ Phòng Trực Quan (Heatmap)</p>
-                  <p className="text-xs text-mu mt-0.5 truncate">
-                    {kpiRooms} phòng · {kpiUninstalledRooms > 0 ? `${kpiReadyEmptyRooms} trống sẵn · ${kpiUninstalledRooms} chưa lắp giường` : `${systemMetrics.emptyRooms} trống`} · {overloadedRooms} quá tải · Đổi Nam/Nữ &amp; in cửa phòng
-                  </p>
-                </div>
-              </div>
-              <ArrowRight size={17} className="text-mu group-hover:text-lnk group-hover:translate-x-0.5 transition-all shrink-0" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDashboardTab('analytics')}
-              className="surface-elevated rounded-2xl p-4 flex items-center justify-between gap-4 text-left hover:-translate-y-0.5 transition-transform cursor-pointer group"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <CraftIconBadge icon={HardHat} tone="amber" size="md" interactive={false} />
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-tx">Xem Phân Tích Giới Tính, Nhà Thầu & Lịch Sử Vào</p>
-                  <p className="text-xs text-mu mt-0.5 truncate">
-                    Nam {genderStats.male.toLocaleString('vi-VN')} · Nữ {genderStats.female.toLocaleString('vi-VN')} · {contractorStats.length} nhóm nhà thầu chính
-                  </p>
-                </div>
-              </div>
-              <ArrowRight size={17} className="text-mu group-hover:text-lnk group-hover:translate-x-0.5 transition-all shrink-0" />
-            </button>
           </div>
           </>
           )}

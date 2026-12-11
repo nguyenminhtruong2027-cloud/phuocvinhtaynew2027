@@ -68,14 +68,14 @@ export default function FacilitiesHubClient() {
 
   return (
     <div className="w-full">
-      {/* Unified Top Hub Navigation Bar */}
-      <div className="sticky top-0 z-20 bg-side/95 backdrop-blur border-b border-bdr px-4 sm:px-6 py-2.5">
-        <div className="max-w-screen-2xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto max-w-full">
+      {/* Unified Top Hub Navigation Bar (né thanh đầu trang di động tự động) */}
+      <div className="mobile-sticky-below-header z-20 bg-side/95 backdrop-blur border-b border-bdr px-3 sm:px-6 py-2 sm:py-2.5">
+        <div className="max-w-screen-2xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto max-w-full scrollbar-thin">
             {[
               { id: 'maintenance' as FacilitiesHubTab, label: 'Kỹ thuật & Bảo trì', icon: Wrench },
-              { id: 'facilities' as FacilitiesHubTab, label: 'Cơ sở vật chất & Phòng', icon: Building2 },
-              { id: '3d' as FacilitiesHubTab, label: 'Bản đồ 3D KTX', icon: Box },
+              { id: 'facilities' as FacilitiesHubTab, label: 'CSVC & Phòng', icon: Building2 },
+              { id: '3d' as FacilitiesHubTab, label: 'Bản đồ 3D', icon: Box },
             ].map(tab => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -84,7 +84,7 @@ export default function FacilitiesHubClient() {
                   key={tab.id}
                   type="button"
                   onClick={() => switchTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active ? 'bg-pri text-white shadow-sm' : 'text-mu hover:text-tx hover:bg-act/60'
                   }`}
                 >
@@ -98,7 +98,7 @@ export default function FacilitiesHubClient() {
           {activeTab === '3d' && (
             <Link
               href="/ktx-3d"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-lnk transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-xl bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-lnk transition-colors whitespace-nowrap shrink-0"
             >
               <ExternalLink size={13} />
               <span>Mở 3D toàn màn hình</span>
@@ -110,8 +110,8 @@ export default function FacilitiesHubClient() {
       {activeTab === 'maintenance' && <MaintenanceCenterClient />}
       {activeTab === 'facilities' && <FacilitiesClient />}
       {activeTab === '3d' && (
-        <div className="p-3 sm:p-4">
-          <div className="rounded-2xl overflow-hidden border border-bdr2 h-[calc(100vh-10rem)]">
+        <div className="p-2.5 sm:p-4">
+          <div className="rounded-2xl overflow-hidden border border-bdr2 h-[calc(100dvh-13.5rem)] lg:h-[calc(100vh-10rem)]">
             <Ktx3DTestClient />
           </div>
         </div>

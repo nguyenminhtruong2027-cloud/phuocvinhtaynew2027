@@ -6,6 +6,8 @@ import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
+import { useWorkspace } from '@/context/WorkspaceContext';
 import {
   buildWorkerHierarchyFromWorkers,
   invalidateWorkerHierarchyCache,
@@ -323,7 +325,15 @@ export default function CheckoutApprovalPanel({
   const { currentUser, isAdmin, isSuperAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
   const { workers, markWorkersDeleted, setWorkers: setContextWorkers, refreshWorkers } = useWorkers();
+  const { selectedKtxScope } = useOperations();
+  const { openWorker360, openRoom360 } = useWorkspace();
   const supabase = useMemo(() => createClient(), []);
+
+  useEffect(() => {
+    setSelectedKtx(selectedKtxScope);
+    setSelectedDay('all');
+    setSelectedRoom('all');
+  }, [selectedKtxScope]);
 
   useEffect(() => {
     let active = true;
@@ -2088,9 +2098,25 @@ export default function CheckoutApprovalPanel({
                       </td>
                       {/* Cột 1: Họ tên & SĐT */}
                       <td className="py-2.5 px-3 align-top">
-                        <div className="font-bold text-tx text-xs sm:text-sm">
-                          {req.ho_va_ten}
-                        </div>
+                        {req.worker_id ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openWorker360(req.worker_id!, {
+                                label: req.ho_va_ten,
+                                sublabel: [req.day, roomShort ? `P.${roomShort}` : ''].filter(Boolean).join(' · '),
+                              })
+                            }
+                            className="font-bold text-tx hover:text-lnk hover:underline text-xs sm:text-sm text-left cursor-pointer"
+                            title="Mở hồ sơ 360° đối chiếu trước khi duyệt"
+                          >
+                            {req.ho_va_ten}
+                          </button>
+                        ) : (
+                          <div className="font-bold text-tx text-xs sm:text-sm">
+                            {req.ho_va_ten}
+                          </div>
+                        )}
                         {req.so_dien_thoai && (
                           <div className="text-[11px] text-mu mt-0.5 flex items-center gap-1 font-tabular">
                             <Phone size={10} />
@@ -2116,9 +2142,26 @@ export default function CheckoutApprovalPanel({
                         <div className="font-bold text-xs text-tx">
                           {req.ktx} · {req.day}
                         </div>
-                        <div className="text-[11px] text-mu mt-0.5">
-                          {roomShort ? `P.${roomShort}` : '—'}{req.giuong ? ` · ${formatBedShort(req.giuong)}` : ''}
-                        </div>
+                        {req.ktx && req.day && req.phong_so ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const normR = normalizeRoomLabel(req.phong_so);
+                              openRoom360(req.ktx, req.day, normR, {
+                                label: `${req.day} · P.${roomShort || normR}`,
+                                sublabel: req.ktx,
+                              });
+                            }}
+                            className="text-[11px] text-lnk hover:underline mt-0.5 text-left cursor-pointer"
+                            title="Mở ngăn kéo 360° kiểm tra phòng trước khi duyệt giải phóng giường"
+                          >
+                            {roomShort ? `P.${roomShort}` : '—'}{req.giuong ? ` · ${formatBedShort(req.giuong)}` : ''}
+                          </button>
+                        ) : (
+                          <div className="text-[11px] text-mu mt-0.5">
+                            {roomShort ? `P.${roomShort}` : '—'}{req.giuong ? ` · ${formatBedShort(req.giuong)}` : ''}
+                          </div>
+                        )}
                       </td>
 
                       {/* Cột 4: Lý do dọn ra */}

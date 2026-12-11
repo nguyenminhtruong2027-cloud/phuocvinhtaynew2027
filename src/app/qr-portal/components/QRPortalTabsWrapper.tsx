@@ -227,9 +227,9 @@ export default function QRPortalTabsWrapper() {
 
   return (
     <div className="min-h-screen bg-page text-tx font-sans" suppressHydrationWarning>
-      {/* Consolidated 4-Tab Header */}
-      <header className="bg-side border-b border-bdr sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 md:px-6 py-2 flex items-center justify-between gap-4 overflow-x-auto">
+      {/* Consolidated 4-Tab Header (né thanh đầu trang di động tự động) */}
+      <header className="bg-side/95 backdrop-blur border-b border-bdr mobile-sticky-below-header z-20">
+        <div className="max-w-7xl mx-auto px-3 md:px-6 py-2 flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin">
           <SlidingTabs<PortalTab>
             layoutId="qr-portal-tabs"
             compact
