@@ -202,8 +202,8 @@ export function subscribeTableChanges(
 }
 
 /**
- * Subscribe to a table with built-in trailing debounce so burst updates
- * (e.g. bulk Excel import or room renumbering) collapse into a single reload.
+ * Subscribe to a table with built-in trailing debounce and tab-visibility pause/resume
+ * so burst updates collapse into a single reload and idle hidden tabs don't overload Supabase.
  */
 export function subscribeTableChangesDebounced(
   table: string,
@@ -211,15 +211,41 @@ export function subscribeTableChangesDebounced(
   delayMs = 350
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const unsub = subscribeTableChanges(table, (payload) => {
+  let pendingWhileHidden: RealtimeTablePayload | null = null;
+
+  const fire = (payload: RealtimeTablePayload) => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       onDebouncedChange(payload);
     }, delayMs);
+  };
+
+  const unsub = subscribeTableChanges(table, (payload) => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      pendingWhileHidden = payload;
+      return;
+    }
+    fire(payload);
   });
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible' && pendingWhileHidden) {
+      const lastPayload = pendingWhileHidden;
+      pendingWhileHidden = null;
+      fire(lastPayload);
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
+  }
+
   return () => {
     if (timer) clearTimeout(timer);
+    pendingWhileHidden = null;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
     unsub();
   };
 }

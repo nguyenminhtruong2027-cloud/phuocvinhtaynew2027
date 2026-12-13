@@ -391,6 +391,15 @@ export async function captureDailyOccupancySnapshot(
   };
 }
 
+const DAILY_SNAPSHOT_COLS =
+  'id, snapshot_date, ktx, total_workers, total_capacity, vacant_beds, male_count, female_count, missing_tam_tru, unassigned_beds, checkins_count, checkouts_count, open_tickets, captured_at';
+
+const WORKER_STAY_HISTORY_COLS =
+  'id, worker_id, ho_va_ten, ma_nv, cccd, gioi_tinh, ngay_sinh, so_dien_thoai, ho_khau_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ktx, day, phong_so, giuong, ngay_vao_ktx, ngay_ra_ktx, tam_tru_status, ghi_chu, stay_days, archived_at, archived_by';
+
+const TAM_TRU_BATCH_COLS =
+  'id, batch_code, tam_tru_status, tam_tru_loai, ngay_dk, het_han, worker_count, ktx_scope, source_label, notes, submitted_by, created_at';
+
 export async function fetchDailyOccupancySnapshots(limit = 60): Promise<{
   data: DailyOccupancySnapshot[];
   tableMissing: boolean;
@@ -400,7 +409,7 @@ export async function fetchDailyOccupancySnapshots(limit = 60): Promise<{
   const safeLimit = Math.min(Math.max(1, limit), 300);
   const { data, error } = await supabase
     .from('daily_occupancy_snapshots')
-    .select('*')
+    .select(DAILY_SNAPSHOT_COLS)
     .order('snapshot_date', { ascending: false })
     .order('ktx', { ascending: true })
     .limit(safeLimit);
@@ -427,7 +436,7 @@ export async function fetchWorkerStayHistory(limit = 150): Promise<{
   const safeLimit = Math.min(Math.max(1, limit), 500);
   const { data, error } = await supabase
     .from('worker_stay_history')
-    .select('*')
+    .select(WORKER_STAY_HISTORY_COLS)
     .order('archived_at', { ascending: false })
     .limit(safeLimit);
 
@@ -580,7 +589,7 @@ export async function fetchTamTruBatches(limit = 40): Promise<{
   const safeLimit = Math.min(Math.max(1, limit), 100);
   const { data, error } = await supabase
     .from('tam_tru_batches')
-    .select('*')
+    .select(TAM_TRU_BATCH_COLS)
     .order('created_at', { ascending: false })
     .limit(safeLimit);
 

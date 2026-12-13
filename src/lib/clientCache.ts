@@ -23,13 +23,130 @@ const store = new Map<string, CacheEntry<unknown>>();
 const STORAGE_PREFIX = 'ktx_swr_v2:';
 const MAX_PERSIST_CHARS = 2_400_000; // Guard sessionStorage (~2.4 MB max per key; larger payloads live in IndexedDB L3)
 const CACHE_SYNC_CHANNEL = 'ktx_cache_sync_v1';
+const PERSIST_DEBOUNCE_MS = 450;
 
+interface PendingPersistJob {
+  scope: string;
+  key: string;
+  entry: CacheEntry<unknown>;
+  timer: ReturnType<typeof setTimeout> | null;
+  idleHandle: number | null;
+}
+
+const pendingPersistJobs = new Map<string, PendingPersistJob>();
 let _userScope = 'anon';
 let _syncChannel: BroadcastChannel | null = null;
 let _syncBound = false;
+let _lifecycleFlushBound = false;
 
-function getScopedStorageKey(key: string): string {
-  return `${STORAGE_PREFIX}${_userScope}:${key}`;
+function getScopedStorageKey(key: string, scope = _userScope): string {
+  return `${STORAGE_PREFIX}${scope}:${key}`;
+}
+
+function writeSnapshotNow(scope: string, key: string, entry: CacheEntry<unknown>): void {
+  if (typeof window === 'undefined') return;
+  // Always mirror persistent snapshots to IndexedDB (handles 6,000+ rows cleanly)
+  void setIdbSnapshot(scope, key, entry.data, entry.updatedAt);
+
+  try {
+    const serialized = JSON.stringify(entry);
+    if (serialized.length <= MAX_PERSIST_CHARS) {
+      window.sessionStorage.setItem(getScopedStorageKey(key, scope), serialized);
+    } else {
+      // Remove stale smaller snapshot in sessionStorage when payload grows beyond 2.4MB
+      window.sessionStorage.removeItem(getScopedStorageKey(key, scope));
+    }
+  } catch {
+    // Quota exceeded or private browsing — L1 RAM & L3 IndexedDB remain intact
+  }
+}
+
+function cancelPendingPersist(keyOrPrefix?: string): void {
+  if (!keyOrPrefix) {
+    pendingPersistJobs.forEach(job => {
+      if (job.timer) clearTimeout(job.timer);
+      if (job.idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+        try {
+          (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(job.idleHandle);
+        } catch {}
+      }
+    });
+    pendingPersistJobs.clear();
+    return;
+  }
+
+  for (const [key, job] of Array.from(pendingPersistJobs.entries())) {
+    if (key === keyOrPrefix || key.startsWith(keyOrPrefix)) {
+      if (job.timer) clearTimeout(job.timer);
+      if (job.idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+        try {
+          (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(job.idleHandle);
+        } catch {}
+      }
+      pendingPersistJobs.delete(key);
+    }
+  }
+}
+
+function flushAllPendingPersists(): void {
+  if (pendingPersistJobs.size === 0) return;
+  const jobs = Array.from(pendingPersistJobs.values());
+  cancelPendingPersist();
+  for (const job of jobs) {
+    if (job.scope === _userScope) {
+      writeSnapshotNow(job.scope, job.key, job.entry);
+    }
+  }
+}
+
+function ensureLifecycleFlush(): void {
+  if (_lifecycleFlushBound || typeof window === 'undefined') return;
+  _lifecycleFlushBound = true;
+  const onFlush = () => flushAllPendingPersists();
+  window.addEventListener('pagehide', onFlush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushAllPendingPersists();
+    }
+  });
+}
+
+function scheduleBackgroundPersist(key: string, entry: CacheEntry<unknown>): void {
+  ensureLifecycleFlush();
+  cancelPendingPersist(key);
+  const scopeAtSchedule = _userScope;
+
+  const runPersist = () => {
+    const job = pendingPersistJobs.get(key);
+    if (!job || job.scope !== _userScope) return;
+    pendingPersistJobs.delete(key);
+    writeSnapshotNow(job.scope, job.key, job.entry);
+  };
+
+  const job: PendingPersistJob = {
+    scope: scopeAtSchedule,
+    key,
+    entry,
+    timer: null,
+    idleHandle: null,
+  };
+
+  job.timer = setTimeout(() => {
+    const latest = pendingPersistJobs.get(key);
+    if (!latest) return;
+    latest.timer = null;
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      try {
+        latest.idleHandle = (
+          window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }
+        ).requestIdleCallback(runPersist, { timeout: 1500 });
+        return;
+      } catch {}
+    }
+    runPersist();
+  }, PERSIST_DEBOUNCE_MS);
+
+  pendingPersistJobs.set(key, job);
 }
 
 function ensureCrossTabSync(): void {
@@ -59,6 +176,7 @@ export function setCacheUserScope(userId?: string | null): void {
   const nextScope = (userId || 'anon').trim() || 'anon';
   if (nextScope === _userScope) return;
   const prevScope = _userScope;
+  cancelPendingPersist();
   store.clear();
   if (typeof window !== 'undefined') {
     try {
@@ -137,7 +255,7 @@ export async function getCachedDataAsync<T>(
   return idbHit.data;
 }
 
-/** Lưu dữ liệu vào bộ nhớ đệm 3 tầng (RAM + sessionStorage nếu <2.4MB + IndexedDB cho tải lớn) */
+/** Lưu dữ liệu vào bộ nhớ đệm 3 tầng (RAM tức thì + sessionStorage/IndexedDB ghi nền lúc rảnh không làm khựng UI) */
 export function setCachedData<T>(key: string, data: T, options?: CacheOptions): void {
   if (typeof window === 'undefined') return;
   ensureCrossTabSync();
@@ -147,25 +265,13 @@ export function setCachedData<T>(key: string, data: T, options?: CacheOptions): 
   store.set(key, entry);
 
   if (options?.persist) {
-    // Always mirror persistent snapshots to IndexedDB (handles 6,000+ rows cleanly)
-    void setIdbSnapshot(_userScope, key, data, updatedAt);
-
-    try {
-      const serialized = JSON.stringify(entry);
-      if (serialized.length <= MAX_PERSIST_CHARS) {
-        window.sessionStorage.setItem(getScopedStorageKey(key), serialized);
-      } else {
-        // Remove stale smaller snapshot in sessionStorage when payload grows beyond 2.4MB
-        window.sessionStorage.removeItem(getScopedStorageKey(key));
-      }
-    } catch {
-      // Quota exceeded or private browsing — L1 RAM & L3 IndexedDB remain intact
-    }
+    scheduleBackgroundPersist(key, entry);
   }
 }
 
 /** Xóa 1 khóa hoặc toàn bộ khóa có tiền tố nhất định ở cả RAM, sessionStorage và IndexedDB */
 export function invalidateCachedData(keyOrPrefix?: string): void {
+  cancelPendingPersist(keyOrPrefix);
   if (!keyOrPrefix) {
     store.clear();
     if (typeof window !== 'undefined') {
@@ -209,32 +315,47 @@ export function invalidateCachedData(keyOrPrefix?: string): void {
   }
 }
 
-function invalidateDomainCachesInternal(domain: CacheDomain, broadcast: boolean): void {
+export interface InvalidateDomainOptions {
+  /** Keys that were just updated in this tab and must NOT be wiped locally (still broadcast to other tabs). */
+  preserveKeys?: string[];
+}
+
+function invalidateDomainCachesInternal(
+  domain: CacheDomain,
+  broadcast: boolean,
+  preserveKeys?: string[]
+): void {
+  const preserved = preserveKeys && preserveKeys.length > 0 ? new Set(preserveKeys) : null;
+  const drop = (key: string) => {
+    if (preserved?.has(key)) return;
+    invalidateCachedData(key);
+  };
+
   if (domain === 'all') {
     invalidateCachedData();
   } else if (domain === 'workers') {
-    invalidateCachedData(CACHE_KEYS.WORKERS_LIST);
-    invalidateCachedData(CACHE_KEYS.BEDS_LIST);
-    invalidateCachedData(CACHE_KEYS.DASHBOARD_TODAY_STATS);
-    invalidateCachedData(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
-    invalidateCachedData(CACHE_KEYS.KTX_STRUCTURE);
+    drop(CACHE_KEYS.WORKERS_LIST);
+    drop(CACHE_KEYS.BEDS_LIST);
+    drop(CACHE_KEYS.DASHBOARD_TODAY_STATS);
+    drop(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
+    drop(CACHE_KEYS.KTX_STRUCTURE);
   } else if (domain === 'beds') {
-    invalidateCachedData(CACHE_KEYS.BEDS_LIST);
-    invalidateCachedData(CACHE_KEYS.BEDS_RESERVATIONS);
-    invalidateCachedData(CACHE_KEYS.DASHBOARD_SUPPORT);
-    invalidateCachedData(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
+    drop(CACHE_KEYS.BEDS_LIST);
+    drop(CACHE_KEYS.BEDS_RESERVATIONS);
+    drop(CACHE_KEYS.DASHBOARD_SUPPORT);
+    drop(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
   } else if (domain === 'facilities') {
-    invalidateCachedData(CACHE_KEYS.DASHBOARD_FACILITIES);
-    invalidateCachedData(CACHE_KEYS.BEDS_FACILITIES);
-    invalidateCachedData(CACHE_KEYS.BEDS_CAPACITIES);
-    invalidateCachedData(CACHE_KEYS.KTX_STRUCTURE);
+    drop(CACHE_KEYS.DASHBOARD_FACILITIES);
+    drop(CACHE_KEYS.BEDS_FACILITIES);
+    drop(CACHE_KEYS.BEDS_CAPACITIES);
+    drop(CACHE_KEYS.KTX_STRUCTURE);
   } else if (domain === 'profiles') {
-    invalidateCachedData(CACHE_KEYS.PROFILES_LIST);
-    invalidateCachedData(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
-    invalidateCachedData(CACHE_KEYS.KTX_STRUCTURE);
+    drop(CACHE_KEYS.PROFILES_LIST);
+    drop(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
+    drop(CACHE_KEYS.KTX_STRUCTURE);
   } else if (domain === 'settings') {
-    invalidateCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL);
-    invalidateCachedData(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
+    drop(CACHE_KEYS.SYSTEM_SETTINGS_ALL);
+    drop(CACHE_KEYS.DASHBOARD_BOOTSTRAP);
   }
 
   if (broadcast && _syncChannel) {
@@ -248,11 +369,12 @@ function invalidateDomainCachesInternal(domain: CacheDomain, broadcast: boolean)
 
 /**
  * Xóa cache liên đới theo nghiệp vụ & đồng bộ sang các tab khác đang mở.
- * Ví dụ: sửa/xóa công nhân -> tự làm mới cache giường, tổng quan và biến động.
+ * Ví dụ: sửa/xóa công nhân -> tự làm mới cache giường, tổng quan và biến động
+ * nhưng giữ nguyên bản chụp vừa cập nhật tại tab hiện tại khi truyền `preserveKeys`.
  */
-export function invalidateDomainCaches(domain: CacheDomain): void {
+export function invalidateDomainCaches(domain: CacheDomain, options?: InvalidateDomainOptions): void {
   ensureCrossTabSync();
-  invalidateDomainCachesInternal(domain, true);
+  invalidateDomainCachesInternal(domain, true, options?.preserveKeys);
 }
 
 export const CACHE_KEYS = {

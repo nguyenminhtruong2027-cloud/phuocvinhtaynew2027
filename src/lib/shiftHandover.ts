@@ -182,6 +182,9 @@ function normalizeDbRow(row: Record<string, unknown>): ShiftHandoverLog {
   };
 }
 
+const SHIFT_HANDOVER_COLS =
+  'id, shift_date, shift_type, ktx_scope, handover_by_id, handover_by_name, handover_to_id, handover_to_name, status, snapshot_metrics, checklist, handover_notes, pending_tasks, incidents_summary, ack_notes, handed_over_at, acknowledged_at, created_at, updated_at';
+
 export async function fetchShiftHandovers(limit = 60): Promise<{
   data: ShiftHandoverLog[];
   isTableMissing: boolean;
@@ -191,7 +194,7 @@ export async function fetchShiftHandovers(limit = 60): Promise<{
     const supabase = createClient();
     const { data, error } = await supabase
       .from('shift_handover_logs')
-      .select('*')
+      .select(SHIFT_HANDOVER_COLS)
       .order('shift_date', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(limit);

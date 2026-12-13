@@ -17,6 +17,7 @@ import {
   Wrench, Printer, FileText, ClipboardCheck, ShieldAlert, MoreHorizontal,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
+import { AdaptiveActionMenu } from '@/components/ui/AdaptiveActionMenu';
 import { AnimatedNumber, SlidingTabs, StaggerGrid, StaggerItem } from '@/components/ui/MotionPrimitives';
 import dynamic from 'next/dynamic';
 import { createClient } from '@/lib/supabase/client';
@@ -579,6 +580,12 @@ export default function OccupancyDashboardPage() {
     loading: opsLoading,
     selectedKtxScope,
     setSelectedKtxScope,
+    facilitiesList: opsFacilitiesList,
+    roomCapacities: opsRoomCapacities,
+    allDisciplines: opsAllDisciplines,
+    allActiveTickets: opsAllActiveTickets,
+    allPendingRegCount,
+    allPendingCheckoutCount,
     pendingRegCount,
     pendingCheckoutCount,
     activeTickets: opsActiveTickets,
@@ -590,6 +597,7 @@ export default function OccupancyDashboardPage() {
     (ktx: string) => setSelectedKtxScope(ktx || 'all'),
     [setSelectedKtxScope]
   );
+  const deferredWorkers = useDeferredValue(workers);
   const [drawerRoom, setDrawerRoom] = useState<{ ktx: string; building: string; room: string } | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<string | null>(null);
   const cachedDashboardSupport = getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT);
@@ -603,24 +611,38 @@ export default function OccupancyDashboardPage() {
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>({});
   const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
-  const [capacities, setCapacities] = useState<RoomCapacityMap>(() =>
-    cachedDashboardFacilities ? buildRoomCapacityMapFromFacilities(cachedDashboardFacilities) : {}
+
+  // Reuse single-source-of-truth facilities & capacities from OperationsContext (fallback to warm cache while hydrating)
+  const facilitiesList = useMemo<FacilityItem[]>(
+    () => (opsFacilitiesList.length > 0 ? opsFacilitiesList : (cachedDashboardFacilities ?? [])),
+    [opsFacilitiesList, cachedDashboardFacilities]
   );
-  const [activeMaintenanceTickets, setActiveMaintenanceTickets] = useState<MaintenanceTicket[]>(() =>
-    cachedDashboardSupport
-      ? cachedDashboardSupport.allMaintenanceTickets.filter(t => t.status === 'open' || t.status === 'in_progress')
-      : []
+  const capacities = useMemo<RoomCapacityMap>(
+    () =>
+      opsFacilitiesList.length > 0
+        ? opsRoomCapacities
+        : cachedDashboardFacilities
+        ? buildRoomCapacityMapFromFacilities(cachedDashboardFacilities)
+        : {},
+    [opsFacilitiesList.length, opsRoomCapacities, cachedDashboardFacilities]
   );
-  const [allMaintenanceTickets, setAllMaintenanceTickets] = useState<MaintenanceTicket[]>(
-    () => cachedDashboardSupport?.allMaintenanceTickets ?? []
+
+  // Reuse active tickets, disciplines & pending QR directly from OperationsContext (zero duplicate fetches)
+  const activeMaintenanceTickets = opsAllActiveTickets;
+  const [historicalTickets, setHistoricalTickets] = useState<MaintenanceTicket[] | null>(
+    () => (cachedDashboardSupport?.allMaintenanceTickets?.length ? cachedDashboardSupport.allMaintenanceTickets : null)
   );
-  const [disciplineRecords, setDisciplineRecords] = useState<DisciplineRecord[]>(
-    () => cachedDashboardSupport?.disciplineRecords ?? []
+  const allMaintenanceTickets = useMemo<MaintenanceTicket[]>(
+    () => (historicalTickets && historicalTickets.length >= opsAllActiveTickets.length ? historicalTickets : opsAllActiveTickets),
+    [historicalTickets, opsAllActiveTickets]
+  );
+  const disciplineRecords = useMemo<DisciplineRecord[]>(
+    () => (opsAllDisciplines.length > 0 ? opsAllDisciplines : (cachedDashboardSupport?.disciplineRecords ?? [])),
+    [opsAllDisciplines, cachedDashboardSupport]
   );
   const [blacklistRecords, setBlacklistRecords] = useState<BlacklistRecord[]>(
     () => cachedDashboardSupport?.blacklistRecords ?? []
   );
-  const [facilitiesList, setFacilitiesList] = useState<FacilityItem[]>(() => cachedDashboardFacilities ?? []);
   const [roomFilterMode, setRoomFilterMode] = useState<'all' | 'overloaded' | 'empty' | 'uninstalled'>('all');
   const [capacityMode, setCapacityMode] = useState<CapacityMode>(() => loadCapacityMode());
   const [showOverloadedModal, setShowOverloadedModal] = useState(false);
@@ -653,19 +675,9 @@ export default function OccupancyDashboardPage() {
   const [maintenanceBeds, setMaintenanceBeds] = useState<MaintenanceBedItem[]>(
     () => cachedDashboardSupport?.maintenanceBeds ?? []
   );
-
-  useEffect(() => {
-    if (!showToolsMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
-        setShowToolsMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [showToolsMenu]);
-  const [pendingQrSummary, setPendingQrSummary] = useState<{ registrations: number; checkouts: number }>(
-    () => cachedDashboardSupport?.pendingQrSummary ?? { registrations: 0, checkouts: 0 }
+  const pendingQrSummary = useMemo(
+    () => ({ registrations: allPendingRegCount, checkouts: allPendingCheckoutCount }),
+    [allPendingRegCount, allPendingCheckoutCount]
   );
 
   // Load and sync room gender designations (Supabase room_units is authoritative)
@@ -717,121 +729,102 @@ export default function OccupancyDashboardPage() {
     };
   }, []);
 
-  // Load room capacities and physical facilities catalog + realtime (single query)
+  // Mirror shared facilities catalog to persistent warm cache when updated by OperationsContext
   useEffect(() => {
-    let active = true;
-    let reloadTimer: ReturnType<typeof setTimeout> | null = null;
-    const load = async (force = false) => {
-      try {
-        const facs = await fetchFacilitiesList(force);
-        if (active) {
-          setCachedData(CACHE_KEYS.DASHBOARD_FACILITIES, facs, { persist: true });
-          setFacilitiesList(facs);
-          setCapacities(buildRoomCapacityMapFromFacilities(facs));
-        }
-      } catch (err) {
-        console.warn('[Dashboard] load facilities error:', err);
-      }
-    };
-    const scheduleLoad = () => {
-      if (reloadTimer) clearTimeout(reloadTimer);
-      reloadTimer = setTimeout(() => {
-        if (active) load(true);
-      }, 250);
-    };
-    load(false);
-    const unsubscribe = subscribeTableChanges('facilities', scheduleLoad);
-    const onFacilitiesUpdated = () => { scheduleLoad(); };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('ktx_facilities_updated', onFacilitiesUpdated);
+    if (opsFacilitiesList.length > 0) {
+      setCachedData(CACHE_KEYS.DASHBOARD_FACILITIES, opsFacilitiesList, { persist: true });
     }
-    return () => {
-      active = false;
-      if (reloadTimer) clearTimeout(reloadTimer);
-      unsubscribe();
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('ktx_facilities_updated', onFacilitiesUpdated);
-      }
-    };
-  }, []);
+  }, [opsFacilitiesList]);
 
-  // Load maintenance beds + QR maintenance tickets + pending QR + discipline/blacklist
+  // Load ONLY dashboard-specific slices (maintenance beds + blacklist) — OperationsContext already holds active tickets, QR & disciplines
   const reloadOperationalSupportData = useCallback(async () => {
     try {
       const supabase = createClient();
-      const [bedsRes, qrRes, allTicketsRes, discRes, blRes] = await Promise.all([
+      const [bedsRes, blRes] = await Promise.all([
         supabase
           .from('beds')
           .select('id, ktx, day, phong_so, giuong')
           .eq('status', 'maintenance'),
-        supabase
-          .from('worker_registrations')
-          .select('id, ghi_chu')
-          .eq('status', 'pending'),
-        fetchMaintenanceTickets({ activeOnly: false }).catch(() => ({
-          tickets: [] as MaintenanceTicket[],
-          tableMissing: true,
-        })),
-        fetchDisciplines().catch(() => ({
-          data: [] as DisciplineRecord[],
-          tableMissing: true,
-        })),
         fetchBlacklist().catch(() => ({
           data: [] as BlacklistRecord[],
           tableMissing: true,
         })),
       ]);
-      const nextSupport: DashboardSupportCache = {
-        maintenanceBeds: (!bedsRes.error && bedsRes.data ? (bedsRes.data as MaintenanceBedItem[]) : (getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT)?.maintenanceBeds ?? [])),
-        pendingQrSummary: getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT)?.pendingQrSummary ?? { registrations: 0, checkouts: 0 },
-        allMaintenanceTickets: !allTicketsRes.tableMissing ? allTicketsRes.tickets : (getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT)?.allMaintenanceTickets ?? []),
-        disciplineRecords: !discRes.tableMissing ? discRes.data : (getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT)?.disciplineRecords ?? []),
-        blacklistRecords: !blRes.tableMissing ? blRes.data : (getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT)?.blacklistRecords ?? []),
-      };
+      const prevCache = getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT);
+      const nextMaintenanceBeds =
+        !bedsRes.error && bedsRes.data
+          ? (bedsRes.data as MaintenanceBedItem[])
+          : (prevCache?.maintenanceBeds ?? []);
+      const nextBlacklist = !blRes.tableMissing ? blRes.data : (prevCache?.blacklistRecords ?? []);
+
       if (!bedsRes.error && bedsRes.data) {
-        setMaintenanceBeds(nextSupport.maintenanceBeds);
-      }
-      if (!qrRes.error && qrRes.data) {
-        let reg = 0;
-        let chk = 0;
-        for (const r of qrRes.data) {
-          if (r.ghi_chu?.startsWith('[CHECKOUT]')) chk++;
-          else reg++;
-        }
-        nextSupport.pendingQrSummary = { registrations: reg, checkouts: chk };
-        setPendingQrSummary(nextSupport.pendingQrSummary);
-      }
-      if (!allTicketsRes.tableMissing) {
-        setAllMaintenanceTickets(nextSupport.allMaintenanceTickets);
-        setActiveMaintenanceTickets(
-          nextSupport.allMaintenanceTickets.filter(t => t.status === 'open' || t.status === 'in_progress')
-        );
-      }
-      if (!discRes.tableMissing) {
-        setDisciplineRecords(nextSupport.disciplineRecords);
+        setMaintenanceBeds(nextMaintenanceBeds);
       }
       if (!blRes.tableMissing) {
-        setBlacklistRecords(nextSupport.blacklistRecords);
+        setBlacklistRecords(nextBlacklist);
       }
-      setCachedData(CACHE_KEYS.DASHBOARD_SUPPORT, nextSupport);
+
+      setCachedData(CACHE_KEYS.DASHBOARD_SUPPORT, {
+        maintenanceBeds: nextMaintenanceBeds,
+        pendingQrSummary: { registrations: allPendingRegCount, checkouts: allPendingCheckoutCount },
+        allMaintenanceTickets: historicalTickets ?? opsAllActiveTickets,
+        disciplineRecords: opsAllDisciplines,
+        blacklistRecords: nextBlacklist,
+      } satisfies DashboardSupportCache);
     } catch {
       // non-blocking
     }
-  }, []);
+  }, [allPendingRegCount, allPendingCheckoutCount, historicalTickets, opsAllActiveTickets, opsAllDisciplines]);
+
+  // Lazy-load full historical maintenance tickets ONLY when user opens the Risk Radar tab
+  useEffect(() => {
+    if (dashboardTab !== 'risk' || historicalTickets !== null) return;
+    let active = true;
+    fetchMaintenanceTickets({ activeOnly: false })
+      .then(res => {
+        if (active && !res.tableMissing) {
+          setHistoricalTickets(res.tickets);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [dashboardTab, historicalTickets]);
 
   useEffect(() => {
     void reloadOperationalSupportData();
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let dirtyWhileHidden = false;
     const schedule = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        dirtyWhileHidden = true;
+        return;
+      }
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         void reloadOperationalSupportData();
-      }, 450);
+      }, 650);
     };
-    const unsubscribe = subscribeTableChanges('maintenance_tickets', schedule);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && dirtyWhileHidden) {
+        dirtyWhileHidden = false;
+        void reloadOperationalSupportData();
+      }
+    };
+    // Only watch beds maintenance updates here; tickets/QR/disciplines are already watched in OperationsContext
+    const unsubscribeBeds = subscribeTableChanges('beds', payload => {
+      const nextStatus = String(payload.new?.status ?? '');
+      const prevStatus = String(payload.old?.status ?? '');
+      if (nextStatus === 'maintenance' || prevStatus === 'maintenance') {
+        schedule();
+      }
+    });
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       if (timer) clearTimeout(timer);
-      unsubscribe();
+      unsubscribeBeds();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [reloadOperationalSupportData]);
 
@@ -843,10 +836,10 @@ export default function OccupancyDashboardPage() {
     return computeSystemMetrics(workers, roomGenderMap, selectedKTX, ktxNames, getCap, facilitiesList);
   }, [workers, roomGenderMap, selectedKTX, ktxNames, capacities, facilitiesList]);
 
-  // ── Khối E: Operational Risk Command Radar ───────────────────────────────
+  // ── Khối E: Operational Risk Command Radar (deferred so typing/clicking stays 60fps) ──
   const riskReport = useMemo(() => {
     return computeOperationalRisks({
-      workers,
+      workers: deferredWorkers,
       facilities: facilitiesList,
       capacities,
       roomGenderMap,
@@ -856,7 +849,7 @@ export default function OccupancyDashboardPage() {
       ktxFilter: selectedKTX,
     });
   }, [
-    workers,
+    deferredWorkers,
     facilitiesList,
     capacities,
     roomGenderMap,
@@ -1170,12 +1163,6 @@ export default function OccupancyDashboardPage() {
         applyProfilesToState(hydratedProfiles);
         if (Array.isArray(snap.maintenance_beds)) {
           setMaintenanceBeds(snap.maintenance_beds as MaintenanceBedItem[]);
-        }
-        if (snap.pending_qr) {
-          setPendingQrSummary({
-            registrations: Number(snap.pending_qr.registrations || 0),
-            checkouts: Number(snap.pending_qr.checkouts || 0),
-          });
         }
         if (snap.today_fluctuation) {
           const nextStats = {
@@ -1978,8 +1965,13 @@ export default function OccupancyDashboardPage() {
                     <span className="hidden sm:inline">Công cụ</span>
                   </button>
 
-                  {showToolsMenu && (
-                    <div className="absolute right-0 top-full mt-1.5 w-56 rounded-xl dropdown-menu-panel p-1.5 z-40 fade-in space-y-0.5">
+                  <AdaptiveActionMenu
+                    open={showToolsMenu}
+                    onClose={() => setShowToolsMenu(false)}
+                    anchorRef={toolsMenuRef}
+                    title="Công cụ báo cáo & điều hành"
+                    width={236}
+                  >
                       <button
                         type="button"
                         onClick={() => { setShowToolsMenu(false); setShowBriefingModal(true); }}
@@ -2026,8 +2018,7 @@ export default function OccupancyDashboardPage() {
                           <span>Hiện bảng kiểm vận hành</span>
                         </button>
                       )}
-                    </div>
-                  )}
+                  </AdaptiveActionMenu>
                 </div>
 
                 {loading && (

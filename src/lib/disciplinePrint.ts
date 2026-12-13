@@ -297,7 +297,7 @@ export function printDisciplineReportA4(
     </tr>
     <tr>
       <td class="label">Mức độ kỷ luật KTX</td>
-      <td><strong>${esc(sevLabel)}</strong> (${esc(catLabel)})</td>
+      <td><strong>${esc(sevLabel)}</strong>${article ? '' : ` (${esc(catLabel)})`}</td>
     </tr>
     <tr>
       <td class="label">Biện pháp xử lý / Đề xuất chế tài</td>

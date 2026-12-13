@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
@@ -13,7 +13,13 @@ import {
   playUrgentAlertChime,
   type MaintenanceTicket,
 } from '@/lib/maintenanceTickets';
-import { formatRoomDisplay } from '@/lib/facilityCapacity';
+import {
+  buildRoomCapacityMapFromFacilities,
+  fetchFacilitiesList,
+  formatRoomDisplay,
+  type FacilityItem,
+  type RoomCapacityMap,
+} from '@/lib/facilityCapacity';
 import { fetchShiftHandovers, type ShiftHandoverLog } from '@/lib/shiftHandover';
 import {
   calcRemainingRetentionDays,
@@ -71,10 +77,19 @@ interface OperationsContextValue {
   policy: OperationalPolicy;
   selectedKtxScope: string;
   setSelectedKtxScope: (ktx: string) => void;
+  /** Shared physical facilities catalog (deduplicated & realtime-synced) */
+  facilitiesList: FacilityItem[];
+  /** Authoritative room capacities derived from facilitiesList */
+  roomCapacities: RoomCapacityMap;
+  /** Shared all discipline records (accessible to current user) */
+  allDisciplines: DisciplineRecord[];
   /** Active maintenance tickets scoped to selectedKtxScope */
   activeTickets: MaintenanceTicket[];
   /** Unfiltered active maintenance tickets across all accessible KTXs */
   allActiveTickets: MaintenanceTicket[];
+  /** Unfiltered pending QR counts across all accessible KTXs */
+  allPendingRegCount: number;
+  allPendingCheckoutCount: number;
   /** Scoped operational counts (always synchronized 100% with selectedKtxScope) */
   pendingRegCount: number;
   pendingCheckoutCount: number;
@@ -102,11 +117,12 @@ const OperationsContext = createContext<OperationsContextValue | null>(null);
 /**
  * OperationsProvider — Trung tâm điều phối realtime & Lớp Sự thật Duy nhất toàn hệ thống.
  * Toàn bộ chỉ số (công nhân, chưa giường, QR, sự cố, giao ca, rời đi, kỷ luật, tạm trú, lệch dữ liệu)
- * đều tự động đồng bộ 100% theo phạm vi KTX đang chọn (selectedKtxScope).
+ * đều tự động đồng bộ 100% theo phạm vi KTX đang chọn (selectedKtxScope) và sức chứa phòng thực tế.
  */
 export function OperationsProvider({ children }: { children: React.ReactNode }) {
   const { currentUser, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, loading: authLoading } = useAuth();
   const { workers } = useWorkers();
+  const deferredWorkers = useDeferredValue(workers);
   const pathname = usePathname();
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -117,10 +133,12 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const [loading, setLoading] = useState(false);
   const [policy, setPolicy] = useState<OperationalPolicy>(() => loadOperationalPolicy());
   const [selectedKtxScope, setSelectedKtxScopeState] = useState<string>('all');
+  const [facilitiesList, setFacilitiesList] = useState<FacilityItem[]>([]);
   const [rawActiveTickets, setRawActiveTickets] = useState<MaintenanceTicket[]>([]);
   const [rawPendingQrs, setRawPendingQrs] = useState<PendingQrRow[]>([]);
   const [rawPendingHandovers, setRawPendingHandovers] = useState<ShiftHandoverLog[]>([]);
   const [rawActiveDeparted, setRawActiveDeparted] = useState<DepartedWorkerRecord[]>([]);
+  const [rawAllDisciplines, setRawAllDisciplines] = useState<DisciplineRecord[]>([]);
   const [rawOverdueDisciplines, setRawOverdueDisciplines] = useState<DisciplineRecord[]>([]);
   const [integrityModalOpen, setIntegrityModalOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -282,9 +300,20 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     }
   }, [shouldRun, isAdmin, currentUser?.assignedBlocks]);
 
+  const loadFacilities = useCallback(async (force = false) => {
+    if (!shouldRun) return;
+    try {
+      const facs = await fetchFacilitiesList(force);
+      setFacilitiesList(facs);
+    } catch {
+      // non-blocking
+    }
+  }, [shouldRun]);
+
   const loadDepartedAndDisciplines = useCallback(async () => {
     if (!shouldRun || isTechnician) {
       setRawActiveDeparted([]);
+      setRawAllDisciplines([]);
       setRawOverdueDisciplines([]);
       return;
     }
@@ -306,15 +335,20 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       setRawActiveDeparted(activeDeparted);
 
       if (!discRes.tableMissing) {
-        const overdue = discRes.data.filter(rec => {
+        const accessibleDisc = discRes.data.filter(rec => {
           if (!isAdmin && rec.day && !canWriteBlock(rec.day, rec.ktx || '')) {
             return false;
           }
+          return true;
+        });
+        setRawAllDisciplines(accessibleDisc);
+        const overdue = accessibleDisc.filter(rec => {
           const info = getDefenseDeadlineInfo(rec, policy.defenseDeadlineDays);
           return Boolean(info?.isOverdue);
         });
         setRawOverdueDisciplines(overdue);
       } else {
+        setRawAllDisciplines([]);
         setRawOverdueDisciplines([]);
       }
     } catch {
@@ -323,16 +357,23 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   }, [shouldRun, isTechnician, isAdmin, canWriteBlock, policy.defenseDeadlineDays]);
 
   const refreshOperations = useCallback(async () => {
-    await Promise.all([loadTicketsAndQr(), loadHandovers(), loadDepartedAndDisciplines()]);
-  }, [loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines]);
+    await Promise.all([
+      loadTicketsAndQr(),
+      loadHandovers(),
+      loadDepartedAndDisciplines(),
+      loadFacilities(false),
+    ]);
+  }, [loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines, loadFacilities]);
 
-  // Reset on logout/public + realtime subscriptions
+  // Reset on logout/public + visibility-aware realtime subscriptions
   useEffect(() => {
     if (!shouldRun) {
+      setFacilitiesList([]);
       setRawActiveTickets([]);
       setRawPendingQrs([]);
       setRawPendingHandovers([]);
       setRawActiveDeparted([]);
+      setRawAllDisciplines([]);
       setRawOverdueDisciplines([]);
       setIntegrityModalOpen(false);
       initialTicketsLoadedRef.current = false;
@@ -345,18 +386,67 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     let ticketQrTimer: ReturnType<typeof setTimeout> | null = null;
     let handoverTimer: ReturnType<typeof setTimeout> | null = null;
     let discTimer: ReturnType<typeof setTimeout> | null = null;
+    let facilitiesTimer: ReturnType<typeof setTimeout> | null = null;
+    const dirtyWhileHidden = {
+      ticketsQr: false,
+      handovers: false,
+      disc: false,
+      facilities: false,
+    };
+
+    const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
     const scheduleTicketsQr = () => {
+      if (isHidden()) {
+        dirtyWhileHidden.ticketsQr = true;
+        return;
+      }
       if (ticketQrTimer) clearTimeout(ticketQrTimer);
       ticketQrTimer = setTimeout(() => void loadTicketsAndQr(), 450);
     };
     const scheduleHandovers = () => {
+      if (isHidden()) {
+        dirtyWhileHidden.handovers = true;
+        return;
+      }
       if (handoverTimer) clearTimeout(handoverTimer);
       handoverTimer = setTimeout(() => void loadHandovers(), 450);
     };
     const scheduleDisc = () => {
+      if (isHidden()) {
+        dirtyWhileHidden.disc = true;
+        return;
+      }
       if (discTimer) clearTimeout(discTimer);
       discTimer = setTimeout(() => void loadDepartedAndDisciplines(), 500);
+    };
+    const scheduleFacilities = () => {
+      if (isHidden()) {
+        dirtyWhileHidden.facilities = true;
+        return;
+      }
+      if (facilitiesTimer) clearTimeout(facilitiesTimer);
+      facilitiesTimer = setTimeout(() => void loadFacilities(true), 350);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (dirtyWhileHidden.ticketsQr) {
+        dirtyWhileHidden.ticketsQr = false;
+        void loadTicketsAndQr();
+      }
+      if (dirtyWhileHidden.handovers) {
+        dirtyWhileHidden.handovers = false;
+        void loadHandovers();
+      }
+      if (dirtyWhileHidden.disc) {
+        dirtyWhileHidden.disc = false;
+        void loadDepartedAndDisciplines();
+      }
+      if (dirtyWhileHidden.facilities) {
+        dirtyWhileHidden.facilities = false;
+        void loadFacilities(true);
+      }
     };
 
     const watchedPrimary = isTechnician
@@ -364,32 +454,45 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       : ['maintenance_tickets', 'worker_registrations'];
     const unsubPrimary = subscribeTablesChanges(watchedPrimary, scheduleTicketsQr);
     const unsubHandover = subscribeTablesChanges(['shift_handover_logs'], scheduleHandovers);
+    const unsubFacilities = subscribeTablesChanges(['facilities'], scheduleFacilities);
     const unsubDisc = isTechnician
       ? () => {}
       : subscribeTablesChanges(['worker_disciplines'], scheduleDisc);
 
     const onHandoverLocal = () => scheduleHandovers();
     const onDepartedLocal = () => scheduleDisc();
+    const onFacilitiesLocal = () => scheduleFacilities();
     const onGlobalOpsRefresh = () => void refreshOperations();
 
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('ktx_shift_handover_updated', onHandoverLocal);
     window.addEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onDepartedLocal);
+    window.addEventListener('ktx_facilities_updated', onFacilitiesLocal);
     window.addEventListener(OPERATIONS_REFRESH_EVENT, onGlobalOpsRefresh);
 
     return () => {
       if (ticketQrTimer) clearTimeout(ticketQrTimer);
       if (handoverTimer) clearTimeout(handoverTimer);
       if (discTimer) clearTimeout(discTimer);
+      if (facilitiesTimer) clearTimeout(facilitiesTimer);
       unsubPrimary();
       unsubHandover();
+      unsubFacilities();
       unsubDisc();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('ktx_shift_handover_updated', onHandoverLocal);
       window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onDepartedLocal);
+      window.removeEventListener('ktx_facilities_updated', onFacilitiesLocal);
       window.removeEventListener(OPERATIONS_REFRESH_EVENT, onGlobalOpsRefresh);
     };
-  }, [shouldRun, isTechnician, refreshOperations, loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines]);
+  }, [shouldRun, isTechnician, refreshOperations, loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines, loadFacilities]);
 
   // ── Reactive KTX-scoped derivations (instant 0ms switch, 100% consistent) ──
+  const roomCapacities = useMemo<RoomCapacityMap>(
+    () => buildRoomCapacityMapFromFacilities(facilitiesList),
+    [facilitiesList]
+  );
+
   const activeTickets = useMemo(
     () =>
       rawActiveTickets.filter(t =>
@@ -398,15 +501,25 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     [rawActiveTickets, selectedKtxScope]
   );
 
-  const { pendingRegCount, pendingCheckoutCount } = useMemo(() => {
+  const { pendingRegCount, pendingCheckoutCount, allPendingRegCount, allPendingCheckoutCount } = useMemo(() => {
     let reg = 0;
     let chk = 0;
+    let allReg = 0;
+    let allChk = 0;
     for (const r of rawPendingQrs) {
+      const isChk = Boolean(r.ghi_chu?.startsWith('[CHECKOUT]'));
+      if (isChk) allChk += 1;
+      else allReg += 1;
       if (!matchesKtxScope(r.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })) continue;
-      if (r.ghi_chu?.startsWith('[CHECKOUT]')) chk += 1;
+      if (isChk) chk += 1;
       else reg += 1;
     }
-    return { pendingRegCount: reg, pendingCheckoutCount: chk };
+    return {
+      pendingRegCount: reg,
+      pendingCheckoutCount: chk,
+      allPendingRegCount: allReg,
+      allPendingCheckoutCount: allChk,
+    };
   }, [rawPendingQrs, selectedKtxScope]);
 
   const pendingHandoverCount = useMemo(
@@ -433,13 +546,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const scopedTruth = useMemo<ScopedOperationalTruth>(() => {
     if (!shouldRun || isTechnician) return EMPTY_SCOPED_TRUTH;
     return computeScopedOperationalTruth({
-      workers,
+      workers: deferredWorkers,
       selectedKtx: selectedKtxScope,
       policy,
+      capacities: roomCapacities,
       isAdmin,
       canWriteBlock,
     });
-  }, [shouldRun, isTechnician, workers, selectedKtxScope, policy, isAdmin, canWriteBlock]);
+  }, [shouldRun, isTechnician, deferredWorkers, selectedKtxScope, policy, roomCapacities, isAdmin, canWriteBlock]);
 
   const value = useMemo<OperationsContextValue>(
     () => ({
@@ -447,8 +561,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       policy,
       selectedKtxScope,
       setSelectedKtxScope,
+      facilitiesList,
+      roomCapacities,
+      allDisciplines: rawAllDisciplines,
       activeTickets,
       allActiveTickets: rawActiveTickets,
+      allPendingRegCount,
+      allPendingCheckoutCount,
       pendingRegCount,
       pendingCheckoutCount,
       pendingQrCount: pendingRegCount + pendingCheckoutCount,
@@ -473,8 +592,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       policy,
       selectedKtxScope,
       setSelectedKtxScope,
+      facilitiesList,
+      roomCapacities,
+      rawAllDisciplines,
       activeTickets,
       rawActiveTickets,
+      allPendingRegCount,
+      allPendingCheckoutCount,
       pendingRegCount,
       pendingCheckoutCount,
       pendingHandoverCount,
@@ -498,8 +622,13 @@ const FALLBACK_OPS: OperationsContextValue = {
   policy: DEFAULT_OPERATIONAL_POLICY,
   selectedKtxScope: 'all',
   setSelectedKtxScope: () => {},
+  facilitiesList: [],
+  roomCapacities: {},
+  allDisciplines: [],
   activeTickets: [],
   allActiveTickets: [],
+  allPendingRegCount: 0,
+  allPendingCheckoutCount: 0,
   pendingRegCount: 0,
   pendingCheckoutCount: 0,
   pendingQrCount: 0,

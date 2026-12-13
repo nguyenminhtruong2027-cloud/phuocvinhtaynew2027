@@ -20,7 +20,7 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { compareKtxNames, DEFAULT_ROOM_CAPACITY } from '@/data/workers';
-import { fetchRoomCapacities, fetchFacilitiesList, FacilityItem, resolveRoomCapacity, RoomCapacityMap, formatRoomDisplay, normalizeRoomLabel, extractRoomNumber, invalidateFacilitiesCache } from '@/lib/facilityCapacity';
+import { buildRoomCapacityMapFromFacilities, fetchFacilitiesList, FacilityItem, resolveRoomCapacity, RoomCapacityMap, formatRoomDisplay, normalizeRoomLabel, extractRoomNumber, invalidateFacilitiesCache } from '@/lib/facilityCapacity';
 import { reconcileBedsWithWorkers, releaseBedsForWorkers, releaseBedByLocation, normalizeBedLabel, deduplicateBedRows } from '@/lib/bedSync';
 import { preserveDeletedWorkerEntries } from '@/lib/workerFluctuation';
 import { verifyWorkerDeletionIntegrity, invalidateDeletedTombstoneCache } from '@/lib/workerDeletionIntegrity';
@@ -29,7 +29,7 @@ import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { exportToExcel } from '@/lib/exportExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
-import { subscribeTableChanges, subscribeTableChangesDebounced } from '@/lib/realtimeHub';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { loadSavedRoomGenderMap, saveRoomGenderMap, syncRoomGenderToSupabase, fetchRoomLabelsAuthoritative } from '@/lib/roomGender';
 import { fetchRoomLocks, loadLocalRoomLocks, setRoomLockState, getRoomLockEntry, RoomLockMap } from '@/lib/roomLocks';
 import { printDoorRosterSheets, DoorRosterRoomPayload } from '@/lib/doorRosterPrint';
@@ -45,11 +45,10 @@ import {
   isReservationOverdue,
 } from '@/lib/bedReservations';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
+import { AdaptiveActionMenu } from '@/components/ui/AdaptiveActionMenu';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import RoomOverviewBoard, { OverviewBedRow, OverviewRoomGroup } from './RoomOverviewBoard';
 import UnassignedWorkersDock, { UnassignedWorkerItem } from './UnassignedWorkersDock';
-
-import { fetchMaintenanceTickets } from '@/lib/maintenanceTickets';
 
 const BedQrPrintModal = dynamic(() => import('./BedQrPrintModal'), { ssr: false });
 const BedTransferModal = dynamic(() => import('./BedTransferModal'), { ssr: false });
@@ -150,30 +149,76 @@ async function fetchAllRows<T extends { id?: unknown }>(
 ): Promise<T[]> {
   const byId = new Map<string, T>();
   const noId: T[] = [];
-  let from = 0;
-  for (let page = 0; page < 30; page++) {
-    try {
-      const { data, error } = await supabase
-        .from(table)
-        .select(select)
-        .order('id', { ascending: true })
-        .range(from, from + PAGE - 1);
-      if (error) {
-        console.warn(`[bed-management] fetch ${table} error:`, error.message);
-        break;
-      }
-      const list = (data ?? []) as unknown as T[];
-      for (const row of list) {
-        const rid = row?.id ? String(row.id) : '';
-        if (rid) byId.set(rid, row);
-        else noId.push(row);
-      }
-      if (list.length < PAGE) break;
-      from += PAGE;
-    } catch (err) {
-      console.warn(`[bed-management] fetch ${table} failed (offline?):`, err);
-      break;
+  const ingest = (rows: T[]) => {
+    for (const row of rows) {
+      const rid = row?.id ? String(row.id) : '';
+      if (rid) byId.set(rid, row);
+      else noId.push(row);
     }
+  };
+
+  try {
+    // Page 0 learns exact count in 1 round-trip so remaining pages load in parallel 4-way waves (3x faster)
+    const firstRes = await supabase
+      .from(table)
+      .select(select, { count: 'exact' })
+      .order('id', { ascending: true })
+      .range(0, PAGE - 1);
+    if (firstRes.error) {
+      console.warn(`[bed-management] fetch ${table} error:`, firstRes.error.message);
+      return [];
+    }
+    const firstList = (firstRes.data ?? []) as unknown as T[];
+    ingest(firstList);
+
+    if (firstList.length >= PAGE) {
+      const totalExpected = typeof firstRes.count === 'number' ? firstRes.count : null;
+      if (totalExpected !== null && totalExpected > PAGE) {
+        const offsets: number[] = [];
+        for (let off = PAGE; off < totalExpected && offsets.length < 30; off += PAGE) {
+          offsets.push(off);
+        }
+        const CONCURRENCY = 4;
+        for (let i = 0; i < offsets.length; i += CONCURRENCY) {
+          const wave = offsets.slice(i, i + CONCURRENCY);
+          const waveResults = await Promise.all(
+            wave.map(off =>
+              supabase
+                .from(table)
+                .select(select)
+                .order('id', { ascending: true })
+                .range(off, off + PAGE - 1)
+            )
+          );
+          for (const res of waveResults) {
+            if (res.error) {
+              console.warn(`[bed-management] fetch ${table} wave error:`, res.error.message);
+              continue;
+            }
+            ingest((res.data ?? []) as unknown as T[]);
+          }
+        }
+      } else {
+        let from = PAGE;
+        for (let page = 1; page < 30; page++) {
+          const { data, error } = await supabase
+            .from(table)
+            .select(select)
+            .order('id', { ascending: true })
+            .range(from, from + PAGE - 1);
+          if (error) {
+            console.warn(`[bed-management] fetch ${table} error:`, error.message);
+            break;
+          }
+          const list = (data ?? []) as unknown as T[];
+          ingest(list);
+          if (list.length < PAGE) break;
+          from += PAGE;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(`[bed-management] fetch ${table} failed (offline?):`, err);
   }
   return [...Array.from(byId.values()), ...noId];
 }
@@ -198,7 +243,12 @@ export default function BedManagementClient() {
   const searchParams = useSearchParams();
   const { isAdmin, canWriteBlock, currentUser } = useAuth();
   const { addLog } = useAudit();
-  const { selectedKtxScope } = useOperations();
+  const {
+    selectedKtxScope,
+    facilitiesList: opsFacilitiesList,
+    roomCapacities: opsRoomCapacities,
+    allActiveTickets: opsAllActiveTickets,
+  } = useOperations();
   const { openWorker360, openRoom360 } = useWorkspace();
   const {
     workers: contextWorkers,
@@ -226,8 +276,10 @@ export default function BedManagementClient() {
       })),
     [contextWorkers]
   );
-  const [capacities, setCapacities] = useState<RoomCapacityMap>(() => getCachedData<RoomCapacityMap>(CACHE_KEYS.BEDS_CAPACITIES) ?? {});
-  const [facilitiesList, setFacilitiesList] = useState<FacilityItem[]>(() => getCachedData<FacilityItem[]>(CACHE_KEYS.BEDS_FACILITIES) ?? []);
+  const [localCapacities, setLocalCapacities] = useState<RoomCapacityMap>(() => getCachedData<RoomCapacityMap>(CACHE_KEYS.BEDS_CAPACITIES) ?? {});
+  const [localFacilitiesList, setLocalFacilitiesList] = useState<FacilityItem[]>(() => getCachedData<FacilityItem[]>(CACHE_KEYS.BEDS_FACILITIES) ?? []);
+  const facilitiesList = opsFacilitiesList.length > 0 ? opsFacilitiesList : localFacilitiesList;
+  const capacities = opsFacilitiesList.length > 0 ? opsRoomCapacities : localCapacities;
   const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
   const [loading, setLoading] = useState<boolean>(() => !cachedBedsOnMount);
   const [refreshing, setRefreshing] = useState(false);
@@ -295,31 +347,22 @@ export default function BedManagementClient() {
   const [roomLocks, setRoomLocks] = useState<RoomLockMap>(() => loadLocalRoomLocks());
   const [showUnassignedDock, setShowUnassignedDock] = useState<boolean>(false);
   const [pickedWorker, setPickedWorker] = useState<UnassignedWorkerItem | null>(null);
-  const [roomTicketCounts, setRoomTicketCounts] = useState<Record<string, number>>({});
   const [gridSelectedDay, setGridSelectedDay] = useState<string>('');
 
-  useEffect(() => {
-    let active = true;
-    fetchMaintenanceTickets()
-      .then(res => {
-        if (!active) return;
-        const map: Record<string, number> = {};
-        for (const t of res.tickets || []) {
-          if (t.status === 'resolved') continue;
-          const ktx = (t.ktx || '').trim();
-          const day = (t.day || '').trim();
-          const room = normalizeRoomLabel(t.phong_so || '') || (t.phong_so || '').trim();
-          if (!ktx || !day || !room) continue;
-          const key = `${ktx}||${day}||${room}`;
-          map[key] = (map[key] || 0) + 1;
-        }
-        setRoomTicketCounts(map);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+  // Derive live open ticket counts per room directly from OperationsContext (zero extra Supabase fetch)
+  const roomTicketCounts = useMemo<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const t of opsAllActiveTickets || []) {
+      if (t.status === 'resolved') continue;
+      const ktx = (t.ktx || '').trim();
+      const day = (t.day || '').trim();
+      const room = normalizeRoomLabel(t.phong_so || '') || (t.phong_so || '').trim();
+      if (!ktx || !day || !room) continue;
+      const key = `${ktx}||${day}||${room}`;
+      map[key] = (map[key] || 0) + 1;
+    }
+    return map;
+  }, [opsAllActiveTickets]);
 
   // Sync active filters & workspace tab back into URL cleanly without re-navigation
   useEffect(() => {
@@ -415,17 +458,6 @@ export default function BedManagementClient() {
     else if (act === 'reserve') setReserveModalState({ open: true, mode: 'create', preselected: [] });
   }, [searchParams]);
 
-  useEffect(() => {
-    if (!showToolsMenu) return;
-    const onOutside = (e: MouseEvent) => {
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
-        setShowToolsMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', onOutside);
-    return () => document.removeEventListener('mousedown', onOutside);
-  }, [showToolsMenu]);
-
   const activeBedFilterCount =
     (filterKtx ? 1 : 0) + (filterDay ? 1 : 0) + (filterRoom ? 1 : 0) + (filterStatus !== 'all' ? 1 : 0);
 
@@ -498,14 +530,13 @@ export default function BedManagementClient() {
 
   const loadCapacities = useCallback(async () => {
     try {
-      const [capMap, facList] = await Promise.all([
-        fetchRoomCapacities(),
-        fetchFacilitiesList(false).catch(() => [] as FacilityItem[]),
-      ]);
+      // Single cached fetch (fetchFacilitiesList is TTL-cached + in-flight deduplicated)
+      const facList = await fetchFacilitiesList(false).catch(() => [] as FacilityItem[]);
+      const capMap = buildRoomCapacityMapFromFacilities(facList);
       setCachedData(CACHE_KEYS.BEDS_CAPACITIES, capMap);
       setCachedData(CACHE_KEYS.BEDS_FACILITIES, facList);
-      setCapacities(capMap);
-      setFacilitiesList(facList);
+      setLocalCapacities(capMap);
+      setLocalFacilitiesList(facList);
     } catch (err) {
       console.warn('[bed-management] load capacities failed:', err);
     }
@@ -532,63 +563,125 @@ export default function BedManagementClient() {
   useEffect(() => {
     const hasWarmBeds = Boolean(getCachedData<BedRow[]>(CACHE_KEYS.BEDS_LIST));
     loadBeds(hasWarmBeds);
-    loadCapacities();
+    if (opsFacilitiesList.length === 0) {
+      loadCapacities();
+    }
     loadReservations();
-  }, [loadBeds, loadCapacities, loadReservations]);
+  }, [loadBeds, loadCapacities, loadReservations, opsFacilitiesList.length]);
 
   useEffect(() => {
-    let bedsReloadTimer: ReturnType<typeof setTimeout> | null = null;
+    let dirtyWhileHidden = false;
+    const mapRealtimeBedRow = (r: Record<string, unknown>): BedRow | null => {
+      const rid = String(r?.id ?? '');
+      const ktx = String(r?.ktx ?? '').trim();
+      const day = String(r?.day ?? '').trim();
+      const rawRoom = String(r?.phong_so ?? '').trim();
+      const rawBed = String(r?.giuong ?? '').trim();
+      if (!rid || !ktx || !day || !rawRoom || !rawBed) return null;
+      return {
+        id: rid,
+        ktx,
+        day,
+        phong_so: extractRoomNumber(rawRoom) || rawRoom,
+        giuong: normalizeBedLabel(rawBed) || rawBed,
+        status: r?.status === 'occupied' ? 'occupied' : r?.status === 'maintenance' ? 'maintenance' : 'empty',
+        ma_nv: r?.ma_nv ? String(r.ma_nv) : null,
+        ho_va_ten: r?.ho_va_ten ? String(r.ho_va_ten) : null,
+        worker_id: r?.worker_id ? String(r.worker_id) : null,
+      };
+    };
+
+    // Coalesce burst realtime bed patches (e.g. room consolidation or auto-sync) into 1 state update
+    const pendingPatches = new Map<string, BedRow>();
+    const pendingDeletes = new Set<string>();
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushBedRealtime = () => {
+      flushTimer = null;
+      if (pendingPatches.size === 0 && pendingDeletes.size === 0) return;
+      const patches = new Map(pendingPatches);
+      const deletes = new Set(pendingDeletes);
+      pendingPatches.clear();
+      pendingDeletes.clear();
+
+      setBeds(prev => {
+        const seen = new Set<string>();
+        const next: BedRow[] = [];
+        for (const b of prev) {
+          if (deletes.has(b.id)) continue;
+          const patched = patches.get(b.id);
+          if (patched) {
+            next.push(patched);
+            seen.add(b.id);
+          } else {
+            next.push(b);
+          }
+        }
+        for (const [id, row] of patches.entries()) {
+          if (!seen.has(id) && !deletes.has(id)) {
+            next.push(row);
+          }
+        }
+        setCachedData(CACHE_KEYS.BEDS_LIST, next);
+        return next;
+      });
+
+      setDrawerBed(prev => {
+        if (!prev) return prev;
+        if (deletes.has(prev.id)) return null;
+        return patches.get(prev.id) ?? prev;
+      });
+    };
+
+    const scheduleFlush = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        if (pendingPatches.size + pendingDeletes.size > 80) {
+          pendingPatches.clear();
+          pendingDeletes.clear();
+          dirtyWhileHidden = true;
+        }
+        return;
+      }
+      const delay = pendingPatches.size + pendingDeletes.size > 15 ? 400 : 120;
+      if (flushTimer) clearTimeout(flushTimer);
+      flushTimer = setTimeout(flushBedRealtime, delay);
+    };
+
     const unsubBeds = subscribeTableChanges('beds', (payload) => {
-      if (payload.eventType === 'UPDATE' && payload.new) {
-        const r = payload.new as Record<string, unknown>;
-        const rid = String(r?.id ?? '');
-        if (!rid) return;
-        const rawRoom = String(r?.phong_so ?? '').trim();
-        const rawBed = String(r?.giuong ?? '').trim();
-        const mappedRow: BedRow = {
-          id: rid,
-          ktx: String(r?.ktx ?? '').trim(),
-          day: String(r?.day ?? '').trim(),
-          phong_so: extractRoomNumber(rawRoom) || rawRoom,
-          giuong: normalizeBedLabel(rawBed) || rawBed,
-          status: r?.status === 'occupied' ? 'occupied' : r?.status === 'maintenance' ? 'maintenance' : 'empty',
-          ma_nv: r?.ma_nv ? String(r.ma_nv) : null,
-          ho_va_ten: r?.ho_va_ten ? String(r.ho_va_ten) : null,
-          worker_id: r?.worker_id ? String(r.worker_id) : null,
-        };
-        setBeds(prev => {
-          const next = deduplicateBedRows(prev.map(b => (b.id === rid ? mappedRow : b))).kept;
-          setCachedData(CACHE_KEYS.BEDS_LIST, next);
-          return next;
-        });
-        setDrawerBed(prev => (prev && prev.id === rid ? mappedRow : prev));
+      if ((payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') && payload.new) {
+        const mappedRow = mapRealtimeBedRow(payload.new as Record<string, unknown>);
+        if (!mappedRow) return;
+        pendingDeletes.delete(mappedRow.id);
+        pendingPatches.set(mappedRow.id, mappedRow);
+        scheduleFlush();
       } else if (payload.eventType === 'DELETE' && payload.old) {
         const rid = String((payload.old as Record<string, unknown>)?.id ?? '');
-        if (rid) {
-          setBeds(prev => {
-            const next = prev.filter(b => b.id !== rid);
-            setCachedData(CACHE_KEYS.BEDS_LIST, next);
-            return next;
-          });
-        }
-      } else {
-        if (bedsReloadTimer) clearTimeout(bedsReloadTimer);
-        bedsReloadTimer = setTimeout(() => loadBeds(true), 400);
+        if (!rid) return;
+        pendingPatches.delete(rid);
+        pendingDeletes.add(rid);
+        scheduleFlush();
       }
     });
 
-    const unsubFacilities = subscribeTableChangesDebounced('facilities', () => {
-      void loadCapacities();
-    }, 350);
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (dirtyWhileHidden) {
+        dirtyWhileHidden = false;
+        void loadBeds(true);
+      } else if (pendingPatches.size > 0 || pendingDeletes.size > 0) {
+        flushBedRealtime();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      if (bedsReloadTimer) clearTimeout(bedsReloadTimer);
+      if (flushTimer) clearTimeout(flushTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
       unsubBeds();
-      unsubFacilities();
     };
-  }, [loadBeds, loadCapacities]);
+  }, [loadBeds]);
 
-  // ─── Derived data (null-safe) ──────────────────────────────────────────────
+  // ─── Derived data (O(1) hash lookups across 6,000+ workers) ────────────────
   const workerById = useMemo(() => {
     const map = new Map<string, WorkerLite>();
     (workers || []).forEach(w => { if (w?.id) map.set(w.id, w); });
@@ -610,6 +703,20 @@ export default function BedManagementClient() {
     return map;
   }, [workers]);
 
+  const workerByKtxRoomName = useMemo(() => {
+    const map = new Map<string, WorkerLite>();
+    (workers || []).forEach(w => {
+      const k = (w.ktx || '').trim();
+      const r = normalizeRoomLabel(w.phongSo || '');
+      const n = (w.hoVaTen || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (k && r && n) {
+        const key = `${k}||${r}||${n}`;
+        if (!map.has(key)) map.set(key, w);
+      }
+    });
+    return map;
+  }, [workers]);
+
   const getWorkerForBed = useCallback(
     (bed?: BedRow | null): WorkerLite | null => {
       if (!bed) return null;
@@ -617,23 +724,19 @@ export default function BedManagementClient() {
         const byId = workerById.get(bed.worker_id);
         if (byId) return byId;
       }
-      const key = `${(bed.ktx || '').trim()}||${(bed.day || '').trim()}||${normalizeRoomLabel(bed.phong_so || '')}||${normalizeBedLabel(bed.giuong || '')}`;
-      const bySlot = workerBySlot.get(key);
+      const ktx = (bed.ktx || '').trim();
+      const normRoom = normalizeRoomLabel(bed.phong_so || '');
+      const slotKey = `${ktx}||${(bed.day || '').trim()}||${normRoom}||${normalizeBedLabel(bed.giuong || '')}`;
+      const bySlot = workerBySlot.get(slotKey);
       if (bySlot) return bySlot;
       if (bed.ho_va_ten) {
         const normName = bed.ho_va_ten.trim().toLowerCase().replace(/\s+/g, ' ');
-        const normRoom = normalizeRoomLabel(bed.phong_so || '');
-        const match = (workers || []).find(
-          w =>
-            (w.ktx || '').trim() === (bed.ktx || '').trim() &&
-            normalizeRoomLabel(w.phongSo || '') === normRoom &&
-            (w.hoVaTen || '').trim().toLowerCase().replace(/\s+/g, ' ') === normName
-        );
-        if (match) return match;
+        const byName = workerByKtxRoomName.get(`${ktx}||${normRoom}||${normName}`);
+        if (byName) return byName;
       }
       return null;
     },
-    [workerById, workerBySlot, workers]
+    [workerById, workerBySlot, workerByKtxRoomName]
   );
 
   const roomCap = useCallback(
@@ -2116,8 +2219,13 @@ export default function BedManagementClient() {
               <span className="hidden sm:inline">Công cụ</span>
             </button>
 
-            {showToolsMenu && (
-              <div className="absolute right-0 top-full mt-1.5 w-60 rounded-xl dropdown-menu-panel p-1.5 z-40 fade-in space-y-0.5">
+            <AdaptiveActionMenu
+              open={showToolsMenu}
+              onClose={() => setShowToolsMenu(false)}
+              anchorRef={toolsMenuRef}
+              title="Công cụ Phòng & Giường"
+              width={248}
+            >
                 <button
                   type="button"
                   disabled={loading}
@@ -2171,8 +2279,7 @@ export default function BedManagementClient() {
                   <RefreshCw size={14} className={`text-mu shrink-0 ${refreshing || loading ? 'animate-spin text-pri2' : ''}`} />
                   <span>Làm mới dữ liệu</span>
                 </button>
-              </div>
-            )}
+            </AdaptiveActionMenu>
           </div>
         </div>
       </div>

@@ -97,7 +97,7 @@ const EMPTY_DISC_FORM = () => ({
   ktx: '',
   day: '',
   phong_so: '',
-  category: 'alcohol' as DisciplineCategory,
+  category: 'other' as DisciplineCategory,
   severity: 'warning' as DisciplineSeverity,
   title: '',
   description: '',
@@ -168,6 +168,7 @@ export default function SecurityDisciplineClient() {
   const [workerPickerQuery, setWorkerPickerQuery] = useState('');
   const [rulePickerQuery, setRulePickerQuery] = useState('');
   const [rulePickerKtxOnly, setRulePickerKtxOnly] = useState(true);
+  const [classificationMode, setClassificationMode] = useState<'regulation' | 'quick_ktx'>('regulation');
   const [regInitialQuery, setRegInitialQuery] = useState('');
   const [discForm, setDiscForm] = useState(EMPTY_DISC_FORM);
   const handledDeepLinkRef = useRef<string>('');
@@ -298,6 +299,7 @@ export default function SecurityDisciplineClient() {
         setEditingRecord(null);
         setWorkerPickerQuery('');
         setRulePickerQuery('');
+        setClassificationMode('regulation');
         setDiscForm(EMPTY_DISC_FORM());
         setShowDisciplineModal(true);
         if (typeof window !== 'undefined') {
@@ -327,6 +329,7 @@ export default function SecurityDisciplineClient() {
         setEditingRecord(null);
         setWorkerPickerQuery('');
         setRulePickerQuery('');
+        setClassificationMode('regulation');
         setDiscForm({
           ...EMPTY_DISC_FORM(),
           worker_id: targetWorker.id,
@@ -430,6 +433,7 @@ export default function SecurityDisciplineClient() {
     setEditingRecord(null);
     setWorkerPickerQuery('');
     setRulePickerQuery('');
+    setClassificationMode('regulation');
     setDiscForm(EMPTY_DISC_FORM());
     setShowDisciplineModal(true);
   };
@@ -439,6 +443,7 @@ export default function SecurityDisciplineClient() {
     setEditingRecord(rec);
     setWorkerPickerQuery('');
     setRulePickerQuery('');
+    setClassificationMode(meta.ruleCode ? 'regulation' : 'quick_ktx');
     setDiscForm({
       worker_id: rec.worker_id || '',
       ho_va_ten: rec.ho_va_ten || '',
@@ -531,6 +536,7 @@ export default function SecurityDisciplineClient() {
         setEditingRecord(null);
         setWorkerPickerQuery('');
         setRulePickerQuery('');
+        setClassificationMode('regulation');
         setDiscForm({
           ...EMPTY_DISC_FORM(),
           rule_code: sit.code,
@@ -804,9 +810,9 @@ export default function SecurityDisciplineClient() {
           ma_nv: discForm.ma_nv,
           ho_va_ten: discForm.ho_va_ten,
           don_vi: discForm.don_vi,
-          reason: `${DISCIPLINE_CATEGORY_META[discForm.category].shortLabel}${
-            discForm.rule_code ? ` (${discForm.rule_code})` : ''
-          }: ${discForm.title}`,
+          reason: discForm.rule_code
+            ? `[${discForm.rule_code}] ${discForm.title}`
+            : `${DISCIPLINE_CATEGORY_META[discForm.category].shortLabel}: ${discForm.title}`,
           severity: discForm.blacklistSeverity,
           banned_until: discForm.blacklistSeverity === 'temporary' ? discForm.banned_until : null,
           banned_by: actorName,
@@ -979,7 +985,7 @@ export default function SecurityDisciplineClient() {
           'Vị trí': [d.ktx, d.day, d.phong_so ? formatRoomDisplay(d.phong_so) : ''].filter(Boolean).join(' · '),
           'Nhóm Quy định': meta.ruleGroup ? `Nhóm ${meta.ruleGroup}` : '—',
           'Mã điều khoản': meta.ruleCode || '—',
-          'Nhóm vi phạm': DISCIPLINE_CATEGORY_META[d.category]?.label || d.category,
+          'Nhóm / Điều khoản vi phạm': meta.ruleTitle || DISCIPLINE_CATEGORY_META[d.category]?.label || d.category,
           'Mức độ': DISCIPLINE_SEVERITY_META[d.severity]?.label || d.severity,
           'Tái phạm': meta.repeatCount > 0 ? `Lần ${meta.repeatCount + 1}` : 'Lần đầu',
           'Nội dung vụ việc': d.title,
@@ -1418,7 +1424,12 @@ export default function SecurityDisciplineClient() {
                             </div>
                           )}
                           <div className="font-semibold text-tx">
-                            {rec.title} <span className="text-[11px] font-normal text-mu">({cat?.shortLabel || rec.category})</span>
+                            {rec.title}
+                            {!meta.ruleCode && (
+                              <span className="text-[11px] font-normal text-mu ml-1">
+                                ({cat?.shortLabel || rec.category})
+                              </span>
+                            )}
                           </div>
                           {meta.cleanDescription && <p className="text-mu leading-relaxed">{meta.cleanDescription}</p>}
                           {rec.action_taken && <p className="text-[11px] text-lnk">Xử lý: {rec.action_taken}</p>}
@@ -1582,14 +1593,15 @@ export default function SecurityDisciplineClient() {
                             <StatusTag tone={sev.tone} size="sm">
                               {sev.label}
                             </StatusTag>
-                            <div className="text-[11px] text-mu">{cat?.shortLabel || rec.category}</div>
-                            {meta.ruleCode && (
+                            {meta.ruleCode ? (
                               <div className="text-[11px] font-tabular">
                                 {meta.ruleGroup && (
                                   <span className={`font-bold ${groupTone}`}>Nhóm {meta.ruleGroup} · </span>
                                 )}
                                 <span className="font-mono text-mu">{meta.ruleCode}</span>
                               </div>
+                            ) : (
+                              <div className="text-[11px] text-mu">{cat?.shortLabel || rec.category}</div>
                             )}
                             {effectiveRepeats > 0 && (
                               <div className="text-[11px] font-bold text-dgr font-tabular">
@@ -2042,6 +2054,9 @@ export default function SecurityDisciplineClient() {
                         const draft = consumeDiscDraft();
                         if (!draft) return;
                         setDiscForm(prev => ({ ...prev, ...draft }));
+                        setClassificationMode(
+                          draft.rule_code ? 'regulation' : draft.category && draft.category !== 'other' ? 'quick_ktx' : 'regulation'
+                        );
                         toast.success('Đã khôi phục bản nháp biên bản vi phạm.');
                       }}
                       className="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-bold hover:opacity-90 cursor-pointer"
@@ -2129,121 +2144,181 @@ export default function SecurityDisciplineClient() {
                 </div>
               </div>
 
-              {/* Inline Searchable Regulation Situation Picker (274 Vincons Rules) */}
+              {/* Unified Classification Block: Either Official 274 NBC Rules OR Quick KTX Category (never duplicated) */}
               <div className="rounded-xl bg-bg/70 border border-bdr2 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold text-tx flex items-center gap-1.5">
-                    <Scale size={13} className="text-lnk" />
-                    <span>Chọn tình huống theo Quy định Nội bộ chung (274 tình huống)</span>
+                    <Scale size={13} className="text-lnk shrink-0" />
+                    <span>Căn cứ &amp; Phân loại vi phạm</span>
                   </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-mu cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={rulePickerKtxOnly}
-                      onChange={e => setRulePickerKtxOnly(e.target.checked)}
-                      className="rounded"
-                    />
-                    <span>Ưu tiên lỗi KTX</span>
-                  </label>
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-surf border border-bdr2 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setClassificationMode('regulation')}
+                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                        classificationMode === 'regulation'
+                          ? 'bg-pri text-white'
+                          : 'text-mu hover:text-tx'
+                      }`}
+                    >
+                      Quy định NBC (274)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClassificationMode('quick_ktx');
+                        setRulePickerQuery('');
+                        setDiscForm(f => ({
+                          ...f,
+                          rule_code: '',
+                          rule_group: null,
+                          rule_article_id: '',
+                          rule_title: '',
+                        }));
+                      }}
+                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                        classificationMode === 'quick_ktx'
+                          ? 'bg-pri text-white'
+                          : 'text-mu hover:text-tx'
+                      }`}
+                    >
+                      Lỗi KTX nhanh
+                    </button>
+                  </div>
                 </div>
 
-                <div className="relative">
-                  <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
-                  <input
-                    type="text"
-                    value={rulePickerQuery}
-                    onChange={e => setRulePickerQuery(e.target.value)}
-                    placeholder="Gõ hành vi hoặc số tình huống (VD: nấu ăn, rượu bia, đánh bạc, #100, người nhà)..."
-                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-surf border border-bdr2 rounded-lg text-tx focus:outline-none focus:ring-2 focus:ring-pri2/40"
-                  />
-                  {rulePickerMatches.length > 0 && (
-                    <div className="absolute z-30 left-0 right-0 mt-1 rounded-xl bg-surf border border-bdr2 shadow-xl max-h-60 overflow-y-auto divide-y divide-bdr">
-                      {rulePickerMatches.map(sit => {
-                        const grpColor =
-                          sit.article.group === 1
-                            ? 'text-dgr'
-                            : sit.article.group === 2
-                            ? 'text-wn'
-                            : 'text-lnk';
-                        return (
-                          <button
-                            key={sit.code}
-                            type="button"
-                            onClick={() => applyRegulationSituation(sit, false)}
-                            className="w-full px-3 py-2 text-left text-xs hover:bg-act transition-colors cursor-pointer space-y-0.5"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className={`text-[11px] font-bold font-tabular ${grpColor}`}>
-                                Nhóm {sit.article.group} · STT {sit.article.stt} · #{sit.situation.num}
-                              </span>
-                              <span className="text-[10.5px] text-mu truncate">{sit.article.title}</span>
-                            </div>
-                            <p className="text-tx leading-snug line-clamp-2">{sit.situation.text}</p>
-                          </button>
-                        );
-                      })}
+                {classificationMode === 'regulation' ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-mu">
+                        Tra theo hành vi để tự áp đúng khung xử lý &amp; nhóm thống kê
+                      </span>
+                      <label className="flex items-center gap-1.5 text-[11px] text-mu cursor-pointer select-none shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={rulePickerKtxOnly}
+                          onChange={e => setRulePickerKtxOnly(e.target.checked)}
+                          className="rounded"
+                        />
+                        <span>Ưu tiên lỗi KTX</span>
+                      </label>
                     </div>
-                  )}
-                </div>
 
-                {selectedRegulationArticle && (
-                  <div className="rounded-lg bg-surf border border-bdr p-2.5 space-y-1.5 text-xs">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] font-tabular">
-                          <span
-                            className={`font-extrabold ${
-                              selectedRegulationArticle.group === 1
+                    <div className="relative">
+                      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
+                      <input
+                        type="text"
+                        value={rulePickerQuery}
+                        onChange={e => setRulePickerQuery(e.target.value)}
+                        placeholder="Gõ hành vi hoặc số tình huống (VD: nấu ăn, rượu bia, đánh nhau, #50, người nhà)..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs bg-surf border border-bdr2 rounded-lg text-tx focus:outline-none focus:ring-2 focus:ring-pri2/40"
+                      />
+                      {rulePickerMatches.length > 0 && (
+                        <div className="absolute z-30 left-0 right-0 mt-1 rounded-xl bg-surf border border-bdr2 shadow-xl max-h-60 overflow-y-auto divide-y divide-bdr">
+                          {rulePickerMatches.map(sit => {
+                            const grpColor =
+                              sit.article.group === 1
                                 ? 'text-dgr'
-                                : selectedRegulationArticle.group === 2
+                                : sit.article.group === 2
                                 ? 'text-wn'
-                                : 'text-lnk'
-                            }`}
-                          >
-                            {REGULATION_GROUP_META[selectedRegulationArticle.group].shortName}
-                          </span>
-                          <span className="text-mu">·</span>
-                          <span className="font-mono font-semibold text-tx">{discForm.rule_code}</span>
-                          <span className="text-mu">·</span>
-                          <span className="font-semibold text-tx">{selectedRegulationArticle.title}</span>
+                                : 'text-lnk';
+                            return (
+                              <button
+                                key={sit.code}
+                                type="button"
+                                onClick={() => applyRegulationSituation(sit, false)}
+                                className="w-full px-3 py-2 text-left text-xs hover:bg-act transition-colors cursor-pointer space-y-0.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className={`text-[11px] font-bold font-tabular ${grpColor}`}>
+                                    Nhóm {sit.article.group} · STT {sit.article.stt} · #{sit.situation.num}
+                                  </span>
+                                  <span className="text-[10.5px] text-mu truncate">{sit.article.title}</span>
+                                </div>
+                                <p className="text-tx leading-snug line-clamp-2">{sit.situation.text}</p>
+                              </button>
+                            );
+                          })}
                         </div>
-                        {selectedRegulationSit && (
-                          <p className="text-[11.5px] text-mu mt-1 leading-relaxed">
-                            {selectedRegulationSit.situation.text}
-                          </p>
+                      )}
+                    </div>
+
+                    {selectedRegulationArticle && (
+                      <div className="rounded-lg bg-surf border border-bdr p-2.5 space-y-1.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] font-tabular">
+                              <span
+                                className={`font-extrabold ${
+                                  selectedRegulationArticle.group === 1
+                                    ? 'text-dgr'
+                                    : selectedRegulationArticle.group === 2
+                                    ? 'text-wn'
+                                    : 'text-lnk'
+                                }`}
+                              >
+                                {REGULATION_GROUP_META[selectedRegulationArticle.group].shortName}
+                              </span>
+                              <span className="text-mu">·</span>
+                              <span className="font-mono font-semibold text-tx">{discForm.rule_code}</span>
+                              <span className="text-mu">·</span>
+                              <span className="font-semibold text-tx">{selectedRegulationArticle.title}</span>
+                            </div>
+                            {selectedRegulationSit && (
+                              <p className="text-[11.5px] text-mu mt-1 leading-relaxed">
+                                {selectedRegulationSit.situation.text}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDiscForm(f => ({
+                                ...f,
+                                rule_code: '',
+                                rule_group: null,
+                                rule_article_id: '',
+                                rule_title: '',
+                                category: 'other',
+                              }))
+                            }
+                            className="p-1 rounded-md text-mu hover:text-tx hover:bg-act cursor-pointer shrink-0"
+                            title="Bỏ chọn điều khoản"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+
+                        {selectedRegulationArticle.notes.length > 0 && (
+                          <div className="pt-1.5 border-t border-bdr text-[11px] text-wn space-y-0.5">
+                            <p className="font-bold flex items-center gap-1">
+                              <AlertCircle size={11} />
+                              <span>Lưu ý phân ranh:</span>
+                            </p>
+                            {selectedRegulationArticle.notes.map((n, i) => (
+                              <p key={i} className="text-tx/85 leading-snug">
+                                • {n}
+                              </p>
+                            ))}
+                          </div>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDiscForm(f => ({
-                            ...f,
-                            rule_code: '',
-                            rule_group: null,
-                            rule_article_id: '',
-                            rule_title: '',
-                          }))
-                        }
-                        className="p-1 rounded-md text-mu hover:text-tx hover:bg-act cursor-pointer shrink-0"
-                        title="Bỏ chọn điều khoản"
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-
-                    {selectedRegulationArticle.notes.length > 0 && (
-                      <div className="pt-1.5 border-t border-bdr text-[11px] text-wn space-y-0.5">
-                        <p className="font-bold flex items-center gap-1">
-                          <AlertCircle size={11} />
-                          <span>Lưu ý phân ranh:</span>
-                        </p>
-                        {selectedRegulationArticle.notes.map((n, i) => (
-                          <p key={i} className="text-tx/85 leading-snug">
-                            • {n}
-                          </p>
-                        ))}
-                      </div>
                     )}
+                  </>
+                ) : (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-mu">
+                      Dùng khi ghi nhận nhanh lỗi sinh hoạt tại KTX chưa cần gắn mã tình huống Quy định Nội bộ chung.
+                    </p>
+                    <select
+                      value={discForm.category}
+                      onChange={e => setDiscForm(f => ({ ...f, category: e.target.value as DisciplineCategory }))}
+                      className="w-full px-3 py-2 text-xs bg-surf border border-bdr2 rounded-lg text-tx"
+                    >
+                      {Object.entries(DISCIPLINE_CATEGORY_META).map(([k, v]) => (
+                        <option key={k} value={k}>{v.label}</option>
+                      ))}
+                    </select>
                   </div>
                 )}
               </div>
@@ -2300,39 +2375,32 @@ export default function SecurityDisciplineClient() {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-mu mb-1">Nhóm vi phạm KTX</label>
-                  <select
-                    value={discForm.category}
-                    onChange={e => setDiscForm(f => ({ ...f, category: e.target.value as DisciplineCategory }))}
-                    className="w-full px-3 py-2 text-xs bg-bg border border-bdr2 rounded-lg text-tx"
-                  >
-                    {Object.entries(DISCIPLINE_CATEGORY_META).map(([k, v]) => (
-                      <option key={k} value={k}>{v.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-mu mb-1">Mức độ kỷ luật</label>
-                  <select
-                    value={discForm.severity}
-                    onChange={e => {
-                      const nextSev = e.target.value as DisciplineSeverity;
-                      setDiscForm(f => ({
-                        ...f,
-                        severity: nextSev,
-                        alsoBlacklist: nextSev === 'expulsion' ? true : f.alsoBlacklist,
-                      }));
-                    }}
-                    className="w-full px-3 py-2 text-xs bg-bg border border-bdr2 rounded-lg text-tx"
-                  >
-                    <option value="reminder">Nhắc nhở</option>
-                    <option value="warning">Cảnh cáo</option>
-                    <option value="record">Lập biên bản</option>
-                    <option value="expulsion">Buộc rời KTX (Nghiêm trọng)</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-mu mb-1">
+                  Mức độ kỷ luật
+                  {selectedRegulationArticle && (
+                    <span className="font-normal text-[11px] text-lnk ml-1.5">
+                      (tự đề xuất theo {REGULATION_GROUP_META[selectedRegulationArticle.group].shortName})
+                    </span>
+                  )}
+                </label>
+                <select
+                  value={discForm.severity}
+                  onChange={e => {
+                    const nextSev = e.target.value as DisciplineSeverity;
+                    setDiscForm(f => ({
+                      ...f,
+                      severity: nextSev,
+                      alsoBlacklist: nextSev === 'expulsion' ? true : f.alsoBlacklist,
+                    }));
+                  }}
+                  className="w-full px-3 py-2 text-xs bg-bg border border-bdr2 rounded-lg text-tx"
+                >
+                  <option value="reminder">Nhắc nhở</option>
+                  <option value="warning">Cảnh cáo</option>
+                  <option value="record">Lập biên bản</option>
+                  <option value="expulsion">Buộc rời KTX (Nghiêm trọng)</option>
+                </select>
               </div>
 
               <div>

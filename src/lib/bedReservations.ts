@@ -107,13 +107,16 @@ export function isReservationOverdue(reservation: Pick<BedReservation, 'expected
   return reservation.expected_date < todayVN;
 }
 
+const BED_RESERVATION_COLS =
+  'id, ktx, day, phong_so, giuong, group_name, expected_date, note, status, created_by, fulfilled_worker_id, created_at, updated_at';
+
 export async function fetchActiveReservations(
   supabaseClient?: SupabaseClient
 ): Promise<{ data: BedReservation[]; missingTable: boolean; error?: string }> {
   const supabase = supabaseClient ?? createClient();
   const { data, error } = await supabase
     .from('bed_reservations')
-    .select('id, ktx, day, phong_so, giuong, group_name, expected_date, note, status, created_by, fulfilled_worker_id, created_at, updated_at')
+    .select(BED_RESERVATION_COLS)
     .eq('status', 'active')
     .order('expected_date', { ascending: true })
     .order('created_at', { ascending: false });
@@ -166,7 +169,7 @@ export async function createBedReservations(
   const { data, error } = await supabase
     .from('bed_reservations')
     .insert(rows)
-    .select('*');
+    .select(BED_RESERVATION_COLS);
 
   if (error) {
     if (isMissingTableError(error)) {
@@ -320,7 +323,7 @@ export async function findActiveReservationForBed(
   try {
     const { data, error } = await supabase
       .from('bed_reservations')
-      .select('*')
+      .select(BED_RESERVATION_COLS)
       .eq('status', 'active')
       .eq('ktx', slot.ktx.trim())
       .eq('day', slot.day.trim());

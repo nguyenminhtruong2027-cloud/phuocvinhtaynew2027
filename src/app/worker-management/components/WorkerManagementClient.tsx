@@ -20,6 +20,7 @@ import {
   inferDefaultTamTruDocMeta,
 } from '@/lib/tamTruExport';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
+import { AdaptiveActionMenu } from '@/components/ui/AdaptiveActionMenu';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
@@ -2378,12 +2379,9 @@ export function WorkerManagementClient() {
   }, [showColumnPopover]);
 
   useEffect(() => {
-    if (!mobileMoreOpen && !excelMenuOpen && !bulkToolsMenuOpen) return;
+    if (!excelMenuOpen && !bulkToolsMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (mobileMoreOpen && mobileMoreRef.current && !mobileMoreRef.current.contains(target)) {
-        setMobileMoreOpen(false);
-      }
       if (excelMenuOpen && excelMenuRef.current && !excelMenuRef.current.contains(target)) {
         setExcelMenuOpen(false);
       }
@@ -2393,7 +2391,7 @@ export function WorkerManagementClient() {
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, [mobileMoreOpen, excelMenuOpen, bulkToolsMenuOpen]);
+  }, [excelMenuOpen, bulkToolsMenuOpen]);
 
   useEffect(() => {
     let active = true;
@@ -3490,40 +3488,45 @@ export function WorkerManagementClient() {
               )}
             </button>
 
-            {mobileMoreOpen && (
-              <div className="absolute right-0 top-full mt-2 w-60 bg-surf border border-bdr2 rounded-2xl shadow-2xl z-50 py-1.5 overflow-hidden">
+            <AdaptiveActionMenu
+              open={mobileMoreOpen}
+              onClose={() => setMobileMoreOpen(false)}
+              anchorRef={mobileMoreRef}
+              title="Thao tác Quản lý Công nhân"
+              width={256}
+            >
                 {(isAdmin || (currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
                   <button
                     type="button"
                     onClick={() => { setMobileMoreOpen(false); setShowQuickReentry(true); }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                   >
-                    <RotateCcw size={15} className="text-ok" />
+                    <RotateCcw size={15} className="text-ok shrink-0" />
                     <span>Tái nhập KTX (CN cũ)</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => { setMobileMoreOpen(false); setShowImport(true); }}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                 >
-                  <Upload size={15} className="text-lnk" />
+                  <Upload size={15} className="text-lnk shrink-0" />
                   <span>Nhập từ Excel</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => { setMobileMoreOpen(false); handleExport(); }}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                 >
-                  <Download size={15} className="text-lnk" />
+                  <Download size={15} className="text-lnk shrink-0" />
                   <span>Xuất Excel</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => { setMobileMoreOpen(false); setShowTamTruExport(true); }}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                 >
-                  <FileCheck size={15} className="text-ok" />
+                  <FileCheck size={15} className="text-ok shrink-0" />
                   <span>Xuất danh sách Tạm Trú</span>
                 </button>
                 <button
@@ -3532,18 +3535,18 @@ export function WorkerManagementClient() {
                     setMobileMoreOpen(false);
                     setTamTruBatchState({ open: true, targetIds: Array.from(selectedIds), initialTab: 'reconcile' });
                   }}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-ok hover:bg-okbg/40 text-left cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-ok hover:bg-okbg/40 text-left cursor-pointer"
                 >
-                  <CheckCircle2 size={15} className="text-ok" />
+                  <CheckCircle2 size={15} className="text-ok shrink-0" />
                   <span>Cập nhật Tạm Trú (Nạp file)</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => { setMobileMoreOpen(false); setShowAddressStandardize(true); }}
-                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                 >
                   <span className="flex items-center gap-2.5">
-                    <MapPin size={15} className="text-wn" />
+                    <MapPin size={15} className="text-wn shrink-0" />
                     <span>Chuẩn hóa địa chỉ 2025</span>
                   </span>
                   {addressNeedsReviewCount > 0 && (
@@ -3556,10 +3559,10 @@ export function WorkerManagementClient() {
                   <button
                     type="button"
                     onClick={() => { setMobileMoreOpen(false); setShowBulkAssignKtx(true); }}
-                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                   >
                     <span className="flex items-center gap-2.5">
-                      <Building2 size={15} className="text-lnk" />
+                      <Building2 size={15} className="text-lnk shrink-0" />
                       <span>Gán KTX hàng loạt</span>
                     </span>
                     {noKtxCount > 0 && (
@@ -3574,9 +3577,9 @@ export function WorkerManagementClient() {
                   <button
                     type="button"
                     onClick={() => { setMobileMoreOpen(false); setShowBulkDeleteFilter(true); }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer"
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer"
                   >
-                    <Filter size={15} />
+                    <Filter size={15} className="shrink-0" />
                     <span>Xóa theo bộ lọc</span>
                   </button>
                 )}
@@ -3584,14 +3587,13 @@ export function WorkerManagementClient() {
                   <button
                     type="button"
                     onClick={() => { setMobileMoreOpen(false); setShowDeleteAll(true); }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-bold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer"
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-bold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer"
                   >
-                    <Trash2 size={15} />
+                    <Trash2 size={15} className="shrink-0" />
                     <span>Xóa tất cả hồ sơ</span>
                   </button>
                 )}
-              </div>
-            )}
+            </AdaptiveActionMenu>
           </div>
 
           {/* ── Desktop Action Buttons (lg+): Clean 3-Control Architecture ── */}

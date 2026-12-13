@@ -113,13 +113,16 @@ export function formatTicketCodeClient(): string {
   return `BT-${dd}${mm}-${rand}`;
 }
 
+const MAINTENANCE_TICKET_COLS =
+  'id, ticket_code, ktx, day, phong_so, category, priority, description, reporter_name, reporter_phone, source, status, assigned_to_id, assigned_to_name, started_at, resolved_by_id, resolved_by_name, resolved_at, resolution_note, created_at, updated_at';
+
 export async function fetchMaintenanceTickets(opts?: {
   activeOnly?: boolean;
 }): Promise<{ tickets: MaintenanceTicket[]; tableMissing: boolean }> {
   const supabase = createClient();
   let query = supabase
     .from('maintenance_tickets')
-    .select('id, ticket_code, ktx, day, phong_so, category, priority, description, reporter_name, reporter_phone, source, status, assigned_to_id, assigned_to_name, started_at, resolved_by_id, resolved_by_name, resolved_at, resolution_note, created_at, updated_at')
+    .select(MAINTENANCE_TICKET_COLS)
     .order('created_at', { ascending: false })
     .limit(1000);
 
@@ -319,7 +322,7 @@ export async function createInternalMaintenanceTicket(input: {
       source: 'internal',
       status: 'open',
     })
-    .select('*')
+    .select(MAINTENANCE_TICKET_COLS)
     .single();
 
   if (error) {
@@ -345,7 +348,7 @@ export async function acceptMaintenanceTicket(
       updated_at: nowIso,
     })
     .eq('id', ticketId)
-    .select('*')
+    .select(MAINTENANCE_TICKET_COLS)
     .single();
 
   if (error) throw new Error(error.message || 'Không thể tiếp nhận phiếu.');
@@ -371,7 +374,7 @@ export async function resolveMaintenanceTicket(
       updated_at: nowIso,
     })
     .eq('id', ticketId)
-    .select('*')
+    .select(MAINTENANCE_TICKET_COLS)
     .single();
 
   if (error) throw new Error(error.message || 'Không thể hoàn thành phiếu.');
@@ -391,7 +394,7 @@ export async function reopenMaintenanceTicket(ticketId: string): Promise<Mainten
       updated_at: nowIso,
     })
     .eq('id', ticketId)
-    .select('*')
+    .select(MAINTENANCE_TICKET_COLS)
     .single();
 
   if (error) throw new Error(error.message || 'Không thể mở lại phiếu.');

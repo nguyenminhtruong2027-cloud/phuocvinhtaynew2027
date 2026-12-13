@@ -293,6 +293,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const [refreshing, setRefreshing] = useState(false);
   const supabase = useMemo(() => createClient(), []);
   const workerMetaByIdRef = useRef<Map<string, Worker>>(new Map());
+  const workersRef = useRef<Worker[]>([]);
   const lastFetchedAtRef = useRef<number>(0);
   const fetchSeqRef = useRef<number>(0);
   const recentlyDeletedIdsRef = useRef<Map<string, number>>(new Map());
@@ -311,10 +312,16 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const persistWorkersSnapshot = useCallback((rows: Worker[]) => {
+    workersRef.current = rows;
     trackMaxUpdatedAt(rows);
     setKnownWorkersForStructure(rows);
     setCachedData(CACHE_KEYS.WORKERS_LIST, rows, { persist: true });
   }, [trackMaxUpdatedAt]);
+
+  /** Invalidate downstream domains (beds, dashboard, structure) WITHOUT wiping our freshly updated WORKERS_LIST snapshot. */
+  const invalidateWorkersDownstream = useCallback(() => {
+    invalidateDomainCaches('workers', { preserveKeys: [CACHE_KEYS.WORKERS_LIST] });
+  }, []);
 
   const pruneRecentlyDeleted = useCallback(() => {
     const now = Date.now();
@@ -368,8 +375,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       }
       return next.length === prev.length ? prev : next;
     });
-    invalidateDomainCaches('workers');
-  }, [persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const fetchWorkers = useCallback(async (isRefresh = false) => {
     const seq = ++fetchSeqRef.current;
@@ -385,10 +392,16 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
           ? WORKER_LIST_COLUMNS_EXTENDED
           : WORKER_LIST_COLUMNS_BASE;
 
-        const runSelect = (cols: string) =>
-          includeCount
-            ? supabase.from('workers').select(cols, { count: 'exact' }).order('id', { ascending: true }).range(from, to)
-            : supabase.from('workers').select(cols).order('id', { ascending: true }).range(from, to);
+        // Server-side active-resident filter so historical checked-out rows never bloat egress or RAM
+        const runSelect = (cols: string) => {
+          const base = includeCount
+            ? supabase.from('workers').select(cols, { count: 'exact' })
+            : supabase.from('workers').select(cols);
+          return base
+            .or('ngay_ra_ktx.is.null,ngay_ra_ktx.eq.')
+            .order('id', { ascending: true })
+            .range(from, to);
+        };
 
         let res = await runSelect(selectCols);
         let rowsData: Record<string, unknown>[] = ((res.data ?? []) as unknown as Record<string, unknown>[]);
@@ -574,6 +587,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     setCacheUserScope(currentUser?.id || null);
     if (!shouldLoadWorkers) {
       workerMetaByIdRef.current.clear();
+      workersRef.current = [];
       hasWarmHydratedRef.current = false;
       maxUpdatedAtRef.current = '';
       setWorkers([]);
@@ -584,6 +598,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     const applyWarmList = (warmWorkers: Worker[]) => {
       hasWarmHydratedRef.current = true;
+      workersRef.current = warmWorkers;
       const warmMap = new Map<string, Worker>();
       warmWorkers.forEach(w => {
         if (w.id) warmMap.set(w.id, w);
@@ -704,7 +719,18 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
+    let deferredOverflowWhileHidden = false;
+
     const scheduleFlush = () => {
+      // Pause React state churn & serialization while tab is hidden; coalesce into delta sync or instant flush on focus
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        if (pendingUpserts.size + pendingDeletes.size > 60) {
+          pendingUpserts.clear();
+          pendingDeletes.clear();
+          deferredOverflowWhileHidden = true;
+        }
+        return;
+      }
       const totalQueued = pendingUpserts.size + pendingDeletes.size;
       const delayMs = totalQueued > 15 ? 1200 : 350;
       if (flushTimer) clearTimeout(flushTimer);
@@ -729,11 +755,17 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     });
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAtRef.current > 45_000) {
+      if (document.visibilityState !== 'visible') return;
+      if (deferredOverflowWhileHidden || Date.now() - lastFetchedAtRef.current > 45_000) {
+        deferredOverflowWhileHidden = false;
+        pendingUpserts.clear();
+        pendingDeletes.clear();
         void (async () => {
           const deltaOk = await fetchWorkersDelta();
           if (!deltaOk) await fetchWorkers(true);
         })();
+      } else if (pendingUpserts.size > 0 || pendingDeletes.size > 0) {
+        flushRealtimeQueue();
       }
     };
     const handleExternalDeleted = (e: Event) => {
@@ -785,9 +817,22 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       if (!atomicRes.ok) {
         throw new Error(atomicRes.error || 'Không thể thêm công nhân.');
       }
-      // Best-effort persist native 2025 address columns if supported and atomic RPC didn't include them
+      // Skip redundant 2nd DB round-trip when save_worker_atomic v2 already persisted 2025 address columns natively
       let latestUpdatedAt: string | undefined;
-      if (supportsAddress2025SchemaRef.current && (worker.hoKhauMoi || worker.queQuanMoi || worker.diaChiStatus)) {
+      const atomicWorkerRow = atomicRes.worker;
+      const hasAnyAddr2025 = Boolean(
+        (worker.hoKhauMoi || '').trim() ||
+        (worker.queQuanMoi || '').trim() ||
+        (worker.diaChiStatus || '').trim()
+      );
+      const atomicPersistedAddr2025 = Boolean(
+        atomicWorkerRow &&
+        'ho_khau_moi' in atomicWorkerRow &&
+        String(atomicWorkerRow.ho_khau_moi ?? '') === String(worker.hoKhauMoi ?? '') &&
+        String(atomicWorkerRow.que_quan_moi ?? '') === String(worker.queQuanMoi ?? '') &&
+        String(atomicWorkerRow.dia_chi_status ?? '') === String(worker.diaChiStatus ?? '')
+      );
+      if (supportsAddress2025SchemaRef.current && hasAnyAddr2025 && !atomicPersistedAddr2025) {
         const { data: addrUpdated, error: addrErr } = await supabase
           .from('workers')
           .update({
@@ -817,13 +862,14 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
           latestUpdatedAt = String(addrUpdated.updated_at);
         }
       }
-      const savedWorker: Worker = atomicRes.worker
+      const mappedAtomic = atomicWorkerRow ? dbRowToWorker(atomicWorkerRow) : null;
+      const savedWorker: Worker = mappedAtomic
         ? {
-            ...dbRowToWorker(atomicRes.worker),
-            hoKhauMoi: worker.hoKhauMoi || dbRowToWorker(atomicRes.worker).hoKhauMoi || '',
-            queQuanMoi: worker.queQuanMoi || dbRowToWorker(atomicRes.worker).queQuanMoi || '',
-            diaChiStatus: worker.diaChiStatus || dbRowToWorker(atomicRes.worker).diaChiStatus,
-            updatedAt: latestUpdatedAt || dbRowToWorker(atomicRes.worker).updatedAt,
+            ...mappedAtomic,
+            hoKhauMoi: worker.hoKhauMoi || mappedAtomic.hoKhauMoi || '',
+            queQuanMoi: worker.queQuanMoi || mappedAtomic.queQuanMoi || '',
+            diaChiStatus: worker.diaChiStatus || mappedAtomic.diaChiStatus,
+            updatedAt: latestUpdatedAt || mappedAtomic.updatedAt,
           }
         : {
             ...worker,
@@ -840,7 +886,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         persistWorkersSnapshot(next);
         return next;
       });
-      invalidateDomainCaches('workers');
+      invalidateWorkersDownstream();
       return;
     }
 
@@ -895,15 +941,15 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       persistWorkersSnapshot(next);
       return next;
     });
-    invalidateDomainCaches('workers');
-  }, [supabase, persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [supabase, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const updateWorker = useCallback(async (worker: Worker) => {
     if (isWorkerTombstoned(worker.id, worker.createdAt)) {
       markWorkersDeleted([worker.id]);
       throw new Error('Hồ sơ công nhân này đã bị xóa khỏi hệ thống ở phiên khác, không thể ghi đè khôi phục.');
     }
-    const prevWorker = workerMetaByIdRef.current.get(worker.id) || workers.find(w => w.id === worker.id);
+    const prevWorker = workerMetaByIdRef.current.get(worker.id) || workersRef.current.find(w => w.id === worker.id);
     const fullRow = workerToDbRow(worker, {
       embedAddressInNote: !supportsAddress2025SchemaRef.current,
     });
@@ -919,8 +965,21 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         }
         throw new Error(atomicRes.error || 'Không thể cập nhật hồ sơ công nhân.');
       }
+      // Only perform a secondary update if 2025 address fields actually changed AND save_worker_atomic v2 didn't persist them natively
       let latestUpdatedAt: string | undefined;
-      if (supportsAddress2025SchemaRef.current && (worker.hoKhauMoi !== undefined || worker.queQuanMoi !== undefined || worker.diaChiStatus !== undefined)) {
+      const atomicWorkerRow = atomicRes.worker;
+      const addr2025Changed =
+        (worker.hoKhauMoi ?? '') !== (prevWorker?.hoKhauMoi ?? '') ||
+        (worker.queQuanMoi ?? '') !== (prevWorker?.queQuanMoi ?? '') ||
+        (worker.diaChiStatus ?? '') !== (prevWorker?.diaChiStatus ?? '');
+      const atomicPersistedAddr2025 = Boolean(
+        atomicWorkerRow &&
+        'ho_khau_moi' in atomicWorkerRow &&
+        String(atomicWorkerRow.ho_khau_moi ?? '') === String(worker.hoKhauMoi ?? '') &&
+        String(atomicWorkerRow.que_quan_moi ?? '') === String(worker.queQuanMoi ?? '') &&
+        String(atomicWorkerRow.dia_chi_status ?? '') === String(worker.diaChiStatus ?? '')
+      );
+      if (supportsAddress2025SchemaRef.current && addr2025Changed && !atomicPersistedAddr2025) {
         const { data: addrUpdated, error: addrErr } = await supabase
           .from('workers')
           .update({
@@ -950,13 +1009,14 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
           latestUpdatedAt = String(addrUpdated.updated_at);
         }
       }
-      const updatedWorker: Worker = atomicRes.worker
+      const mappedAtomic = atomicWorkerRow ? dbRowToWorker(atomicWorkerRow) : null;
+      const updatedWorker: Worker = mappedAtomic
         ? {
-            ...dbRowToWorker(atomicRes.worker),
-            hoKhauMoi: worker.hoKhauMoi ?? dbRowToWorker(atomicRes.worker).hoKhauMoi ?? '',
-            queQuanMoi: worker.queQuanMoi ?? dbRowToWorker(atomicRes.worker).queQuanMoi ?? '',
-            diaChiStatus: worker.diaChiStatus ?? dbRowToWorker(atomicRes.worker).diaChiStatus,
-            updatedAt: latestUpdatedAt || dbRowToWorker(atomicRes.worker).updatedAt,
+            ...mappedAtomic,
+            hoKhauMoi: worker.hoKhauMoi ?? mappedAtomic.hoKhauMoi ?? '',
+            queQuanMoi: worker.queQuanMoi ?? mappedAtomic.queQuanMoi ?? '',
+            diaChiStatus: worker.diaChiStatus ?? mappedAtomic.diaChiStatus,
+            updatedAt: latestUpdatedAt || mappedAtomic.updatedAt,
           }
         : {
             ...prevWorker,
@@ -970,7 +1030,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         persistWorkersSnapshot(next);
         return next;
       });
-      invalidateDomainCaches('workers');
+      invalidateWorkersDownstream();
       return;
     }
 
@@ -1026,12 +1086,12 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       persistWorkersSnapshot(next);
       return next;
     });
-    invalidateDomainCaches('workers');
-  }, [workers, supabase, markWorkersDeleted, persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [supabase, markWorkersDeleted, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const deleteWorker = useCallback(async (id: string) => {
     const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
-    const workerToDelete = workerMetaByIdRef.current.get(id) || workers.find(w => w.id === id);
+    const workerToDelete = workerMetaByIdRef.current.get(id) || workersRef.current.find(w => w.id === id);
     if (workerToDelete) {
       preserveDeletedWorkerEntries([workerToDelete]);
     }
@@ -1104,14 +1164,15 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error(integrity.message);
     }
     markWorkersDeleted([id]);
-  }, [workers, supabase, markWorkersDeleted, currentUser]);
+  }, [supabase, markWorkersDeleted, currentUser]);
 
   const deleteWorkers = useCallback(async (ids: string[]) => {
     if (ids.length === 0) return;
     const now = new Date().toISOString();
     const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
+    const currentWorkers = workersRef.current;
     const workersToDelete = ids
-      .map(id => workerMetaByIdRef.current.get(id) || workers.find(wk => wk.id === id))
+      .map(id => workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id))
       .filter((w): w is Worker => Boolean(w));
     if (workersToDelete.length > 0) {
       preserveDeletedWorkerEntries(workersToDelete);
@@ -1139,7 +1200,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
 
     const logRows = ids.map(id => {
-      const w = workerMetaByIdRef.current.get(id) || workers.find(wk => wk.id === id);
+      const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
       return {
         worker_id: id,
         ho_va_ten: w?.hoVaTen || null,
@@ -1179,7 +1240,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     const verifiedDeletedIds = deletedSet.size > 0 ? Array.from(deletedSet) : ids;
     await releaseBedsForWorkers(supabase, verifiedDeletedIds);
     const targetPayloads = verifiedDeletedIds.map(id => {
-      const w = workerMetaByIdRef.current.get(id) || workers.find(wk => wk.id === id);
+      const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
       return {
         id,
         hoVaTen: w?.hoVaTen,
@@ -1202,17 +1263,19 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error(integrity.message);
     }
     markWorkersDeleted(verifiedDeletedIds);
-  }, [workers, supabase, markWorkersDeleted, currentUser]);
+  }, [supabase, markWorkersDeleted, currentUser]);
 
   const deleteAllWorkers = useCallback(async () => {
     const now = new Date().toISOString();
     const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
-    if (workers && workers.length > 0) {
-      preserveDeletedWorkerEntries(workers);
+    const currentWorkers = workersRef.current;
+    if (currentWorkers && currentWorkers.length > 0) {
+      preserveDeletedWorkerEntries(currentWorkers);
     }
-    const ids = (workers || []).map(w => w?.id).filter(Boolean) as string[];
+    const ids = (currentWorkers || []).map(w => w?.id).filter(Boolean) as string[];
     if (ids.length === 0) {
       await releaseAllOccupiedBeds(supabase);
+      workersRef.current = [];
       setWorkers([]);
       invalidateDomainCaches('workers');
       return;
@@ -1242,7 +1305,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     const LOG_BATCH = 200;
     for (let i = 0; i < ids.length; i += LOG_BATCH) {
       const batch = ids.slice(i, i + LOG_BATCH).map(id => {
-        const w = workers.find(wk => wk.id === id);
+        const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
         return {
           worker_id: id,
           ho_va_ten: w?.hoVaTen || null,
@@ -1273,7 +1336,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
 
     await releaseAllOccupiedBeds(supabase);
     const targetPayloads = ids.map(id => {
-      const w = workers.find(wk => wk.id === id);
+      const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
       return {
         id,
         hoVaTen: w?.hoVaTen,
@@ -1296,10 +1359,11 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error(integrity.message);
     }
     markWorkersDeleted(ids);
-  }, [workers, supabase, markWorkersDeleted, currentUser]);
+  }, [supabase, markWorkersDeleted, currentUser]);
 
   const importWorkers = useCallback(async (rows: Worker[]) => {
     if (rows.length === 0) return;
+    const currentWorkers = workersRef.current;
     // Block stale sessions/imports from resurrecting worker_ids with a WORKER_HARD_DELETE tombstone
     const tombstones = await fetchAuthoritativeDeletedTombstones(supabase, 72);
     const safeRows = rows.filter(r => !r.id || !isWorkerTombstoned(r.id, r.createdAt, tombstones));
@@ -1312,7 +1376,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     // so the manager gets exact offending names/CCCDs instead of a generic 500-row batch failure.
     const normalizeCccdDigits = (val?: string) => String(val || '').replace(/\D/g, '');
     const existingByCccd = new Map<string, Worker>();
-    workers.forEach(w => {
+    currentWorkers.forEach(w => {
       const digits = normalizeCccdDigits(w.cccd);
       if (digits.length >= 9) existingByCccd.set(digits, w);
     });
@@ -1339,7 +1403,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error(`Phát hiện ${duplicateErrors.length} hồ sơ trùng số CCCD đang lưu trú: ${sample}${extra}. Vui lòng xử lý trước khi nhập.`);
     }
 
-    let nextStt = workers.length > 0 ? Math.max(...workers.map(w => w.stt || 0)) : 0;
+    let nextStt = currentWorkers.length > 0 ? Math.max(...currentWorkers.map(w => w.stt || 0)) : 0;
     const rowsWithStt = safeRows.map(r => {
       if (r.stt && r.stt > 0) return r;
       nextStt += 1;
@@ -1347,7 +1411,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     });
 
     // Track which IDs are brand-new so we also record them in worker_entry_log
-    const existingIds = new Set(workers.map(w => w.id));
+    const existingIds = new Set(currentWorkers.map(w => w.id));
     const dbRows = rowsWithStt.map(w => {
       const row = workerToDbRow(w);
       if (!row.id) row.id = generateWorkerId();
@@ -1407,7 +1471,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    if (safeRows.some(r => (r.giuong || '').trim() !== '' || workers.some(existing => existing.id === r.id))) {
+    if (safeRows.some(r => (r.giuong || '').trim() !== '' || existingIds.has(r.id))) {
       try {
         await reconcileBedsWithWorkers(supabase, { isAdmin, canWriteBlock });
       } catch (syncErr) {
@@ -1416,7 +1480,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
     invalidateDomainCaches('workers');
     await fetchWorkers(true);
-  }, [workers, fetchWorkers, supabase, isAdmin, canWriteBlock]);
+  }, [fetchWorkers, supabase, isAdmin, canWriteBlock]);
 
   const updateTamTruStatus = useCallback(async (id: string, status: 'registered' | 'unregistered') => {
     const { error } = await supabase
@@ -1435,8 +1499,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       persistWorkersSnapshot(next);
       return next;
     });
-    invalidateDomainCaches('workers');
-  }, [supabase, persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [supabase, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const updateTamTruDetails = useCallback(async (
     id: string,
@@ -1494,8 +1558,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       persistWorkersSnapshot(next);
       return next;
     });
-    invalidateDomainCaches('workers');
-  }, [supabase, persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [supabase, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const bulkUpdateKtx = useCallback(async (ids: string[], ktxValue: string) => {
     if (ids.length === 0) return;
@@ -1527,8 +1591,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       persistWorkersSnapshot(next);
       return next;
     });
-    invalidateDomainCaches('workers');
-  }, [supabase, persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [supabase, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const bulkUpdateWorkers = useCallback(async (
     ids: string[],
@@ -1626,8 +1690,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       persistWorkersSnapshot(next);
       return next;
     });
-    invalidateDomainCaches('workers');
-  }, [supabase, persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [supabase, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const bulkUpdateAddresses = useCallback(async (
     updates: Array<{
@@ -1646,7 +1710,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       const slice = updates.slice(i, i + WAVE);
       await Promise.all(
         slice.map(async item => {
-          const existing = workerMetaByIdRef.current.get(item.id) || workers.find(w => w.id === item.id);
+          const existing = workerMetaByIdRef.current.get(item.id) || workersRef.current.find(w => w.id === item.id);
           if (supportsAddress2025SchemaRef.current) {
             const { error } = await supabase
               .from('workers')
@@ -1693,8 +1757,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       persistWorkersSnapshot(next);
       return next;
     });
-    invalidateDomainCaches('workers');
-  }, [supabase, workers, persistWorkersSnapshot]);
+    invalidateWorkersDownstream();
+  }, [supabase, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
   const contextValue = useMemo<WorkerContextValue>(() => ({
     workers,

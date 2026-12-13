@@ -246,7 +246,7 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
       action,
       detail,
     };
-    setLogs(prev => [entry, ...prev]);
+    setLogs(prev => [entry, ...prev].slice(0, 600));
     setTotalLogCount(prev => prev + 1);
     try {
       const { error } = await supabase.from('audit_logs').insert({

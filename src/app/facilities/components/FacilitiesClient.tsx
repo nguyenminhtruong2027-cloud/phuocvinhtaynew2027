@@ -16,6 +16,7 @@ import {
   Copy, Table2, Save, CornerDownLeft, ArrowUpDown,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
+import { AdaptiveActionMenu } from '@/components/ui/AdaptiveActionMenu';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import Sync3DBlueprintModal from './Sync3DBlueprintModal';
 import BulkEquipmentModal, { EquipmentNumericField } from './BulkEquipmentModal';
@@ -926,17 +927,6 @@ export default function FacilitiesClient() {
   const suppressRealtimeUntilRef = useRef<number>(0);
   const isEditingAnyRef = useRef<boolean>(false);
   isEditingAnyRef.current = Boolean(editingId) || quickEditMode;
-
-  useEffect(() => {
-    if (!toolsMenuOpen) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
-        setToolsMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [toolsMenuOpen]);
 
   const supabase = createClient();
 
@@ -3376,15 +3366,20 @@ export default function FacilitiesClient() {
               <ChevronDown size={14} className={`text-mu transition-transform ${toolsMenuOpen ? 'rotate-180' : ''}`} />
             </button>
 
-            {toolsMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-bdr2 bg-surf shadow-xl py-1.5 z-50">
+            <AdaptiveActionMenu
+              open={toolsMenuOpen}
+              onClose={() => setToolsMenuOpen(false)}
+              anchorRef={toolsMenuRef}
+              title="Công cụ Cơ sở vật chất"
+              width={256}
+            >
                 {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && rows.length > 0 && (
                   <>
                     <button
                       type="button"
                       onClick={() => { setToolsMenuOpen(false); setShowBulkEquipmentModal(true); }}
                       disabled={bulkUpdating}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
                     >
                       <Layers size={14} className="text-lnk shrink-0" />
                       <span>Áp định mức thiết bị hàng loạt</span>
@@ -3393,7 +3388,7 @@ export default function FacilitiesClient() {
                       type="button"
                       onClick={() => { setToolsMenuOpen(false); openRenumberModal(filterDay || undefined, false); }}
                       disabled={renumbering}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
                     >
                       <ListOrdered size={14} className="text-pri shrink-0" />
                       <span>Đổi tên / Đánh số phòng</span>
@@ -3404,7 +3399,7 @@ export default function FacilitiesClient() {
                   <button
                     type="button"
                     onClick={() => { setToolsMenuOpen(false); setShowSync3DModal(true); }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                   >
                     <Box size={14} className="text-pri shrink-0" />
                     <span>Đồng bộ khung chuẩn 3D</span>
@@ -3417,7 +3412,7 @@ export default function FacilitiesClient() {
                   type="button"
                   onClick={() => { setToolsMenuOpen(false); handleExportExcel(); }}
                   disabled={sortedRows.length === 0}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
                 >
                   <Download size={14} className="text-lnk shrink-0" />
                   <span>Xuất danh mục Excel</span>
@@ -3428,7 +3423,7 @@ export default function FacilitiesClient() {
                       type="button"
                       onClick={() => { setToolsMenuOpen(false); fileInputRef.current?.click(); }}
                       disabled={importing}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer disabled:opacity-50"
                     >
                       <Upload size={14} className="text-ok shrink-0" />
                       <span>Import từ Excel</span>
@@ -3436,7 +3431,7 @@ export default function FacilitiesClient() {
                     <button
                       type="button"
                       onClick={() => { setToolsMenuOpen(false); handleDownloadTemplate(); }}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                     >
                       <FileSpreadsheet size={14} className="text-ok shrink-0" />
                       <span>Tải file Excel mẫu chuẩn</span>
@@ -3451,15 +3446,14 @@ export default function FacilitiesClient() {
                       type="button"
                       onClick={() => { setToolsMenuOpen(false); handleRequestDeleteAll(); }}
                       disabled={sortedRows.length === 0 || deleting}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-bold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer disabled:opacity-50"
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-bold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer disabled:opacity-50"
                     >
                       <Trash2 size={14} className="shrink-0" />
                       <span>{hasActiveFilters ? 'Xóa phòng theo bộ lọc' : 'Xóa tất cả danh mục'}</span>
                     </button>
                   </>
                 )}
-              </div>
-            )}
+            </AdaptiveActionMenu>
           </div>
 
           {(isAdmin || (!isTechnician && currentUser?.assignedBlocks && currentUser.assignedBlocks.length > 0)) && (
