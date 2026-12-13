@@ -23,6 +23,7 @@ import {
   inferDefaultTamTruDocMeta,
   summarizeTamTruValidation,
 } from '@/lib/tamTruExport';
+import { useOperations } from '@/context/OperationsContext';
 
 interface Props {
   workers: Worker[];
@@ -50,57 +51,62 @@ const TEMPLATES: Array<{
   },
 ];
 
-const SCOPES: Array<{
+function buildScopes(overdueDays: number): Array<{
   id: TamTruExportScope;
   label: string;
   desc: string;
   tone: 'warning' | 'danger' | 'info' | 'neutral';
-}> = [
-  {
-    id: 'unregistered',
-    label: 'Chưa đăng ký tạm trú',
-    desc: 'Tất cả công nhân đang lưu trú nhưng chưa hoàn tất khai báo tạm trú',
-    tone: 'warning',
-  },
-  {
-    id: 'overdue',
-    label: 'Quá hạn tạm trú (> 7 ngày)',
-    desc: 'Ưu tiên nộp gấp cho Công an xã các trường hợp vào KTX quá 7 ngày chưa ĐK',
-    tone: 'danger',
-  },
-  {
-    id: 'expiring',
-    label: 'Hết hạn / Sắp hết hạn tạm trú (≤ 15 ngày)',
-    desc: 'Danh sách công nhân đã ĐK nhưng sắp đến hạn gia hạn tạm trú',
-    tone: 'danger',
-  },
-  {
-    id: 'today',
-    label: 'Công nhân vào mới hôm nay',
-    desc: 'Danh sách tiếp nhận trong ngày để khai báo lưu trú / tạm trú định kỳ hàng ngày',
-    tone: 'info',
-  },
-  {
-    id: 'all',
-    label: 'Toàn bộ công nhân đang lưu trú',
-    desc: 'Xuất đầy đủ danh sách nhân khẩu lưu trú hiện tại để đối chiếu định kỳ',
-    tone: 'neutral',
-  },
-];
+}> {
+  return [
+    {
+      id: 'unregistered',
+      label: 'Chưa đăng ký tạm trú',
+      desc: 'Tất cả công nhân đang lưu trú nhưng chưa hoàn tất khai báo tạm trú',
+      tone: 'warning',
+    },
+    {
+      id: 'overdue',
+      label: `Quá hạn tạm trú (> ${overdueDays} ngày)`,
+      desc: `Ưu tiên nộp gấp cho Công an xã các trường hợp vào KTX quá ${overdueDays} ngày chưa ĐK`,
+      tone: 'danger',
+    },
+    {
+      id: 'expiring',
+      label: 'Hết hạn / Sắp hết hạn tạm trú (≤ 15 ngày)',
+      desc: 'Danh sách công nhân đã ĐK nhưng sắp đến hạn gia hạn tạm trú',
+      tone: 'danger',
+    },
+    {
+      id: 'today',
+      label: 'Công nhân vào mới hôm nay',
+      desc: 'Danh sách tiếp nhận trong ngày để khai báo lưu trú / tạm trú định kỳ hàng ngày',
+      tone: 'info',
+    },
+    {
+      id: 'all',
+      label: 'Toàn bộ công nhân đang lưu trú',
+      desc: 'Xuất đầy đủ danh sách nhân khẩu lưu trú hiện tại để đối chiếu định kỳ',
+      tone: 'neutral',
+    },
+  ];
+}
 
 export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props) {
+  const { policy } = useOperations();
+  const overdueDays = policy.tamTruOverdueDays;
+  const scopes = useMemo(() => buildScopes(overdueDays), [overdueDays]);
   const [template, setTemplate] = useState<TamTruExportTemplate>('ct01');
   const [scope, setScope] = useState<TamTruExportScope>('unregistered');
 
   const scopedLists = useMemo(() => {
     return {
-      unregistered: filterWorkersForTamTru(workers, 'unregistered', ktxFilter),
-      overdue: filterWorkersForTamTru(workers, 'overdue', ktxFilter),
-      expiring: filterWorkersForTamTru(workers, 'expiring', ktxFilter),
-      today: filterWorkersForTamTru(workers, 'today', ktxFilter),
-      all: filterWorkersForTamTru(workers, 'all', ktxFilter),
+      unregistered: filterWorkersForTamTru(workers, 'unregistered', ktxFilter, overdueDays),
+      overdue: filterWorkersForTamTru(workers, 'overdue', ktxFilter, overdueDays),
+      expiring: filterWorkersForTamTru(workers, 'expiring', ktxFilter, overdueDays),
+      today: filterWorkersForTamTru(workers, 'today', ktxFilter, overdueDays),
+      all: filterWorkersForTamTru(workers, 'all', ktxFilter, overdueDays),
     };
-  }, [workers, ktxFilter]);
+  }, [workers, ktxFilter, overdueDays]);
 
   const selectedList = scopedLists[scope];
   const selectedCount = selectedList.length;
@@ -235,7 +241,7 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
               2. Chọn nhóm công nhân cần xuất
             </p>
             <div className="space-y-2">
-              {SCOPES.map(item => {
+              {scopes.map(item => {
                 const active = scope === item.id;
                 const c = scopedLists[item.id].length;
                 return (

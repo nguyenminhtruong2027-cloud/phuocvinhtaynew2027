@@ -24,6 +24,7 @@ import { loadOperationalPolicy } from '@/lib/operationalConfig';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
 import { createClient } from '@/lib/supabase/client';
+import { useOperations } from '@/context/OperationsContext';
 
 type HygieneTab =
   | 'dup_cccd'
@@ -310,7 +311,9 @@ export default function DataHygieneModal({
   canWriteBlock,
   isAdmin,
 }: Props) {
-  const summary = useMemo(() => analyzeWorkerHygiene(workers), [workers]);
+  const { policy } = useOperations();
+  const overdueDays = policy.tamTruOverdueDays;
+  const summary = useMemo(() => analyzeWorkerHygiene(workers, overdueDays), [workers, overdueDays]);
   const [tab, setTab] = useState<HygieneTab>(() => {
     if (summary.dupCccd.length > 0) return 'dup_cccd';
     if (summary.genderMismatches.length > 0) return 'gender_mismatch';
@@ -523,7 +526,7 @@ export default function DataHygieneModal({
         {tab === 'overdue_tamtru' && authorizedOverdueIds.length > 0 && (
           <div className="px-5 py-2.5 bg-okbg/25 border-b border-bdr flex flex-wrap items-center justify-between gap-2 shrink-0">
             <span className="text-xs text-tx font-medium">
-              Có <strong className="font-tabular text-wn">{authorizedOverdueIds.length}</strong> công nhân quá 7 ngày chưa đánh dấu Đã ĐK tạm trú trong phạm vi quyền của bạn.
+              Có <strong className="font-tabular text-wn">{authorizedOverdueIds.length}</strong> công nhân quá {overdueDays} ngày chưa đánh dấu Đã ĐK tạm trú trong phạm vi quyền của bạn.
             </span>
             <button
               type="button"

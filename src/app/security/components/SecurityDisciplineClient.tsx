@@ -36,7 +36,7 @@ import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
-import { Worker } from '@/data/workers';
+import { Worker, isActiveResident } from '@/data/workers';
 import { exportToExcel } from '@/lib/exportExcel';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
@@ -117,7 +117,7 @@ const EMPTY_DISC_FORM = () => ({
 
 export default function SecurityDisciplineClient() {
   const searchParams = useSearchParams();
-  const { currentUser, isAdmin, isTechnician } = useAuth();
+  const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
   const { workers } = useWorkers();
   const { selectedKtxScope } = useOperations();
@@ -219,16 +219,17 @@ export default function SecurityDisciplineClient() {
     banned_until: '',
   });
 
-  const activeWorkers = useMemo(
-    () =>
-      workers.filter(
-        w =>
-          !w.ngayRaKTX &&
-          !w.ghiChu?.includes('[Đã Check-out') &&
-          !w.ghiChu?.includes('[CHECKOUT]')
-      ),
-    [workers]
+  const canManageDisciplineRecord = useCallback(
+    (rec: { day?: string | null; ktx?: string | null }) => {
+      if (isAdmin) return true;
+      const d = (rec.day || '').trim();
+      if (!d) return true;
+      return canWriteBlock(d, (rec.ktx || '').trim() || undefined);
+    },
+    [isAdmin, canWriteBlock]
   );
+
+  const activeWorkers = useMemo(() => workers.filter(isActiveResident), [workers]);
 
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -325,6 +326,10 @@ export default function SecurityDisciplineClient() {
       const targetWorker = workers.find(w => w.id === recordWorkerId);
       if (targetWorker) {
         handledDeepLinkRef.current = linkKey;
+        if (!canManageDisciplineRecord({ day: targetWorker.day, ktx: targetWorker.ktx })) {
+          toast.error(`Bạn chỉ có quyền lập biên bản cho công nhân thuộc dãy phụ trách (${targetWorker.day || 'ngoài phạm vi'}).`);
+          return;
+        }
         setActiveTab('disciplines');
         setEditingRecord(null);
         setWorkerPickerQuery('');
@@ -354,7 +359,7 @@ export default function SecurityDisciplineClient() {
         }
       }
     }
-  }, [searchParams, workers]);
+  }, [searchParams, workers, canManageDisciplineRecord]);
 
   const runGhostScan = useCallback(
     async (threshold = ghostThreshold) => {
@@ -389,13 +394,14 @@ export default function SecurityDisciplineClient() {
     return activeWorkers
       .filter(
         w =>
-          w.hoVaTen.toLowerCase().includes(q) ||
-          (w.maNV || '').toLowerCase().includes(q) ||
-          (w.cccd || '').includes(q) ||
-          (w.phongSo || '').toLowerCase().includes(q)
+          canManageDisciplineRecord({ day: w.day, ktx: w.ktx }) &&
+          (w.hoVaTen.toLowerCase().includes(q) ||
+            (w.maNV || '').toLowerCase().includes(q) ||
+            (w.cccd || '').includes(q) ||
+            (w.phongSo || '').toLowerCase().includes(q))
       )
       .slice(0, 6);
-  }, [workerPickerQuery, activeWorkers]);
+  }, [workerPickerQuery, activeWorkers, canManageDisciplineRecord]);
 
   const pickWorkerForDiscipline = (w: Worker) => {
     setDiscForm(prev => ({
@@ -439,6 +445,10 @@ export default function SecurityDisciplineClient() {
   };
 
   const openEditDisciplineModal = (rec: DisciplineRecord) => {
+    if (!canManageDisciplineRecord(rec)) {
+      toast.error('Bạn chỉ có quyền chỉnh sửa biên bản thuộc dãy nhà được phân công phụ trách.');
+      return;
+    }
     const meta = extractDisciplineMeta(rec);
     setEditingRecord(rec);
     setWorkerPickerQuery('');
@@ -548,7 +558,7 @@ export default function SecurityDisciplineClient() {
           title: `[#${sit.situation.num}] ${compactSummary}`,
           description: sit.situation.text,
           action_taken: sit.article.firstOffensePenalty,
-          alsoBlacklist: Boolean(sit.article.suggestBlacklist),
+          alsoBlacklist: isAdmin && Boolean(sit.article.suggestBlacklist),
         });
         setShowDisciplineModal(true);
         return;
@@ -570,12 +580,12 @@ export default function SecurityDisciplineClient() {
           title: `[#${sit.situation.num}] ${compactSummary}`,
           description: shouldReplaceDesc ? sit.situation.text : prev.description,
           action_taken: sit.article.firstOffensePenalty,
-          alsoBlacklist: sit.article.suggestBlacklist ? true : prev.alsoBlacklist,
+          alsoBlacklist: isAdmin && sit.article.suggestBlacklist ? true : prev.alsoBlacklist,
         };
       });
       setRulePickerQuery('');
     },
-    []
+    [isAdmin]
   );
 
   const liveRepeatAnalysis = useMemo(() => {
@@ -593,7 +603,7 @@ export default function SecurityDisciplineClient() {
       ...prev,
       severity: liveRepeatAnalysis.suggestedSeverity || prev.severity,
       action_taken: liveRepeatAnalysis.suggestedPenalty || prev.action_taken,
-      alsoBlacklist: liveRepeatAnalysis.suggestBlacklist ? true : prev.alsoBlacklist,
+      alsoBlacklist: isAdmin && liveRepeatAnalysis.suggestBlacklist ? true : prev.alsoBlacklist,
     }));
     toast.success('Đã áp dụng khung xử lý tăng nặng theo quy định tái phạm.');
   };
@@ -702,7 +712,16 @@ export default function SecurityDisciplineClient() {
       toast.error('Vui lòng nhập Họ tên công nhân và Tóm tắt vụ việc.');
       return;
     }
-    if (!editingRecord && discForm.alsoBlacklist && !discForm.cccd.trim()) {
+    if (editingRecord && !canManageDisciplineRecord(editingRecord)) {
+      toast.error('Bạn không có quyền chỉnh sửa biên bản thuộc dãy ngoài phạm vi phụ trách.');
+      return;
+    }
+    if (!canManageDisciplineRecord({ day: discForm.day, ktx: discForm.ktx })) {
+      toast.error(`Bạn chỉ có quyền lập biên bản cho dãy nhà được phân công phụ trách (${discForm.day || 'ngoài phạm vi'}).`);
+      return;
+    }
+    const wantBlacklist = isAdmin && !editingRecord && discForm.alsoBlacklist;
+    if (wantBlacklist && !discForm.cccd.trim()) {
       toast.error('Cần có số CCCD để đưa công nhân vào Danh sách Đen.');
       return;
     }
@@ -804,7 +823,7 @@ export default function SecurityDisciplineClient() {
         }): ${discForm.ho_va_ten} — ${discForm.title}`
       );
 
-      if (discForm.alsoBlacklist) {
+      if (wantBlacklist) {
         const blRes = await addToBlacklist({
           cccd: discForm.cccd,
           ma_nv: discForm.ma_nv,
@@ -832,7 +851,7 @@ export default function SecurityDisciplineClient() {
       syncSecurityCache(nextDisciplines, nextBlacklist);
 
       toast.success(
-        discForm.alsoBlacklist
+        wantBlacklist
           ? 'Đã lưu biên bản vi phạm và kích hoạt chốt chặn Danh sách Đen.'
           : 'Đã ghi nhận biên bản vi phạm nội quy.'
       );
@@ -846,6 +865,10 @@ export default function SecurityDisciplineClient() {
 
   const handleSaveBlacklist = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) {
+      toast.error('Chỉ Quản trị viên mới có quyền thêm đối tượng vào Danh sách Đen.');
+      return;
+    }
     if (!blForm.ho_va_ten.trim() || !blForm.cccd.trim() || !blForm.reason.trim()) {
       toast.error('Vui lòng nhập đầy đủ Họ tên, Số CCCD và Lý do cấm tái nhập.');
       return;
@@ -894,7 +917,7 @@ export default function SecurityDisciplineClient() {
   };
 
   const handleConfirmRevoke = async () => {
-    if (!revokeTarget) return;
+    if (!isAdmin || !revokeTarget) return;
     setSubmitting(true);
     try {
       const actorName = currentUser?.name || currentUser?.email || 'Admin';
@@ -934,6 +957,10 @@ export default function SecurityDisciplineClient() {
   };
 
   const handleToggleDisciplineStatus = async (rec: DisciplineRecord) => {
+    if (!canManageDisciplineRecord(rec)) {
+      toast.error('Bạn chỉ có quyền cập nhật trạng thái biên bản thuộc dãy nhà được phân công phụ trách.');
+      return;
+    }
     const nextStatus: DisciplineRecord['status'] = rec.status === 'open' ? 'resolved' : 'open';
     const res = await updateDisciplineStatus(rec.id, nextStatus);
     if (!res.ok) {
@@ -1087,14 +1114,16 @@ export default function SecurityDisciplineClient() {
             <Download size={14} className="text-mu" />
             <span>Xuất Excel</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setShowBlacklistModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl tint-dgr border border-dgr/40 text-dgr text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap"
-          >
-            <Ban size={14} />
-            <span>Thêm Blacklist</span>
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowBlacklistModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl tint-dgr border border-dgr/40 text-dgr text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap"
+            >
+              <Ban size={14} />
+              <span>Thêm Blacklist</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={openCreateDisciplineModal}
@@ -1484,22 +1513,26 @@ export default function SecurityDisciplineClient() {
                               <Printer size={12} />
                               <span>A4</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditDisciplineModal(rec)}
-                              className="p-1.5 rounded-lg border border-bdr bg-surf text-mu hover:text-tx cursor-pointer"
-                              title="Chỉnh sửa biên bản"
-                            >
-                              <Pencil size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleDisciplineStatus(rec)}
-                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-bdr bg-surf text-ok text-xs font-semibold cursor-pointer"
-                            >
-                              <CheckCircle2 size={12} />
-                              <span>{rec.status === 'open' ? 'Xong' : 'Mở lại'}</span>
-                            </button>
+                            {canManageDisciplineRecord(rec) && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditDisciplineModal(rec)}
+                                  className="p-1.5 rounded-lg border border-bdr bg-surf text-mu hover:text-tx cursor-pointer"
+                                  title="Chỉnh sửa biên bản"
+                                >
+                                  <Pencil size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleDisciplineStatus(rec)}
+                                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-bdr bg-surf text-ok text-xs font-semibold cursor-pointer"
+                                >
+                                  <CheckCircle2 size={12} />
+                                  <span>{rec.status === 'open' ? 'Xong' : 'Mở lại'}</span>
+                                </button>
+                              </>
+                            )}
                             {isAdmin && (
                               <button
                                 type="button"
@@ -1685,22 +1718,26 @@ export default function SecurityDisciplineClient() {
                             >
                               <Printer size={15} />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditDisciplineModal(rec)}
-                              title="Chỉnh sửa biên bản"
-                              className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-lnk transition-colors cursor-pointer"
-                            >
-                              <Pencil size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleDisciplineStatus(rec)}
-                              title={rec.status === 'open' ? 'Đánh dấu đã xử lý' : 'Mở lại theo dõi'}
-                              className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-ok transition-colors cursor-pointer"
-                            >
-                              <CheckCircle2 size={15} />
-                            </button>
+                            {canManageDisciplineRecord(rec) && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditDisciplineModal(rec)}
+                                  title="Chỉnh sửa biên bản"
+                                  className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-lnk transition-colors cursor-pointer"
+                                >
+                                  <Pencil size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleDisciplineStatus(rec)}
+                                  title={rec.status === 'open' ? 'Đánh dấu đã xử lý' : 'Mở lại theo dõi'}
+                                  className="p-1.5 rounded-lg hover:bg-act text-mu hover:text-ok transition-colors cursor-pointer"
+                                >
+                                  <CheckCircle2 size={15} />
+                                </button>
+                              </>
+                            )}
                             {isAdmin && (
                               <button
                                 type="button"
@@ -2512,39 +2549,48 @@ export default function SecurityDisciplineClient() {
                 )}
               </div>
 
-              {/* Direct Blacklist escalation option (only when creating new record) */}
+              {/* Direct Blacklist escalation option (Admin only when creating new record) */}
               {!editingRecord && (
-                <div className="p-3 rounded-xl tint-dgr border border-dgr/35 space-y-2">
-                  <label className="flex items-center gap-2 text-xs font-bold text-dgr cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={discForm.alsoBlacklist}
-                      onChange={e => setDiscForm(f => ({ ...f, alsoBlacklist: e.target.checked }))}
-                      className="rounded"
-                    />
-                    <span>Đồng thời đưa CCCD này vào Danh sách Đen (cấm tái nhập KTX)</span>
-                  </label>
-                  {discForm.alsoBlacklist && (
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <select
-                        value={discForm.blacklistSeverity}
-                        onChange={e => setDiscForm(f => ({ ...f, blacklistSeverity: e.target.value as 'permanent' | 'temporary' }))}
-                        className="px-2.5 py-1.5 text-xs bg-surf border border-dgr/40 rounded-lg text-tx"
-                      >
-                        <option value="permanent">Cấm vĩnh viễn</option>
-                        <option value="temporary">Cấm có thời hạn</option>
-                      </select>
-                      {discForm.blacklistSeverity === 'temporary' && (
-                        <input
-                          type="date"
-                          value={discForm.banned_until}
-                          onChange={e => setDiscForm(f => ({ ...f, banned_until: e.target.value }))}
+                isAdmin ? (
+                  <div className="p-3 rounded-xl tint-dgr border border-dgr/35 space-y-2">
+                    <label className="flex items-center gap-2 text-xs font-bold text-dgr cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={discForm.alsoBlacklist}
+                        onChange={e => setDiscForm(f => ({ ...f, alsoBlacklist: e.target.checked }))}
+                        className="rounded"
+                      />
+                      <span>Đồng thời đưa CCCD này vào Danh sách Đen (cấm tái nhập KTX)</span>
+                    </label>
+                    {discForm.alsoBlacklist && (
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <select
+                          value={discForm.blacklistSeverity}
+                          onChange={e => setDiscForm(f => ({ ...f, blacklistSeverity: e.target.value as 'permanent' | 'temporary' }))}
                           className="px-2.5 py-1.5 text-xs bg-surf border border-dgr/40 rounded-lg text-tx"
-                        />
-                      )}
-                    </div>
-                  )}
-                </div>
+                        >
+                          <option value="permanent">Cấm vĩnh viễn</option>
+                          <option value="temporary">Cấm có thời hạn</option>
+                        </select>
+                        {discForm.blacklistSeverity === 'temporary' && (
+                          <input
+                            type="date"
+                            value={discForm.banned_until}
+                            onChange={e => setDiscForm(f => ({ ...f, banned_until: e.target.value }))}
+                            className="px-2.5 py-1.5 text-xs bg-surf border border-dgr/40 rounded-lg text-tx"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="px-3 py-2 rounded-xl bg-act/60 border border-bdr text-[11px] text-mu flex items-center gap-2">
+                    <Ban size={13} className="text-dgr shrink-0" />
+                    <span>
+                      Nếu vụ việc nghiêm trọng cần cấm tái nhập KTX, hãy báo Quản trị viên để kích hoạt chốt chặn Danh sách Đen.
+                    </span>
+                  </div>
+                )
               )}
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-bdr">
@@ -2560,8 +2606,8 @@ export default function SecurityDisciplineClient() {
         </div>
       )}
 
-      {/* Modal: Add Direct Blacklist */}
-      {showBlacklistModal && (
+      {/* Modal: Add Direct Blacklist (Admin only) */}
+      {isAdmin && showBlacklistModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65">
           <div className="surface-elevated rounded-2xl shadow-2xl border border-bdr3 w-full max-w-md overflow-hidden">
             <div className="px-5 py-4 border-b border-bdr flex items-center justify-between">

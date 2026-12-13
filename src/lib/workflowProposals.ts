@@ -3,8 +3,10 @@
 import { createClient } from '@/lib/supabase/client';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 import type { Worker } from '@/data/workers';
-import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
+import { isActiveResident, removeAccents } from '@/data/workers';
+import { buildRoomKey, fetchFacilitiesList, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { normalizeBedLabel, syncBedForWorkerSave, releaseBedByLocation } from '@/lib/bedSync';
+import { findActiveReservationForBed } from '@/lib/bedReservations';
 import { fetchRoomLocks, isRoomLockedInMap, setRoomLockState } from '@/lib/roomLocks';
 import { normalizeGender } from '@/lib/roomGender';
 
@@ -297,15 +299,52 @@ export async function approveWorkflowProposal(
       };
     }
 
-    // 2. Live gender + bed occupancy check
+    // 2. Live gender + facility eligibility + capacity + bed maintenance/reservation checks
     const targetOccupants = allWorkers.filter(
       w =>
         w.id !== proposal.worker_id &&
-        !(w.ngayRaKTX || '').trim() &&
+        isActiveResident(w) &&
         (w.ktx || '').trim() === targetKtx &&
         (w.day || '').trim() === targetDay &&
         normalizeRoomLabel(w.phongSo || '') === targetRoom
     );
+
+    const facilitiesList = await fetchFacilitiesList(false).catch(() => []);
+    const targetRoomKey = buildRoomKey(targetKtx, targetDay, targetRoom);
+    const matchedFac = facilitiesList.find(
+      f => buildRoomKey(f.ktx || '', f.day || '', f.phong_khu_vuc || '') === targetRoomKey
+    );
+    if (matchedFac) {
+      if ((matchedFac.room_type || 'accommodation') === 'functional') {
+        return {
+          ok: false,
+          error: `Từ chối tự động: Phòng "${matchedFac.phong_khu_vuc}" là Phòng chức năng, không thể xếp lưu trú.`,
+          auditSummary: '',
+        };
+      }
+      if (matchedFac.is_visible === false) {
+        return {
+          ok: false,
+          error: `Từ chối tự động: Phòng "${matchedFac.phong_khu_vuc}" đang ở trạng thái Ẩn.`,
+          auditSummary: '',
+        };
+      }
+      const cap = Number(matchedFac.giuong ?? 0);
+      if (cap <= 0) {
+        return {
+          ok: false,
+          error: `Từ chối tự động: Phòng "${matchedFac.phong_khu_vuc}" hiện có 0 giường (chưa lắp đặt).`,
+          auditSummary: '',
+        };
+      }
+      if (targetOccupants.length >= cap) {
+        return {
+          ok: false,
+          error: `Từ chối tự động: Phòng đích ${targetDay} · ${formatRoomDisplay(targetRoom)} đã đủ định mức (${targetOccupants.length}/${cap} người).`,
+          auditSummary: '',
+        };
+      }
+    }
 
     const workerGender = normalizeGender(proposal.worker_gender);
     if (workerGender === 'nam' && targetOccupants.some(w => normalizeGender(w.gioiTinh) === 'nu')) {
@@ -323,6 +362,8 @@ export async function approveWorkflowProposal(
       };
     }
 
+    const existingWorker = allWorkers.find(w => w.id === proposal.worker_id);
+
     if (targetBed) {
       const occupant = targetOccupants.find(w => normalizeBedLabel(w.giuong || '') === targetBed);
       if (occupant) {
@@ -331,6 +372,54 @@ export async function approveWorkflowProposal(
           error: `Giường ${targetBed} tại ${targetDay} · ${formatRoomDisplay(targetRoom)} vừa có người (${occupant.hoVaTen}).`,
           auditSummary: '',
         };
+      }
+
+      // Live DB bed status check (maintenance / concurrent occupancy)
+      const { data: roomBeds } = await supabase
+        .from('beds')
+        .select('phong_so, giuong, status, worker_id, ho_va_ten')
+        .eq('ktx', targetKtx)
+        .eq('day', targetDay);
+      const matchedBed = (roomBeds || []).find(
+        (b: any) =>
+          normalizeRoomLabel(b.phong_so || '') === targetRoom &&
+          normalizeBedLabel(b.giuong || '') === targetBed
+      );
+      if (matchedBed) {
+        if (matchedBed.status === 'maintenance') {
+          return {
+            ok: false,
+            error: `Từ chối tự động: Giường ${targetBed} tại ${targetDay} · ${formatRoomDisplay(targetRoom)} đang bảo trì.`,
+            auditSummary: '',
+          };
+        }
+        if (matchedBed.status === 'occupied' && matchedBed.worker_id && matchedBed.worker_id !== proposal.worker_id) {
+          return {
+            ok: false,
+            error: `Từ chối tự động: Giường ${targetBed} tại ${targetDay} · ${formatRoomDisplay(targetRoom)} vừa có ${matchedBed.ho_va_ten || 'người khác'} ở.`,
+            auditSummary: '',
+          };
+        }
+      }
+
+      // Live active bed reservation check
+      const activeRes = await findActiveReservationForBed(
+        { ktx: targetKtx, day: targetDay, phong_so: targetRoom, giuong: targetBed },
+        supabase
+      );
+      if (activeRes) {
+        const workerUnitNorm = removeAccents((existingWorker?.donVi || '').trim()).toLowerCase();
+        const resGroupNorm = removeAccents((activeRes.group_name || '').trim()).toLowerCase();
+        const isSameGroup =
+          Boolean(workerUnitNorm && resGroupNorm) &&
+          (resGroupNorm.includes(workerUnitNorm) || workerUnitNorm.includes(resGroupNorm));
+        if (!isSameGroup) {
+          return {
+            ok: false,
+            error: `Từ chối tự động: Giường ${targetBed} tại ${targetDay} · ${formatRoomDisplay(targetRoom)} đang được giữ chỗ cho đoàn "${activeRes.group_name}" (dự kiến ${activeRes.expected_date}).`,
+            auditSummary: '',
+          };
+        }
       }
     }
 
@@ -350,8 +439,6 @@ export async function approveWorkflowProposal(
     if (updErr) {
       return { ok: false, error: `Không thể chuyển phòng trên máy chủ: ${updErr.message}`, auditSummary: '' };
     }
-
-    const existingWorker = allWorkers.find(w => w.id === proposal.worker_id);
 
     if (proposal.source_ktx && proposal.source_day && proposal.source_room && proposal.source_bed) {
       await releaseBedByLocation(supabase, {

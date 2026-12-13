@@ -129,8 +129,8 @@ export default function TeamsManagementClient({ embedded = false }: { embedded?:
   }, [workers, ktxFilter]);
 
   const allGroups = useMemo(() => {
-    return buildTeamGroups(scopedWorkers, dimension, recentAbsentIds);
-  }, [scopedWorkers, dimension, recentAbsentIds]);
+    return buildTeamGroups(scopedWorkers, dimension, recentAbsentIds, policy.tamTruOverdueDays);
+  }, [scopedWorkers, dimension, recentAbsentIds, policy.tamTruOverdueDays]);
 
   const filteredGroups = useMemo(() => {
     const q = removeAccents(deferredSearchQuery.trim()).toLowerCase();

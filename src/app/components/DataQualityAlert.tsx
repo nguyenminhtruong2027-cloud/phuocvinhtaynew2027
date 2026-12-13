@@ -15,9 +15,10 @@ import {
   BedDouble,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { DEFAULT_ROOM_CAPACITY, getProfileStatus, Worker } from '@/data/workers';
+import { DEFAULT_ROOM_CAPACITY, getProfileStatus, isActiveResident, Worker } from '@/data/workers';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
+import { useOperations } from '@/context/OperationsContext';
 import { createClient } from '@/lib/supabase/client';
 import { normalizeGender } from '@/lib/roomGender';
 import {
@@ -75,6 +76,8 @@ export default function DataQualityAlert({
 }: DataQualityAlertProps) {
   const { workers, refreshWorkers } = useWorkers();
   const { isAdmin, canWriteBlock } = useAuth();
+  const { policy } = useOperations();
+  const overdueDays = policy.tamTruOverdueDays;
   const supabase = useMemo(() => createClient(), []);
   const [showConflictModal, setShowConflictModal] = useState(false);
   const [showHealthModal, setShowHealthModal] = useState(false);
@@ -109,12 +112,7 @@ export default function DataQualityAlert({
   }, [workers, selectedKtx]);
 
   const scopedWorkers = useMemo(() => {
-    return scopedAllWorkers.filter(
-      w =>
-        !w?.ngayRaKTX &&
-        !w?.ghiChu?.includes('[Đã Check-out') &&
-        !w?.ghiChu?.includes('[CHECKOUT]')
-    );
+    return scopedAllWorkers.filter(isActiveResident);
   }, [scopedAllWorkers]);
 
   const metrics = useMemo(() => {
@@ -148,7 +146,7 @@ export default function DataQualityAlert({
       if (w?.tamTruStatus !== 'registered') {
         unregisteredTamTru++;
         const days = daysSinceVN(w?.ngayVaoKTX || w?.createdAt);
-        if (days !== null && days > 7) {
+        if (days !== null && days > overdueDays) {
           overdueTamTru++;
         }
         unregisteredList.push({ worker: w, days });
@@ -279,7 +277,7 @@ export default function DataQualityAlert({
       overloadedRooms,
       healthIssueCount,
     };
-  }, [scopedWorkers, scopedAllWorkers, roomGenderMap, roomCapacities]);
+  }, [scopedWorkers, scopedAllWorkers, roomGenderMap, roomCapacities, overdueDays]);
 
   const handleAutoReconcile = async () => {
     setReconciling(true);
@@ -329,7 +327,7 @@ export default function DataQualityAlert({
       'Phòng': item.worker.phongSo || '—',
       'Ngày vào KTX': item.worker.ngayVaoKTX || '—',
       'Số ngày chưa ĐK': item.days !== null ? item.days : '—',
-      'Mức độ': item.days !== null && item.days > 7 ? 'Quá hạn (>7 ngày)' : 'Chờ ĐK',
+      'Mức độ': item.days !== null && item.days > overdueDays ? `Quá hạn (>${overdueDays} ngày)` : 'Chờ ĐK',
     }));
 
     const conflictRows = metrics.genderConflicts.map((c, idx) => ({
@@ -423,7 +421,7 @@ export default function DataQualityAlert({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl tint-dgr border border-dgr text-dgr text-xs font-bold hover:opacity-90 transition-opacity"
               >
                 <FileWarning size={13} />
-                <span>{metrics.overdueTamTru.toLocaleString('vi-VN')} quá hạn tạm trú (&gt;7 ngày)</span>
+                <span>{metrics.overdueTamTru.toLocaleString('vi-VN')} quá hạn tạm trú (&gt;{overdueDays} ngày)</span>
               </Link>
             )}
 

@@ -1,13 +1,15 @@
 'use client';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
-import { Worker, calcSoNgay, compareKtxNames } from '@/data/workers';
+import { Worker, calcSoNgay, compareKtxNames, removeAccents } from '@/data/workers';
 import { X, Loader2, Save, ScanLine, CheckCircle2, AlertTriangle, AlertCircle, Sparkles, ShieldAlert, RotateCcw, CalendarClock } from 'lucide-react';
 import { toast } from 'sonner';
 import { useKtxStructure, compareDayNames, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { fetchRoomBedAvailability, RoomBedAvailability } from '@/lib/workerHierarchy';
-import { FacilityItem, fetchFacilitiesList, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
+import { buildRoomKey, FacilityItem, fetchFacilitiesList, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { normalizeBedLabel } from '@/lib/bedSync';
+import { fetchActiveReservations, type BedReservation } from '@/lib/bedReservations';
+import { fetchRoomLocks, isRoomLockedInMap, type RoomLockMap } from '@/lib/roomLocks';
 import { parseVNDateSafe } from '@/lib/vnDate';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
 import { createClient } from '@/lib/supabase/client';
@@ -340,6 +342,8 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   );
 
   const [facilitiesCatalog, setFacilitiesCatalog] = useState<FacilityItem[]>([]);
+  const [roomLocksMap, setRoomLocksMap] = useState<RoomLockMap>({});
+  const [activeReservations, setActiveReservations] = useState<BedReservation[]>([]);
   const [lockedRoomKeys, setLockedRoomKeys] = useState<Set<string>>(() => new Set());
   const [blockedBedsByRoom, setBlockedBedsByRoom] = useState<Map<string, Set<string>>>(() => new Map());
   const [showSmartSuggestions, setShowSmartSuggestions] = useState(false);
@@ -349,9 +353,13 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     Promise.all([
       fetchFacilitiesList(false).catch(() => []),
       fetchRoomAllocationConstraints().catch(() => null),
-    ]).then(([list, constraints]) => {
+      fetchRoomLocks().catch(() => ({} as RoomLockMap)),
+      fetchActiveReservations().then(r => r.data || []).catch(() => [] as BedReservation[]),
+    ]).then(([list, constraints, locks, reservations]) => {
       if (!active) return;
       if (list) setFacilitiesCatalog(list);
+      if (locks) setRoomLocksMap(locks);
+      if (reservations) setActiveReservations(reservations);
       if (constraints) {
         setLockedRoomKeys(constraints.lockedRoomKeys);
         setBlockedBedsByRoom(constraints.blockedBedsByRoom);
@@ -571,10 +579,84 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     return bedAvail.allBeds.find(b => b.giuong === normBed) || null;
   }, [bedAvail, watchedGiuong]);
 
-  const isMaintenanceBed = selectedBedEntry?.status === 'maintenance';
-  const isOccupiedBedConflict = Boolean(conflictingOccupant) || (selectedBedEntry?.status === 'occupied' && !isSameExistingBed);
+  const isCheckingOut = Boolean((watchedCheckOut || '').trim());
+
+  const isSameExistingRoom = useMemo(() => {
+    if (!worker) return false;
+    return (
+      (worker.ktx || '').trim() === watchedKtx.trim() &&
+      (worker.day || '').trim() === watchedDay.trim() &&
+      normalizeRoomLabel(worker.phongSo) === normalizeRoomLabel(watchedPhong)
+    );
+  }, [worker, watchedKtx, watchedDay, watchedPhong]);
+
+  const isMaintenanceBed = !isCheckingOut && selectedBedEntry?.status === 'maintenance';
+  const isOccupiedBedConflict =
+    !isCheckingOut &&
+    (Boolean(conflictingOccupant) || (selectedBedEntry?.status === 'occupied' && !isSameExistingBed));
+
+  const isSelectedRoomLocked = useMemo(() => {
+    if (isCheckingOut) return false;
+    const k = watchedKtx.trim();
+    const d = watchedDay.trim();
+    const p = normalizeRoomLabel(watchedPhong);
+    if (!k || !d || !p) return false;
+    return isRoomLockedInMap(roomLocksMap, k, d, p) || lockedRoomKeys.has(`${k}||${d}||${p}`);
+  }, [isCheckingOut, watchedKtx, watchedDay, watchedPhong, roomLocksMap, lockedRoomKeys]);
+
+  const facilityRoomBlockReason = useMemo(() => {
+    if (isCheckingOut) return null;
+    const k = watchedKtx.trim();
+    const d = watchedDay.trim();
+    const p = watchedPhong.trim();
+    if (!k || !d || !p || facilitiesCatalog.length === 0) return null;
+    const targetKey = buildRoomKey(k, d, p);
+    const matchedFac = facilitiesCatalog.find(
+      f => buildRoomKey(f.ktx || '', f.day || '', f.phong_khu_vuc || '') === targetKey
+    );
+    if (!matchedFac) return null;
+    if ((matchedFac.room_type || 'accommodation') === 'functional') {
+      return `Phòng "${matchedFac.phong_khu_vuc}" là Phòng chức năng, không thể xếp công nhân lưu trú`;
+    }
+    if (matchedFac.is_visible === false) {
+      return `Phòng "${matchedFac.phong_khu_vuc}" đang ở trạng thái Ẩn, không thể xếp người vào`;
+    }
+    const cap = Number(matchedFac.giuong ?? 0);
+    if (cap <= 0) {
+      return `Phòng "${matchedFac.phong_khu_vuc}" hiện có 0 giường (chưa lắp đặt), không thể xếp chỗ`;
+    }
+    if (!isSameExistingRoom && roomOccupants.length >= cap) {
+      return `Phòng ${normalizeRoomLabel(p)} đã đủ định mức (${roomOccupants.length}/${cap} người), hãy chọn phòng khác`;
+    }
+    return null;
+  }, [isCheckingOut, watchedKtx, watchedDay, watchedPhong, facilitiesCatalog, isSameExistingRoom, roomOccupants.length]);
+
+  const reservedBedConflict = useMemo(() => {
+    if (isCheckingOut || isSameExistingBed) return null;
+    const k = watchedKtx.trim();
+    const d = watchedDay.trim();
+    const p = normalizeRoomLabel(watchedPhong);
+    const b = normalizeBedLabel(watchedGiuong);
+    if (!k || !d || !p || !b) return null;
+    const matchedRes = activeReservations.find(
+      r =>
+        (r.ktx || '').trim() === k &&
+        (r.day || '').trim() === d &&
+        normalizeRoomLabel(r.phong_so || '') === p &&
+        normalizeBedLabel(r.giuong || '') === b
+    );
+    if (!matchedRes) return null;
+    const workerUnitNorm = removeAccents((watchedDonVi || '').trim()).toLowerCase();
+    const resGroupNorm = removeAccents((matchedRes.group_name || '').trim()).toLowerCase();
+    const isSameGroup =
+      Boolean(workerUnitNorm && resGroupNorm) &&
+      (resGroupNorm.includes(workerUnitNorm) || workerUnitNorm.includes(resGroupNorm));
+    if (isSameGroup) return null;
+    return matchedRes;
+  }, [isCheckingOut, isSameExistingBed, watchedKtx, watchedDay, watchedPhong, watchedGiuong, activeReservations, watchedDonVi]);
 
   const roomGenderWarning = useMemo(() => {
+    if (isCheckingOut) return null;
     const k = watchedKtx.trim();
     const d = watchedDay.trim();
     const p = normalizeRoomLabel(watchedPhong);
@@ -598,7 +680,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       return `Phòng ${p} hiện đang có ${oppCount} công nhân ${workerG === 'nam' ? 'Nữ' : 'Nam'}.`;
     }
     return null;
-  }, [watchedKtx, watchedDay, watchedPhong, watchedGioiTinh, roomOccupants]);
+  }, [isCheckingOut, watchedKtx, watchedDay, watchedPhong, watchedGioiTinh, roomOccupants]);
 
   useEffect(() => {
     setConfirmGenderMismatch(false);
@@ -627,11 +709,18 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
         : 'Công nhân thuộc Danh sách Đen — Chuyên viên không được phép thêm vào KTX';
     }
     if (invalidDateOrder) return 'Ngày ra KTX không thể nhỏ hơn Ngày vào KTX';
+    if (isSelectedRoomLocked && !isSameExistingRoom) {
+      return `Phòng ${normalizeRoomLabel(watchedPhong)} (${watchedDay}) đang bị khóa — cần mở khóa trước khi xếp người mới`;
+    }
+    if (facilityRoomBlockReason) return facilityRoomBlockReason;
     if (isMaintenanceBed) return `Giường ${normalizeBedLabel(watchedGiuong)} đang bảo trì, hãy chọn giường khác`;
     if (isOccupiedBedConflict) {
       return conflictingOccupant
         ? `Giường ${normalizeBedLabel(watchedGiuong)} đang có ${conflictingOccupant.hoVaTen} ở`
         : `Giường ${normalizeBedLabel(watchedGiuong)} đã có người ở`;
+    }
+    if (reservedBedConflict) {
+      return `Giường ${normalizeBedLabel(watchedGiuong)} đang giữ chỗ cho đoàn "${reservedBedConflict.group_name}" (dự kiến ${reservedBedConflict.expected_date})`;
     }
     if (hasActiveCccdDup && !confirmDuplicateCccd) return 'Cần tick xác nhận trùng CCCD trước khi lưu';
     if (roomGenderWarning && !confirmGenderMismatch) return 'Cần tick xác nhận khác giới tính phòng trước khi lưu';
@@ -642,13 +731,18 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     assignedScopeSummary,
     watchedKtx,
     watchedDay,
+    watchedPhong,
     blacklistHit,
     isAdmin,
     confirmBlacklistOverride,
     invalidDateOrder,
+    isSelectedRoomLocked,
+    isSameExistingRoom,
+    facilityRoomBlockReason,
     isMaintenanceBed,
     isOccupiedBedConflict,
     conflictingOccupant,
+    reservedBedConflict,
     watchedGiuong,
     hasActiveCccdDup,
     confirmDuplicateCccd,
@@ -703,10 +797,12 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     try {
       const normalizedKtx = normalizeKtxLabel(data.ktx || '');
       const normalizedDay = normalizeDayLabel(data.day || '');
+      const hasCheckoutDate = Boolean((data.ngayRaKTX || '').trim());
       const saved: Worker = {
         ...data,
         ktx: normalizedKtx,
         day: normalizedDay,
+        giuong: hasCheckoutDate ? '' : (data.giuong || ''),
         id: worker?.id ?? `new-${Date.now()}`,
         stt: worker?.stt ?? 0,
         khoaTraCuu: `${normalizedKtx}|${normalizedDay}|${data.phongSo || ''}`,
@@ -1161,10 +1257,30 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                         </span>
                       ) : null}
                     </div>
+                    {isCheckingOut && (
+                      <div className="flex items-start gap-1.5 p-2 rounded-lg tint-wn border border-wn/40 text-wn font-medium">
+                        <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+                        <span>
+                          Bạn đang nhập <strong>Ngày ra KTX</strong>: khi lưu, hệ thống sẽ tự động giải phóng giường (tránh kẹt giường ma). Khuyến nghị dùng nút <strong>Check-out</strong> để ghi nhận đầy đủ lịch sử rời KTX và biên bản bàn giao.
+                        </span>
+                      </div>
+                    )}
                     {invalidDateOrder && (
                       <div className="flex items-center gap-1.5 text-dgr font-medium">
                         <AlertCircle size={12} className="shrink-0" />
                         <span>Ngày ra KTX ({watchedCheckOut}) không thể trước Ngày vào KTX ({watchedCheckIn}).</span>
+                      </div>
+                    )}
+                    {isSelectedRoomLocked && !isSameExistingRoom && (
+                      <div className="flex items-center gap-1.5 text-dgr font-medium">
+                        <AlertCircle size={12} className="shrink-0" />
+                        <span>Phòng {normalizeRoomLabel(watchedPhong)} đang bị khóa phòng, không thể xếp công nhân mới vào.</span>
+                      </div>
+                    )}
+                    {facilityRoomBlockReason && (
+                      <div className="flex items-center gap-1.5 text-dgr font-medium">
+                        <AlertCircle size={12} className="shrink-0" />
+                        <span>{facilityRoomBlockReason}.</span>
                       </div>
                     )}
                     {isMaintenanceBed && (
@@ -1180,6 +1296,14 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                           {conflictingOccupant
                             ? <>Giường {normalizeBedLabel(watchedGiuong)} đang có <strong>{conflictingOccupant.hoVaTen}</strong> ở.</>
                             : <>Giường {normalizeBedLabel(watchedGiuong)} đang có người sử dụng trên sơ đồ giường.</>}
+                        </span>
+                      </div>
+                    )}
+                    {reservedBedConflict && (
+                      <div className="flex items-center gap-1.5 text-dgr font-medium">
+                        <AlertCircle size={12} className="shrink-0" />
+                        <span>
+                          Giường {normalizeBedLabel(watchedGiuong)} đang giữ chỗ cho đoàn <strong>{reservedBedConflict.group_name}</strong> (dự kiến {reservedBedConflict.expected_date}).
                         </span>
                       </div>
                     )}

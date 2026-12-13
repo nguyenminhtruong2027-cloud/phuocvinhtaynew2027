@@ -6,7 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
-import { getUniqueKTX, getUniqueBuildings, getUniqueRooms, countUniqueBuildings, aggregateKtxOccupancy, DEFAULT_ROOM_CAPACITY, naturalSortCompare, compareKtxNames } from '@/data/workers';
+import { getUniqueKTX, getUniqueBuildings, getUniqueRooms, countUniqueBuildings, aggregateKtxOccupancy, DEFAULT_ROOM_CAPACITY, naturalSortCompare, compareKtxNames, isActiveResident } from '@/data/workers';
 import { buildRoomCapacityMapFromFacilities, fetchFacilitiesList, FacilityItem, getRoomCapacity, resolveRoomCapacity, RoomCapacityMap, normalizeRoomLabel, formatRoomDisplay } from '@/lib/facilityCapacity';
 import KtxOccupancyBreakdown, { type BuildingOccupancyItem } from './components/KtxOccupancyBreakdown';
 import {
@@ -589,6 +589,7 @@ export default function OccupancyDashboardPage() {
     pendingRegCount,
     pendingCheckoutCount,
     activeTickets: opsActiveTickets,
+    policy,
   } = useOperations();
   const { ktxNames } = useKtxStructure();
   const router = useRouter();
@@ -1693,14 +1694,12 @@ export default function OccupancyDashboardPage() {
   }, [ktxListForGrid, heatmapIndex, capacities, capacityMode]);
 
   const dailyBriefingData = useMemo<DailyBriefingInput>(() => {
-    const activeScopedWorkers = filteredWorkers.filter(
-      w => !w.ngayRaKTX && !w.ghiChu?.includes('[Đã Check-out') && !w.ghiChu?.includes('[CHECKOUT]')
-    );
+    const activeScopedWorkers = filteredWorkers.filter(isActiveResident);
     const unregisteredTamTru = activeScopedWorkers.filter(w => w.tamTruStatus !== 'registered').length;
     const overdueTamTru = activeScopedWorkers.filter(w => {
       if (w.tamTruStatus === 'registered') return false;
       const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      return d !== null && d > 7;
+      return d !== null && d > policy.tamTruOverdueDays;
     }).length;
 
     const buildingStats: DailyBriefingInput['buildingStats'] = [];
@@ -1763,6 +1762,7 @@ export default function OccupancyDashboardPage() {
       todayLeft: todayStats.left,
       unregisteredTamTru,
       overdueTamTru,
+      tamTruOverdueDays: policy.tamTruOverdueDays,
       facilityIssuesCount,
       maintenanceBedsCount: scopedMaintenanceBeds.length,
       activeMaintenanceTicketsCount: scopedActiveTickets.length,
@@ -1801,6 +1801,7 @@ export default function OccupancyDashboardPage() {
     urgentTicketsCount,
     overdueSlaTicketsCount,
     pendingQrSummary,
+    policy.tamTruOverdueDays,
   ]);
 
   // Hỗ trợ mở nhanh Kiểm phòng hành lang từ nút '+' Thao tác nhanh trên điện thoại (/?action=inspect)

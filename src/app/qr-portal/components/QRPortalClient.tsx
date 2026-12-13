@@ -40,7 +40,7 @@ import { useWorkspace } from '@/context/WorkspaceContext';
 import { toast } from 'sonner';
 import { syncBedForWorkerSave, normalizeBedLabel } from '@/lib/bedSync';
 import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bedReservations';
-import { removeAccents } from '@/data/workers';
+import { removeAccents, isActiveResident } from '@/data/workers';
 import {
   buildRoomKey,
   extractRoomNumber,
@@ -50,6 +50,7 @@ import {
   normalizeRoomLabel,
 } from '@/lib/facilityCapacity';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
+import { fetchRoomLocks, isRoomLockedInMap } from '@/lib/roomLocks';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { printQrBulletinPoster, PosterPaperSize } from '@/lib/qrPosterPrint';
 import { exportToExcel } from '@/lib/exportExcel';
@@ -184,7 +185,11 @@ function DetailModal({
 }: {
   reg: WorkerRegistration;
   onClose: () => void;
-  onApprove: (updatedReg: WorkerRegistration, tamTruStatus: 'registered' | 'unregistered') => void;
+  onApprove: (
+    updatedReg: WorkerRegistration,
+    tamTruStatus: 'registered' | 'unregistered',
+    options?: { allowBlacklistOverride?: boolean }
+  ) => void;
   onReject: (id: string) => void;
   processing: string | null;
   hierarchy: WorkerHierarchyData;
@@ -485,7 +490,8 @@ function DetailModal({
         ho_khau_moi: editForm.ho_khau_moi.trim(),
         dia_chi_status: editForm.dia_chi_status,
       },
-      markTamTruRegistered ? 'registered' : 'unregistered'
+      markTamTruRegistered ? 'registered' : 'unregistered',
+      { allowBlacklistOverride: Boolean(isAdmin && adminOverrideBlacklist) }
     );
   };
 
@@ -1671,7 +1677,11 @@ export default function QRPortalClient({
   const approveSingleRegistration = async (
     regToApprove: WorkerRegistration,
     tamTruStatus: 'registered' | 'unregistered' = 'unregistered',
-    options?: { skipPostRefresh?: boolean; nextSttOverride?: number }
+    options?: {
+      skipPostRefresh?: boolean;
+      nextSttOverride?: number;
+      allowBlacklistOverride?: boolean;
+    }
   ) => {
     const nowStr = new Date().toISOString();
 
@@ -1738,40 +1748,81 @@ export default function QRPortalClient({
         }
       }
 
+      // 0a-bis. Live Blacklist guard (protects quick-approve, batch-approve, and fallback path)
+      if (!options?.allowBlacklistOverride || !isAdmin) {
+        const blRes = await fetchBlacklist().catch(() => ({ data: [] as BlacklistRecord[], tableMissing: true }));
+        if (!blRes.tableMissing && blRes.data.length > 0) {
+          const blMatch = matchBlacklistInMemory(blRes.data, cleanCccd, cleanMaNv);
+          if (blMatch.isBanned) {
+            throw new Error(
+              `CẢNH BÁO DANH SÁCH ĐEN: ${regToApprove.ho_va_ten} (${cleanCccd || cleanMaNv}) đang bị cấm nhập trú — Lý do: ${blMatch.matchedRecord?.reason || 'Vi phạm nghiêm trọng'}.${
+                isAdmin ? ' Nếu cần duyệt ngoại lệ, hãy mở chi tiết hồ sơ và xác nhận.' : ''
+              }`
+            );
+          }
+        }
+      }
+
       // 0b. Live DB bed conflict guard (prevent concurrent overwrite or assigning to maintenance bed)
-      if (ktxVal && dayVal && roomVal && bedVal) {
+      let liveRoomOccupiedCount: number | null = null;
+      if (ktxVal && dayVal && roomVal) {
         const { data: roomBeds } = await supabase
           .from('beds')
           .select('id, phong_so, giuong, status, worker_id, ho_va_ten')
           .eq('ktx', ktxVal)
           .eq('day', dayVal);
         const normTargetRoom = normalizeRoomLabel(roomVal);
-        const normTargetBed = normalizeBedLabel(bedVal);
-        const matchedBed = (roomBeds || []).find(
-          (b: any) =>
-            normalizeRoomLabel(b.phong_so || '') === normTargetRoom &&
-            normalizeBedLabel(b.giuong || '') === normTargetBed
+        const targetRoomBeds = (roomBeds || []).filter(
+          (b: any) => normalizeRoomLabel(b.phong_so || '') === normTargetRoom
         );
-        if (matchedBed) {
-          if (matchedBed.status === 'maintenance') {
-            throw new Error(
-              `Giường ${bedVal} tại ${ktxVal} · ${dayVal} · Phòng ${roomVal} đang bảo trì, không thể xếp chỗ.`
-            );
-          }
-          if (matchedBed.status === 'occupied' && matchedBed.worker_id && matchedBed.worker_id !== workerId) {
-            throw new Error(
-              `Giường ${bedVal} tại ${ktxVal} · ${dayVal} · Phòng ${roomVal} đã có ${matchedBed.ho_va_ten || 'công nhân khác'} đang ở. Vui lòng chọn giường trống khác trước khi duyệt.`
-            );
+        liveRoomOccupiedCount = targetRoomBeds.filter(
+          (b: any) => b.status === 'occupied' && b.worker_id !== workerId
+        ).length;
+
+        if (bedVal) {
+          const normTargetBed = normalizeBedLabel(bedVal);
+          const matchedBed = targetRoomBeds.find(
+            (b: any) => normalizeBedLabel(b.giuong || '') === normTargetBed
+          );
+          if (matchedBed) {
+            if (matchedBed.status === 'maintenance') {
+              throw new Error(
+                `Giường ${bedVal} tại ${ktxVal} · ${dayVal} · Phòng ${roomVal} đang bảo trì, không thể xếp chỗ.`
+              );
+            }
+            if (matchedBed.status === 'occupied' && matchedBed.worker_id && matchedBed.worker_id !== workerId) {
+              throw new Error(
+                `Giường ${bedVal} tại ${ktxVal} · ${dayVal} · Phòng ${roomVal} đã có ${matchedBed.ho_va_ten || 'công nhân khác'} đang ở. Vui lòng chọn giường trống khác trước khi duyệt.`
+              );
+            }
           }
         }
       }
 
-      // 0c. Facility room eligibility guard: block approving into functional, hidden, or 0-bed rooms
+      // 0c. Facility room eligibility, room lock, real capacity & gender conflict guards
       if (ktxVal && dayVal && roomVal) {
+        // 0c-1. Live room lock check
+        const locks = await fetchRoomLocks().catch(() => ({}));
+        if (isRoomLockedInMap(locks, ktxVal, dayVal, roomVal)) {
+          throw new Error(
+            `Phòng ${roomVal} (${ktxVal} · ${dayVal}) đang bị khóa phòng, không thể duyệt công nhân vào.`
+          );
+        }
+
         const targetRoomKey = buildRoomKey(ktxVal, dayVal, roomVal);
         const matchedFac = (facilities || []).find(
           f => buildRoomKey(f.ktx || '', f.day || '', f.phong_khu_vuc || '') === targetRoomKey
         );
+        const normRoom = normalizeRoomLabel(roomVal);
+        const activeRoomWorkers = workers.filter(
+          w =>
+            w.id !== workerId &&
+            isActiveResident(w) &&
+            (w.ktx || '').trim() === ktxVal &&
+            (w.day || '').trim() === dayVal &&
+            normalizeRoomLabel(w.phongSo || '') === normRoom
+        );
+
         if (matchedFac) {
           if ((matchedFac.room_type || 'accommodation') === 'functional') {
             throw new Error(
@@ -1783,9 +1834,44 @@ export default function QRPortalClient({
               `Phòng "${matchedFac.phong_khu_vuc}" (${ktxVal} · ${dayVal}) đang ở trạng thái Ẩn, không thể duyệt công nhân vào.`
             );
           }
-          if (Number(matchedFac.giuong ?? 0) <= 0) {
+          const cap = Number(matchedFac.giuong ?? 0);
+          if (cap <= 0) {
             throw new Error(
               `Phòng "${matchedFac.phong_khu_vuc}" (${ktxVal} · ${dayVal}) hiện có 0 chỗ (chưa lắp giường). Vui lòng chọn phòng khác hoặc cập nhật giường trong Cơ Sở Vật Chất.`
+            );
+          }
+          const effectiveOcc = Math.max(activeRoomWorkers.length, liveRoomOccupiedCount ?? 0);
+          if (effectiveOcc >= cap) {
+            throw new Error(
+              `Phòng ${roomVal} (${ktxVal} · ${dayVal}) đã đủ định mức (${effectiveOcc}/${cap} giường). Vui lòng chọn phòng còn chỗ trống.`
+            );
+          }
+        }
+
+        // 0c-2. Room gender conflict guard
+        const regGender = normalizeGender(regToApprove.gioi_tinh);
+        if (regGender === 'nam' || regGender === 'nu') {
+          const savedMap = loadSavedRoomGenderMap();
+          const savedGender =
+            savedMap[`${ktxVal}||${dayVal}||${normRoom}`] ||
+            savedMap[`${ktxVal}||${dayVal}||${roomVal}`];
+          if (savedGender === 'male' && regGender === 'nu') {
+            throw new Error(
+              `Phòng ${roomVal} (${ktxVal} · ${dayVal}) được gán là Phòng Nam, không thể duyệt công nhân Nữ vào.`
+            );
+          }
+          if (savedGender === 'female' && regGender === 'nam') {
+            throw new Error(
+              `Phòng ${roomVal} (${ktxVal} · ${dayVal}) được gán là Phòng Nữ, không thể duyệt công nhân Nam vào.`
+            );
+          }
+          const oppOccupant = activeRoomWorkers.find(occ => {
+            const og = normalizeGender(occ.gioiTinh);
+            return (og === 'nam' || og === 'nu') && og !== regGender;
+          });
+          if (oppOccupant) {
+            throw new Error(
+              `Phòng ${roomVal} (${ktxVal} · ${dayVal}) hiện đang có công nhân ${regGender === 'nam' ? 'Nữ' : 'Nam'} (${oppOccupant.hoVaTen}), khác giới tính hồ sơ đăng ký.`
             );
           }
         }
@@ -2104,12 +2190,13 @@ export default function QRPortalClient({
 
   const handleApprove = async (
     regToApprove: WorkerRegistration,
-    tamTruStatus: 'registered' | 'unregistered' = 'unregistered'
+    tamTruStatus: 'registered' | 'unregistered' = 'unregistered',
+    options?: { allowBlacklistOverride?: boolean }
   ) => {
     if (processing) return;
     setProcessing(regToApprove.id);
     try {
-      await approveSingleRegistration(regToApprove, tamTruStatus);
+      await approveSingleRegistration(regToApprove, tamTruStatus, options);
       toast.success(`Đã duyệt và xếp chỗ cho ${regToApprove.ho_va_ten}`);
     } catch (e: any) {
       console.error('Approve error:', e.message);

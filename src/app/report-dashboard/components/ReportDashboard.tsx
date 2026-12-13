@@ -14,7 +14,7 @@ import { exportMultiSheetExcel } from '@/lib/exportExcel';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useOperations } from '@/context/OperationsContext';
-import { Worker, DEFAULT_ROOM_CAPACITY, getUniqueBuildings, getUniqueRooms } from '@/data/workers';
+import { Worker, DEFAULT_ROOM_CAPACITY, getUniqueBuildings, getUniqueRooms, isActiveResident } from '@/data/workers';
 import {
   computeSystemMetrics,
   getActiveKtxList,
@@ -115,15 +115,15 @@ function matchesKtx(w: Worker, k: string): boolean {
   return (w.ktx ?? '').trim() === k.trim();
 }
 
-function matchesTamTru(w: Worker, t: TamTruFilter): boolean {
+function matchesTamTru(w: Worker, t: TamTruFilter, overdueDays: number): boolean {
   if (t === 'all') return true;
   if (t === 'registered') return w.tamTruStatus === 'registered';
   if (t === 'unregistered') return w.tamTruStatus !== 'registered';
   if (t === 'overdue') {
     if (w.tamTruStatus === 'registered') return false;
-    if (w.ngayRaKTX || w.ghiChu?.includes('[Đã Check-out') || w.ghiChu?.includes('[CHECKOUT]')) return false;
+    if (!isActiveResident(w)) return false;
     const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-    return days !== null && days > 7;
+    return days !== null && days > overdueDays;
   }
   return true;
 }
@@ -161,7 +161,8 @@ function CustomBarTooltip({ active, payload, label }: any) {
 export default function ReportDashboard() {
   const { workers, loading: workersLoading, refreshing: workersRefreshing, refreshWorkers } = useWorkers();
   const { isAdmin } = useAuth();
-  const { selectedKtxScope } = useOperations();
+  const { selectedKtxScope, policy } = useOperations();
+  const overdueDays = policy.tamTruOverdueDays;
   const [activeTab, setActiveTab] = useState<ActiveTab>('tong-quan');
 
   // ── Tổng quan filters ──
@@ -608,13 +609,13 @@ export default function ReportDashboard() {
     return workers.filter(w => {
       if (!matchesGender(w, filters.gender)) return false;
       if (!matchesUnit(w, filters.unit)) return false;
-      if (!matchesTamTru(w, filters.tamTru)) return false;
+      if (!matchesTamTru(w, filters.tamTru, overdueDays)) return false;
       if (!matchesKtx(w, filters.ktx)) return false;
       if (filters.building && (w.day ?? '').trim() !== filters.building.trim()) return false;
       if (filters.room && normalizeRoomLabel(w.phongSo) !== normalizeRoomLabel(filters.room)) return false;
       return true;
     });
-  }, [workers, filters]);
+  }, [workers, filters, overdueDays]);
 
   const getRoomCap = useCallback(
     (k: string, b: string, r: string) => resolveRoomCapacity(capacities, k, b, r, DEFAULT_ROOM_CAPACITY),
@@ -643,9 +644,9 @@ export default function ReportDashboard() {
         tamTruRegistered++;
       } else {
         tamTruUnregistered++;
-        if (!w.ngayRaKTX && !w.ghiChu?.includes('[Đã Check-out') && !w.ghiChu?.includes('[CHECKOUT]')) {
+        if (isActiveResident(w)) {
           const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-          if (days !== null && days > 7) {
+          if (days !== null && days > overdueDays) {
             tamTruOverdue++;
           }
         }
@@ -745,7 +746,7 @@ export default function ReportDashboard() {
       fillRate, readyFillRate, designFillRate,
       workersWithRoom, missingData
     };
-  }, [filtered, activeFacilities, facilitiesList, filters.ktx, filters.building, filters.room, getRoomCap, capacityMode]);
+  }, [filtered, activeFacilities, facilitiesList, filters.ktx, filters.building, filters.room, getRoomCap, capacityMode, overdueDays]);
 
   const dailyBriefingData = useMemo<DailyBriefingInput>(() => {
     const scopeKtx = filters.ktx !== 'all' ? filters.ktx : (activeKtxList[0] || 'KTX Phước Vĩnh Tây');
@@ -771,9 +772,9 @@ export default function ReportDashboard() {
 
       if (w.tamTruStatus !== 'registered') {
         unreg++;
-        if (!w.ngayRaKTX && !w.ghiChu?.includes('[Đã Check-out') && !w.ghiChu?.includes('[CHECKOUT]')) {
+        if (isActiveResident(w)) {
           const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-          if (days !== null && days > 7) overdue++;
+          if (days !== null && days > overdueDays) overdue++;
         }
       }
 
@@ -886,13 +887,14 @@ export default function ReportDashboard() {
       todayLeft: todayFluctuation ? todayFluctuation.so_giam : 0,
       unregisteredTamTru: unreg,
       overdueTamTru: overdue,
+      tamTruOverdueDays: overdueDays,
       facilityIssuesCount,
       maintenanceBedsCount: supportCounts.maintenanceBeds,
       pendingRegistrationsCount: supportCounts.pendingRegistrations,
       pendingCheckoutsCount: supportCounts.pendingCheckouts,
       buildingStats,
     };
-  }, [filters.ktx, activeKtxList, workers, activeFacilities, getRoomCap, todayFluctuation, supportCounts, baselineConfig.baselineDate, capacityMode]);
+  }, [filters.ktx, activeKtxList, workers, activeFacilities, getRoomCap, todayFluctuation, supportCounts, baselineConfig.baselineDate, capacityMode, overdueDays]);
 
   const ktxBreakdownCounts = useMemo(() => {
     const metrics = computeSystemMetrics(filtered, {}, 'all', [], getRoomCap, facilitiesList);
@@ -1225,7 +1227,7 @@ export default function ReportDashboard() {
                     <option value="all">Tất cả</option>
                     <option value="registered">Đã ĐK tạm trú</option>
                     <option value="unregistered">Chưa ĐK tạm trú</option>
-                    <option value="overdue">Quá hạn (&gt; 7 ngày)</option>
+                    <option value="overdue">Quá hạn (&gt; {overdueDays} ngày)</option>
                   </select>
                 </div>
 
@@ -1411,9 +1413,9 @@ export default function ReportDashboard() {
                     type="button"
                     onClick={() => set('tamTru', filters.tamTru === 'overdue' ? 'all' : 'overdue')}
                     className={`text-left p-3 rounded-xl border transition-all ${filters.tamTru === 'overdue' ? 'ring-2 ring-rose-500 tint-dgr border-dgr' : 'tint-dgr/60 border-dgr/50 hover:tint-dgr'}`}
-                    title="Chưa đăng ký tạm trú quá 7 ngày kể từ ngày vào KTX"
+                    title={`Chưa đăng ký tạm trú quá ${overdueDays} ngày kể từ ngày vào KTX`}
                   >
-                    <span className="text-[11px] font-bold text-dgr block mb-1">Quá 7 ngày</span>
+                    <span className="text-[11px] font-bold text-dgr block mb-1">Quá {overdueDays} ngày</span>
                     <span className="text-xl font-extrabold text-dgr font-tabular">{stats.tamTruOverdue.toLocaleString('vi-VN')}</span>
                   </button>
                 </div>

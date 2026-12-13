@@ -58,7 +58,14 @@ import {
   summarizeTodayGateActivity,
   GATE_LOGS_UPDATED_EVENT,
 } from '@/lib/gateLogService';
-import { loadOperationalPolicy } from '@/lib/operationalConfig';
+import {
+  loadOperationalPolicy,
+  OPERATIONAL_POLICY_UPDATED_EVENT,
+  type OperationalPolicy,
+} from '@/lib/operationalConfig';
+import { fetchProfilesCached } from '@/lib/profilesCache';
+import { fetchWorkerFluctuationReport } from '@/lib/workerFluctuation';
+import { isActiveResident } from '@/data/workers';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 
 interface StaffOption {
@@ -70,7 +77,7 @@ interface StaffOption {
 interface PendingQrRow {
   id: string;
   ktx?: string | null;
-  type?: string | null;
+  ghi_chu?: string | null;
 }
 
 function formatDateTimeVN(iso: string | null): string {
@@ -121,7 +128,21 @@ export default function ShiftHandoverClient() {
 
   const currentShiftInfo = useMemo(() => detectCurrentShiftVN(), []);
   const todayVN = useMemo(() => getTodayDateVietnam(), []);
-  const curfewHour = useMemo(() => loadOperationalPolicy().curfewHour, []);
+  const [curfewHour, setCurfewHour] = useState<number>(() => loadOperationalPolicy().curfewHour);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPolicyUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<OperationalPolicy>).detail;
+      if (detail && typeof detail.curfewHour === 'number') {
+        setCurfewHour(detail.curfewHour);
+      } else {
+        setCurfewHour(loadOperationalPolicy().curfewHour);
+      }
+    };
+    window.addEventListener(OPERATIONAL_POLICY_UPDATED_EVENT, onPolicyUpdated);
+    return () => window.removeEventListener(OPERATIONAL_POLICY_UPDATED_EVENT, onPolicyUpdated);
+  }, []);
 
   // Data state
   const [logs, setLogs] = useState<ShiftHandoverLog[]>([]);
@@ -132,6 +153,7 @@ export default function ShiftHandoverClient() {
   const [activeTickets, setActiveTickets] = useState<MaintenanceTicket[]>([]);
   const [pendingQrRows, setPendingQrRows] = useState<PendingQrRow[]>([]);
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
+  const [todayFluctuation, setTodayFluctuation] = useState<{ entered: number; left: number } | null>(null);
   const [gateSummary, setGateSummary] = useState<{
     todayCurfewCount: number;
     activeVisitorsCount: number;
@@ -205,12 +227,20 @@ export default function ShiftHandoverClient() {
   const loadLiveSources = useCallback(async () => {
     setLoadingSnapshot(true);
     const supabase = createClient();
+    const scopeKtx = ktxScope === 'Tất cả KTX' ? '' : ktxScope;
     try {
-      const [facList, maintRes, qrRes, profRes] = await Promise.allSettled([
-        fetchFacilitiesList(true),
+      const [facList, maintRes, qrRes, profilesList, fluctRes] = await Promise.allSettled([
+        fetchFacilitiesList(false),
         fetchMaintenanceTickets({ activeOnly: true }),
-        supabase.from('worker_registrations').select('id, ktx, type').eq('status', 'pending'),
-        supabase.from('profiles').select('id, name, role').order('name', { ascending: true }),
+        supabase.from('worker_registrations').select('id, ktx, ghi_chu').eq('status', 'pending'),
+        fetchProfilesCached(false),
+        fetchWorkerFluctuationReport({
+          dateFrom: todayVN,
+          dateTo: todayVN,
+          ktx: scopeKtx,
+          day: '',
+          cutoffMode: 'realtime',
+        }),
       ]);
 
       if (facList.status === 'fulfilled' && Array.isArray(facList.value)) {
@@ -222,25 +252,27 @@ export default function ShiftHandoverClient() {
       if (qrRes.status === 'fulfilled' && !qrRes.value.error && Array.isArray(qrRes.value.data)) {
         setPendingQrRows(qrRes.value.data as PendingQrRow[]);
       }
-      if (
-        profRes.status === 'fulfilled' &&
-        !profRes.value.error &&
-        Array.isArray(profRes.value.data)
-      ) {
+      if (profilesList.status === 'fulfilled' && Array.isArray(profilesList.value)) {
         setStaffOptions(
-          (profRes.value.data as Array<{ id: string; name?: string | null; role?: string | null }>)
-            .filter(p => Boolean(p.name?.trim()))
+          profilesList.value
             .map(p => ({
               id: p.id,
-              name: String(p.name).trim(),
+              name: String(p.full_name || p.email?.split('@')[0] || '').trim(),
               role: String(p.role || 'staff'),
             }))
+            .filter(p => Boolean(p.name))
         );
+      }
+      if (fluctRes.status === 'fulfilled' && fluctRes.value?.today) {
+        setTodayFluctuation({
+          entered: Number(fluctRes.value.today.so_tang || 0),
+          left: Number(fluctRes.value.today.so_giam || 0),
+        });
       }
     } finally {
       setLoadingSnapshot(false);
     }
-  }, []);
+  }, [ktxScope, todayVN]);
 
   const loadGateSummary = useCallback(async () => {
     if (isTechnician) return;
@@ -283,7 +315,7 @@ export default function ShiftHandoverClient() {
     const matchKtx = (val?: string | null) =>
       scopeAll || (val || '').trim().toLowerCase() === ktxScope.trim().toLowerCase();
 
-    const activeWorkers = workers.filter(w => !w.ngayRaKTX && matchKtx(w.ktx));
+    const activeWorkers = workers.filter(w => isActiveResident(w) && matchKtx(w.ktx));
     const totalWorkers = activeWorkers.length;
 
     const totalCapacity = facilities.reduce((acc, f) => {
@@ -294,17 +326,16 @@ export default function ShiftHandoverClient() {
 
     const vacantBeds = Math.max(0, totalCapacity - totalWorkers);
 
-    const todayCheckIns = workers.filter(
-      w => matchKtx(w.ktx) && normalizeDatePrefix(w.ngayVaoKTX) === todayVN
+    const fallbackCheckIns = activeWorkers.filter(
+      w => normalizeDatePrefix(w.ngayVaoKTX) === todayVN
     ).length;
 
-    const todayCheckOuts = workers.filter(
-      w => matchKtx(w.ktx) && normalizeDatePrefix(w.ngayRaKTX) === todayVN
-    ).length;
+    const todayCheckIns = todayFluctuation ? todayFluctuation.entered : fallbackCheckIns;
+    const todayCheckOuts = todayFluctuation ? todayFluctuation.left : 0;
 
     const scopedQr = pendingQrRows.filter(r => matchKtx(r.ktx));
-    const pendingQrCheckouts = scopedQr.filter(
-      r => String(r.type || '').toLowerCase() === 'checkout'
+    const pendingQrCheckouts = scopedQr.filter(r =>
+      String(r.ghi_chu || '').trim().startsWith('[CHECKOUT]')
     ).length;
     const pendingQrRegistrations = scopedQr.length - pendingQrCheckouts;
 
@@ -335,7 +366,7 @@ export default function ShiftHandoverClient() {
       unassignedBedCount,
       capturedAt: new Date().toISOString(),
     };
-  }, [ktxScope, workers, facilities, pendingQrRows, activeTickets, todayVN]);
+  }, [ktxScope, workers, facilities, pendingQrRows, activeTickets, todayVN, todayFluctuation]);
 
   const pendingAckLogs = useMemo(
     () => logs.filter(l => l.status === 'pending_ack'),

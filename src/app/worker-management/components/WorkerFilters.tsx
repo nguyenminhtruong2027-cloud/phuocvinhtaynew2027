@@ -14,6 +14,7 @@ import {
   compareKtxNames,
 } from '@/data/workers';
 import { useKtxStructure } from '@/lib/ktxStructure';
+import { useOperations } from '@/context/OperationsContext';
 
 interface Props {
   filters: FilterState;
@@ -212,6 +213,8 @@ function ToTruongCombobox({
 }
 
 export default function WorkerFilters({ filters, onChange, workers }: Props) {
+  const { policy } = useOperations();
+  const overdueDays = policy.tamTruOverdueDays;
   const set = (key: keyof FilterState, val: string | boolean) =>
     onChange({ ...filters, [key]: val });
 
@@ -355,7 +358,7 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
             },
             {
               id: 'overdue',
-              label: 'Quá hạn >7 ngày',
+              label: `Quá hạn >${overdueDays} ngày`,
               active: filters.tamTruStatus === 'overdue',
               onClick: () =>
                 onChange({ ...filters, tamTruStatus: filters.tamTruStatus === 'overdue' ? '' : 'overdue' }),
@@ -483,7 +486,7 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
             <option value="">Tất cả</option>
             <option value="registered">🟢 Đã ĐK</option>
             <option value="unregistered">🟠 Chưa ĐK</option>
-            <option value="overdue">🔴 Quá hạn (&gt;7 ngày)</option>
+            <option value="overdue">🔴 Quá hạn (&gt;{overdueDays} ngày)</option>
           </select>
         </div>
 

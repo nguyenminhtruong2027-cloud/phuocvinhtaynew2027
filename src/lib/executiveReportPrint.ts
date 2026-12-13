@@ -6,6 +6,7 @@ import { escapeHtml, printHtmlViaIframe } from '@/lib/printHtml';
 import { getVNDateString, getVNDateTimeDisplay } from '@/lib/vnDate';
 import type { OperationalRiskReport } from '@/lib/riskRadar';
 import type { MaintenanceTicket } from '@/lib/maintenanceTickets';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export interface ExecutiveReportBuildingRow {
   day: string;
@@ -50,6 +51,7 @@ export function printExecutiveReportA4(input: ExecutiveReportInput): boolean {
   const [yyyy, mm, dd] = todayIso.split('-');
   const dateVN = `${dd}/${mm}/${yyyy}`;
   const generatedAt = getVNDateTimeDisplay();
+  const policy = loadOperationalPolicy();
 
   const totalOccupied = buildingRows.reduce((s, b) => s + b.occupied, 0);
   const totalCapacity = buildingRows.reduce((s, b) => s + b.capacity, 0);
@@ -269,8 +271,8 @@ export function printExecutiveReportA4(input: ExecutiveReportInput): boolean {
   <div class="summary-strip">
     <div class="strip-card">
       <strong>Pháp lý Tạm trú & Hồ sơ</strong>
-      <div>• Quá hạn &gt;7 ngày: <b>${riskReport.overdueTamTruCount}</b></div>
-      <div>• Sắp quá hạn (5–7 ngày): <b>${riskReport.approachingTamTruCount}</b></div>
+      <div>• Quá hạn &gt;${policy.tamTruOverdueDays} ngày: <b>${riskReport.overdueTamTruCount}</b></div>
+      <div>• Sắp quá hạn (${policy.tamTruWarnDays}–${policy.tamTruOverdueDays} ngày): <b>${riskReport.approachingTamTruCount}</b></div>
       <div>• Hồ sơ thiếu thông tin: <b>${riskReport.incompleteProfilesCount}</b></div>
     </div>
     <div class="strip-card">

@@ -950,12 +950,14 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Hồ sơ công nhân này đã bị xóa khỏi hệ thống ở phiên khác, không thể ghi đè khôi phục.');
     }
     const prevWorker = workerMetaByIdRef.current.get(worker.id) || workersRef.current.find(w => w.id === worker.id);
-    const fullRow = workerToDbRow(worker, {
+    const isCheckingOut = (worker.ngayRaKTX || '').trim() !== '';
+    const effectiveWorker: Worker = isCheckingOut ? { ...worker, giuong: '' } : worker;
+    const fullRow = workerToDbRow(effectiveWorker, {
       embedAddressInNote: !supportsAddress2025SchemaRef.current,
     });
 
     // Fast path: Phase 4 atomic RPC with Optimistic Locking (updated_at) & server-side bed lock
-    const expectedUpdatedAt = worker.updatedAt || prevWorker?.updatedAt || null;
+    const expectedUpdatedAt = effectiveWorker.updatedAt || prevWorker?.updatedAt || null;
     const atomicRow = supportsAddress2025SchemaRef.current ? fullRow : stripAddress2025Columns(fullRow, true);
     const atomicRes = await saveWorkerAtomic('update', atomicRow, expectedUpdatedAt);
     if (!atomicRes.rpcMissing) {
@@ -1013,23 +1015,35 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       const updatedWorker: Worker = mappedAtomic
         ? {
             ...mappedAtomic,
-            hoKhauMoi: worker.hoKhauMoi ?? mappedAtomic.hoKhauMoi ?? '',
-            queQuanMoi: worker.queQuanMoi ?? mappedAtomic.queQuanMoi ?? '',
-            diaChiStatus: worker.diaChiStatus ?? mappedAtomic.diaChiStatus,
+            giuong: isCheckingOut ? '' : mappedAtomic.giuong,
+            hoKhauMoi: effectiveWorker.hoKhauMoi ?? mappedAtomic.hoKhauMoi ?? '',
+            queQuanMoi: effectiveWorker.queQuanMoi ?? mappedAtomic.queQuanMoi ?? '',
+            diaChiStatus: effectiveWorker.diaChiStatus ?? mappedAtomic.diaChiStatus,
             updatedAt: latestUpdatedAt || mappedAtomic.updatedAt,
           }
         : {
             ...prevWorker,
-            ...worker,
-            khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
+            ...effectiveWorker,
+            khoaTraCuu: String(fullRow.khoa_tra_cuu || `${effectiveWorker.ktx}|${effectiveWorker.day}|${effectiveWorker.phongSo}`),
             updatedAt: latestUpdatedAt || new Date().toISOString(),
           };
-      workerMetaByIdRef.current.set(worker.id, updatedWorker);
-      setWorkers(prev => {
-        const next = prev.map(w => (w.id === worker.id ? updatedWorker : w));
-        persistWorkersSnapshot(next);
-        return next;
-      });
+      if (isCheckingOut) {
+        // Defense-in-depth: ensure any occupied bed row in public.beds is freed even if older SQL RPC is deployed
+        await releaseBedsForWorkers(supabase, [effectiveWorker.id]).catch(() => {});
+        workerMetaByIdRef.current.delete(effectiveWorker.id);
+        setWorkers(prev => {
+          const next = prev.filter(w => w.id !== effectiveWorker.id);
+          persistWorkersSnapshot(next);
+          return next;
+        });
+      } else {
+        workerMetaByIdRef.current.set(effectiveWorker.id, updatedWorker);
+        setWorkers(prev => {
+          const next = prev.map(w => (w.id === effectiveWorker.id ? updatedWorker : w));
+          persistWorkersSnapshot(next);
+          return next;
+        });
+      }
       invalidateWorkersDownstream();
       return;
     }
@@ -1074,18 +1088,28 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       markWorkersDeleted([worker.id]);
       throw new Error('Hồ sơ công nhân không còn tồn tại trên máy chủ (đã bị xóa ở phiên khác).');
     }
-    await syncBedForWorkerSave(supabase, prevWorker, worker);
+    await syncBedForWorkerSave(supabase, prevWorker, effectiveWorker);
     const updatedWorker: Worker = {
       ...prevWorker,
-      ...worker,
-      khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
+      ...effectiveWorker,
+      khoaTraCuu: String(fullRow.khoa_tra_cuu || `${effectiveWorker.ktx}|${effectiveWorker.day}|${effectiveWorker.phongSo}`),
     };
-    workerMetaByIdRef.current.set(worker.id, updatedWorker);
-    setWorkers(prev => {
-      const next = prev.map(w => (w.id === worker.id ? updatedWorker : w));
-      persistWorkersSnapshot(next);
-      return next;
-    });
+    if (isCheckingOut) {
+      await releaseBedsForWorkers(supabase, [effectiveWorker.id]).catch(() => {});
+      workerMetaByIdRef.current.delete(effectiveWorker.id);
+      setWorkers(prev => {
+        const next = prev.filter(w => w.id !== effectiveWorker.id);
+        persistWorkersSnapshot(next);
+        return next;
+      });
+    } else {
+      workerMetaByIdRef.current.set(effectiveWorker.id, updatedWorker);
+      setWorkers(prev => {
+        const next = prev.map(w => (w.id === effectiveWorker.id ? updatedWorker : w));
+        persistWorkersSnapshot(next);
+        return next;
+      });
+    }
     invalidateWorkersDownstream();
   }, [supabase, markWorkersDeleted, persistWorkersSnapshot, invalidateWorkersDownstream]);
 

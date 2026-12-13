@@ -51,6 +51,15 @@ export interface Worker {
 /** Fallback room capacity only used when `facilities.giuong` has no entry. */
 export const DEFAULT_ROOM_CAPACITY = 20;
 
+/** Canonical active-resident predicate shared across dashboards, reports, handovers, and guards. */
+export function isActiveResident(w?: Pick<Worker, 'ngayRaKTX' | 'ghiChu'> | null): boolean {
+  if (!w) return false;
+  if (w.ngayRaKTX && String(w.ngayRaKTX).trim() !== '') return false;
+  const note = w.ghiChu || '';
+  if (note.includes('[Đã Check-out') || note.includes('[CHECKOUT]')) return false;
+  return true;
+}
+
 export type RoomCapacityLookup = (ktx: string, day: string, phong: string) => number;
 
 export function compareKtxNames(a: string, b: string): number {

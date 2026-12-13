@@ -1,5 +1,6 @@
 import { escapeHtml } from '@/lib/printHtml';
 import { getVNDateString, getVNDateTimeDisplay } from '@/lib/vnDate';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export interface DailyBriefingBuildingStat {
   day: string;
@@ -33,6 +34,7 @@ export interface DailyBriefingInput {
   todayLeft: number;
   unregisteredTamTru: number;
   overdueTamTru: number;
+  tamTruOverdueDays?: number;
   facilityIssuesCount: number;
   maintenanceBedsCount: number;
   activeMaintenanceTicketsCount?: number;
@@ -111,10 +113,12 @@ export function buildZaloDailyBriefing(input: DailyBriefingInput): string {
     );
   }
 
+  const overdueDays = input.tamTruOverdueDays ?? loadOperationalPolicy().tamTruOverdueDays;
+
   lines.push(
     ``,
     `4. CẢNH BÁO CẦN XỬ LÝ`,
-    `- Tạm trú: ${input.unregisteredTamTru} chưa ĐK (${input.overdueTamTru} quá hạn > 7 ngày)`,
+    `- Tạm trú: ${input.unregisteredTamTru} chưa ĐK (${input.overdueTamTru} quá hạn > ${overdueDays} ngày)`,
     `- Phòng quá tải: ${input.overloadedRooms} phòng`,
     `- Bảo trì CSVC: ${input.facilityIssuesCount} phòng có ghi chú hỏng · ${input.maintenanceBedsCount} giường bảo trì`
   );
@@ -168,6 +172,7 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
   const readyEmpty = input.readyEmptyRooms ?? input.emptyRooms;
   const hasTierGap = uninstalledRooms > 0 && designCap !== readyCap;
   const readyVacant = Math.max(0, readyCap - input.totalWorkers);
+  const overdueDays = input.tamTruOverdueDays ?? loadOperationalPolicy().tamTruOverdueDays;
 
   const buildingRows = input.buildingStats
     .map(b => {
@@ -310,7 +315,7 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
 
   <h3>2. Tổng hợp cảnh báo & tồn đọng</h3>
   <div class="alert-box">
-    <div><strong>Chưa ĐK tạm trú:</strong> ${input.unregisteredTamTru} người (${input.overdueTamTru} quá hạn &gt; 7 ngày)</div>
+    <div><strong>Chưa ĐK tạm trú:</strong> ${input.unregisteredTamTru} người (${input.overdueTamTru} quá hạn &gt; ${overdueDays} ngày)</div>
     <div><strong>Phòng quá tải:</strong> ${input.overloadedRooms} phòng</div>
     <div><strong>Sự cố thiết bị CSVC:</strong> ${input.facilityIssuesCount} phòng có ghi chú</div>
     <div><strong>Giường đang bảo trì:</strong> ${input.maintenanceBedsCount} giường</div>

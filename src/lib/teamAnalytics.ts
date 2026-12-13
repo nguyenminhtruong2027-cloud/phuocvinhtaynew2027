@@ -1,9 +1,10 @@
 'use client';
 
-import { Worker, naturalSortCompare } from '@/data/workers';
+import { Worker, isActiveResident, naturalSortCompare } from '@/data/workers';
 import { exportToExcel } from '@/lib/exportExcel';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export type TeamGroupDimension = 'toTruong' | 'tieuDoan' | 'donVi';
 
@@ -39,26 +40,14 @@ export interface TeamGroupSummary {
   recentAbsentIds: Set<string>;
 }
 
-function isCheckedOut(w: Worker): boolean {
-  return Boolean(
-    w.ngayRaKTX ||
-    w.ghiChu?.includes('[Đã Check-out') ||
-    w.ghiChu?.includes('[CHECKOUT]')
-  );
-}
-
-function formatDateVNDisplay(isoDate: string): string {
-  const parts = isoDate.split('-');
-  if (parts.length !== 3) return isoDate;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
-
 export function buildTeamGroups(
   workers: Worker[],
   dimension: TeamGroupDimension,
-  recentAbsentWorkerIds?: Set<string>
+  recentAbsentWorkerIds?: Set<string>,
+  overdueDaysOverride?: number
 ): TeamGroupSummary[] {
-  const active = workers.filter(w => !isCheckedOut(w));
+  const overdueDays = overdueDaysOverride ?? loadOperationalPolicy().tamTruOverdueDays;
+  const active = workers.filter(isActiveResident);
   const map = new Map<string, { displayName: string; isUnassigned: boolean; items: Worker[] }>();
 
   for (const w of active) {
@@ -131,7 +120,7 @@ export function buildTeamGroups(
       if (w.tamTruStatus !== 'registered') {
         unregisteredTamTru.push(w);
         const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-        if (days !== null && days > 7) {
+        if (days !== null && days > overdueDays) {
           overdueTamTru.push(w);
         }
       }
@@ -226,15 +215,22 @@ function dimensionPrefix(d: TeamGroupDimension): string {
   return 'Đơn vị';
 }
 
+function formatDateVNDisplay(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
 /** Template 1: Full team headcount & room roster for Zalo */
 export function buildTeamRosterZaloMessage(group: TeamGroupSummary): string {
   const today = formatDateVNDisplay(getVNDateString());
+  const overdueDays = loadOperationalPolicy().tamTruOverdueDays;
   const lines: string[] = [
     `📋 BÁO CÁO QUÂN SỐ KTX PHƯỚC VĨNH TÂY (${today})`,
     `👤 ${dimensionPrefix(group.dimension)}: ${group.name}${group.leaderPhone ? ` (${group.leaderPhone})` : ''}`,
     `👥 Tổng quân số: ${group.totalWorkers} người (${group.maleCount} Nam · ${group.femaleCount} Nữ)`,
     `🏠 Đang ở: ${group.roomCount} phòng (${group.buildingCount} dãy) | Chưa xếp giường: ${group.noBedWorkers.length}`,
-    `📄 Chưa ĐK tạm trú: ${group.unregisteredTamTru.length} (Quá hạn >7 ngày: ${group.overdueTamTru.length})`,
+    `📄 Chưa ĐK tạm trú: ${group.unregisteredTamTru.length} (Quá hạn >${overdueDays} ngày: ${group.overdueTamTru.length})`,
     ``,
     `📍 CHI TIẾT PHÂN BỔ PHÒNG:`,
   ];
@@ -262,6 +258,7 @@ export function buildTeamRosterZaloMessage(group: TeamGroupSummary): string {
 /** Template 2: Temporary Residence reminder for Zalo */
 export function buildTeamTamTruZaloMessage(group: TeamGroupSummary): string {
   const today = formatDateVNDisplay(getVNDateString());
+  const overdueDays = loadOperationalPolicy().tamTruOverdueDays;
   const list = group.unregisteredTamTru;
   if (list.length === 0) {
     return `✅ THÔNG BÁO TẠM TRÚ (${today})\n${dimensionPrefix(group.dimension)} ${group.name}: 100% quân số (${group.totalWorkers} người) đã hoàn tất đăng ký tạm trú. Xin cảm ơn!`;
@@ -270,14 +267,14 @@ export function buildTeamTamTruZaloMessage(group: TeamGroupSummary): string {
   const lines: string[] = [
     `⚠️ NHẮC NHỞ ĐĂNG KÝ TẠM TRÚ KTX (${today})`,
     `👤 ${dimensionPrefix(group.dimension)}: ${group.name}`,
-    `📌 Có ${list.length}/${group.totalWorkers} công nhân chưa hoàn tất tạm trú (${group.overdueTamTru.length} quá hạn > 7 ngày):`,
+    `📌 Có ${list.length}/${group.totalWorkers} công nhân chưa hoàn tất tạm trú (${group.overdueTamTru.length} quá hạn > ${overdueDays} ngày):`,
     ``,
   ];
 
   list.forEach((w, idx) => {
     const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
     const loc = w.day && w.phongSo ? `${w.day} - ${formatRoomDisplay(w.phongSo)}` : 'Chưa xếp phòng';
-    const overdueTag = days !== null && days > 7 ? ` [QUÁ HẠN ${days} NGÀY]` : days !== null ? ` (${days} ngày)` : '';
+    const overdueTag = days !== null && days > overdueDays ? ` [QUÁ HẠN ${days} NGÀY]` : days !== null ? ` (${days} ngày)` : '';
     lines.push(`${idx + 1}. ${w.hoVaTen} · ${loc}${overdueTag}`);
   });
 
@@ -329,8 +326,9 @@ export function buildBlockSummaryZaloMessage(
   workers: Worker[]
 ): string {
   const today = formatDateVNDisplay(getVNDateString());
+  const overdueDays = loadOperationalPolicy().tamTruOverdueDays;
   const active = workers.filter(w => {
-    if (isCheckedOut(w)) return false;
+    if (!isActiveResident(w)) return false;
     if (ktxFilter && ktxFilter !== 'all' && (w.ktx || '').trim() !== ktxFilter.trim()) return false;
     if (dayFilter && dayFilter !== 'all' && (w.day || '').trim() !== dayFilter.trim()) return false;
     return true;
@@ -363,7 +361,7 @@ export function buildBlockSummaryZaloMessage(
       stat.unregistered += 1;
       totalUnreg += 1;
       const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      if (days !== null && days > 7) totalOverdue += 1;
+      if (days !== null && days > overdueDays) totalOverdue += 1;
     }
   }
 
@@ -371,7 +369,7 @@ export function buildBlockSummaryZaloMessage(
     `📊 BÁO CÁO NHANH QUÂN SỐ KTX (${today})`,
     `🏢 Phạm vi: ${scopeLabel}`,
     `👥 Tổng quân số: ${active.length} người (Nam: ${male} | Nữ: ${female})`,
-    `📄 Tạm trú: ${active.length - totalUnreg} đã ĐK | ${totalUnreg} chưa ĐK (${totalOverdue} quá hạn >7 ngày)`,
+    `📄 Tạm trú: ${active.length - totalUnreg} đã ĐK | ${totalUnreg} chưa ĐK (${totalOverdue} quá hạn >${overdueDays} ngày)`,
     ``,
     `📌 PHÂN BỔ THEO DÃY:`,
   ];
