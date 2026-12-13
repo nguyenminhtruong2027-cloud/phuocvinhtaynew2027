@@ -11,7 +11,11 @@ import { normalizeBedLabel } from '@/lib/bedSync';
 import { parseVNDateSafe } from '@/lib/vnDate';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
 import { createClient } from '@/lib/supabase/client';
-import { RoomAssignmentCandidate, suggestOptimalRooms } from '@/lib/smartRoomAssign';
+import {
+  fetchRoomAllocationConstraints,
+  RoomAssignmentCandidate,
+  suggestOptimalRooms,
+} from '@/lib/smartRoomAssign';
 import { useAuth } from '@/context/AuthContext';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import { type DecodedCCCDData } from '@/lib/cccdQrDecoder';
@@ -336,15 +340,23 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   );
 
   const [facilitiesCatalog, setFacilitiesCatalog] = useState<FacilityItem[]>([]);
+  const [lockedRoomKeys, setLockedRoomKeys] = useState<Set<string>>(() => new Set());
+  const [blockedBedsByRoom, setBlockedBedsByRoom] = useState<Map<string, Set<string>>>(() => new Map());
   const [showSmartSuggestions, setShowSmartSuggestions] = useState(false);
 
   useEffect(() => {
     let active = true;
-    fetchFacilitiesList(false)
-      .then(list => {
-        if (active && list) setFacilitiesCatalog(list);
-      })
-      .catch(() => {});
+    Promise.all([
+      fetchFacilitiesList(false).catch(() => []),
+      fetchRoomAllocationConstraints().catch(() => null),
+    ]).then(([list, constraints]) => {
+      if (!active) return;
+      if (list) setFacilitiesCatalog(list);
+      if (constraints) {
+        setLockedRoomKeys(constraints.lockedRoomKeys);
+        setBlockedBedsByRoom(constraints.blockedBedsByRoom);
+      }
+    });
     return () => { active = false; };
   }, []);
 
@@ -366,7 +378,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
       allWorkers,
       scopedFacilities,
       genderMap,
-      { preferPhase1: isAdmin, limit: 4 }
+      { preferPhase1: isAdmin, limit: 4, lockedRoomKeys, blockedBedsByRoom }
     );
   }, [
     showSmartSuggestions,
@@ -379,6 +391,8 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     watchedTieuDoan,
     watchedKtx,
     allWorkers,
+    lockedRoomKeys,
+    blockedBedsByRoom,
   ]);
 
   const applySmartCandidate = (cand: RoomAssignmentCandidate) => {

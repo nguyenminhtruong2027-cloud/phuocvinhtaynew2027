@@ -57,12 +57,17 @@ export const AUDIT_ACTION_META: Record<AuditAction, AuditActionMeta> = {
   CANCEL_RESERVE_BED: { action: 'CANCEL_RESERVE_BED', labelVi: 'Hủy giữ chỗ giường', shortVi: 'Hủy giữ chỗ', category: 'bed', severity: 'normal' },
   SHIFT_HANDOVER_CREATE: { action: 'SHIFT_HANDOVER_CREATE', labelVi: 'Lập biên bản giao ca 24/7', shortVi: 'Giao ca 24/7', category: 'facility', severity: 'normal' },
   SHIFT_HANDOVER_ACK: { action: 'SHIFT_HANDOVER_ACK', labelVi: 'Ký xác nhận nhận ca trực', shortVi: 'Nhận ca 24/7', category: 'facility', severity: 'normal' },
+  WORKFLOW_PROPOSAL_CREATE: { action: 'WORKFLOW_PROPOSAL_CREATE', labelVi: 'Tạo đề xuất liên dãy / mở khóa', shortVi: 'Tạo đề xuất', category: 'bed', severity: 'normal' },
+  WORKFLOW_PROPOSAL_APPROVE: { action: 'WORKFLOW_PROPOSAL_APPROVE', labelVi: 'Phê duyệt đề xuất liên dãy', shortVi: 'Duyệt đề xuất', category: 'bed', severity: 'warning' },
+  WORKFLOW_PROPOSAL_REJECT: { action: 'WORKFLOW_PROPOSAL_REJECT', labelVi: 'Từ chối đề xuất liên dãy', shortVi: 'Từ chối ĐX', category: 'bed', severity: 'normal' },
+  GATE_LOG_CREATE: { action: 'GATE_LOG_CREATE', labelVi: 'Ghi nhận Sổ cổng / Về muộn', shortVi: 'Sổ cổng', category: 'sensitive', severity: 'warning' },
+  PREVENTIVE_MAINT_UPDATE: { action: 'PREVENTIVE_MAINT_UPDATE', labelVi: 'Cập nhật lịch bảo dưỡng định kỳ', shortVi: 'Bảo dưỡng ĐK', category: 'facility', severity: 'normal' },
 };
 
 export const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all' | 'anomaly'>, AuditAction[]> = {
-  sensitive: ['DELETE', 'Xóa', 'CHECKOUT_REQUEST', 'CHECKOUT_APPROVED', 'BATCH_CHECKOUT', 'WORKER_HARD_DELETE', 'DISCIPLINE_CREATE', 'DISCIPLINE_UPDATE', 'DISCIPLINE_DELETE', 'BLACKLIST_ADD', 'BLACKLIST_REVOKE'],
+  sensitive: ['DELETE', 'Xóa', 'CHECKOUT_REQUEST', 'CHECKOUT_APPROVED', 'BATCH_CHECKOUT', 'WORKER_HARD_DELETE', 'DISCIPLINE_CREATE', 'DISCIPLINE_UPDATE', 'DISCIPLINE_DELETE', 'BLACKLIST_ADD', 'BLACKLIST_REVOKE', 'GATE_LOG_CREATE'],
   qr: ['APPROVE_REGISTRATION', 'BED_INSPECT_CONFIRM', 'ATTENDANCE_SESSION', 'ATTENDANCE_UPDATE', 'CREATE', 'Thêm', 'IMPORT', 'Import'],
-  bed: ['BED_REASSIGN', 'SWAP_BEDS', 'RESERVE_BED', 'CANCEL_RESERVE_BED', 'Chuyển phòng', 'UPDATE', 'Sửa', 'Đổi trạng thái tạm trú', 'ROOM_CONSOLIDATION'],
+  bed: ['BED_REASSIGN', 'SWAP_BEDS', 'RESERVE_BED', 'CANCEL_RESERVE_BED', 'Chuyển phòng', 'UPDATE', 'Sửa', 'Đổi trạng thái tạm trú', 'ROOM_CONSOLIDATION', 'WORKFLOW_PROPOSAL_CREATE', 'WORKFLOW_PROPOSAL_APPROVE', 'WORKFLOW_PROPOSAL_REJECT'],
   facility: [
     'FACILITY_CREATE',
     'FACILITY_UPDATE',
@@ -71,6 +76,7 @@ export const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all' | 'anomaly'>,
     'MAINTENANCE_TICKET_UPDATE',
     'MAINTENANCE_TICKET_RESOLVE',
     'MAINTENANCE_TICKET_DELETE',
+    'PREVENTIVE_MAINT_UPDATE',
     'SHIFT_HANDOVER_CREATE',
     'SHIFT_HANDOVER_ACK',
   ],

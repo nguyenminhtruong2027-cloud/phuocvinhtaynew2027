@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/client';
 import { getVNDateString } from '@/lib/vnDate';
 import { extractRoomNumber } from '@/lib/facilityCapacity';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export const PORTAL_SAVED_CODE_KEY = 'ktx_pvt_worker_portal_code_v1';
 
@@ -134,8 +135,13 @@ export function computeStayDays(ngayVaoKtx?: string | null): number | null {
 
 export function getTamTruSummary(
   status: PortalResident['tam_tru_status'],
-  ngayVaoKtx?: string | null
+  ngayVaoKtx?: string | null,
+  overdueDaysOverride?: number
 ): TamTruSummary {
+  const limit = Math.max(
+    1,
+    Math.min(30, Math.round(overdueDaysOverride ?? loadOperationalPolicy().tamTruOverdueDays))
+  );
   const days = computeStayDays(ngayVaoKtx);
   if (status === 'registered') {
     return {
@@ -153,24 +159,24 @@ export function getTamTruSummary(
       detail: 'Vui lòng liên hệ quản lý dãy nếu bạn cần xác nhận tình trạng khai báo tạm trú.',
     };
   }
-  if (days !== null && days > 7) {
+  if (days !== null && days > limit) {
     return {
       state: 'overdue',
       daysSinceEntry: days,
       label: `Quá hạn tạm trú (${days} ngày)`,
-      detail: 'Đã quá 7 ngày từ lúc nhận phòng. Vui lòng mang CCCD gặp ban quản lý KTX bổ sung ngay.',
+      detail: `Đã quá ${limit} ngày từ lúc nhận phòng. Vui lòng mang CCCD gặp ban quản lý KTX bổ sung ngay.`,
     };
   }
   if (days !== null) {
-    const remain = Math.max(0, 7 - days);
+    const remain = Math.max(0, limit - days);
     return {
       state: 'pending',
       daysSinceEntry: days,
       label: 'Chưa khai báo tạm trú',
       detail:
         remain === 0
-          ? 'Hôm nay là hạn cuối 7 ngày khai báo tạm trú. Vui lòng liên hệ ban quản lý KTX.'
-          : `Ngày thứ ${days}/7 từ lúc nhận phòng — còn ${remain} ngày để bổ sung tạm trú.`,
+          ? `Hôm nay là hạn cuối ${limit} ngày khai báo tạm trú. Vui lòng liên hệ ban quản lý KTX.`
+          : `Ngày thứ ${days}/${limit} từ lúc nhận phòng — còn ${remain} ngày để bổ sung tạm trú.`,
     };
   }
   return {

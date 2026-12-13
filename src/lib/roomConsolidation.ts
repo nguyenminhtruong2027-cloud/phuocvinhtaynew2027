@@ -20,6 +20,8 @@ export interface ConsolidationOptions {
   sameDayOnly: boolean;
   sameContractorPriority: boolean;
   allowBlockFn?: (day: string, ktx: string) => boolean;
+  lockedRoomKeys?: Set<string>;
+  blockedBedsByRoom?: Map<string, Set<string>>;
 }
 
 export interface ConsolidationRoomBucket {
@@ -256,6 +258,8 @@ export function computeConsolidationPlan(
       {
         bucket: ConsolidationRoomBucket;
         currentCount: number;
+        blockedCount: number;
+        isLocked: boolean;
         usedBeds: Set<number>;
         emptied: boolean;
         receivedIncoming: boolean;
@@ -263,10 +267,25 @@ export function computeConsolidationPlan(
     >();
 
     buckets.forEach(b => {
+      const usedBeds = new Set(b.usedBedNumbers);
+      const blockedSet = options.blockedBedsByRoom?.get(b.key);
+      let blockedCount = 0;
+      if (blockedSet) {
+        blockedSet.forEach(bedStr => {
+          const num = parseBedNumber(bedStr);
+          if (num !== null) {
+            if (!usedBeds.has(num) && num <= b.capacity) blockedCount++;
+            usedBeds.add(num);
+          }
+        });
+      }
+      const isLocked = Boolean(options.lockedRoomKeys?.has(b.key));
       state.set(b.key, {
         bucket: b,
         currentCount: b.workers.length,
-        usedBeds: new Set(b.usedBedNumbers),
+        blockedCount,
+        isLocked,
+        usedBeds,
         emptied: false,
         receivedIncoming: false,
       });
@@ -297,8 +316,8 @@ export function computeConsolidationPlan(
 
       state.forEach((cand, candKey) => {
         if (candKey === source.key) return;
-        if (cand.emptied) return;
-        const freeBeds = cand.bucket.capacity - cand.currentCount;
+        if (cand.emptied || cand.isLocked) return;
+        const freeBeds = cand.bucket.capacity - cand.currentCount - cand.blockedCount;
         if (freeBeds < need) return;
         if (options.sameDayOnly && cand.bucket.day !== source.day) return;
 
@@ -459,8 +478,9 @@ export function buildConsolidationOrderHtml(
   <meta charset="utf-8" />
   <title>Lệnh Điều Chuyển & Dồn Phòng KTX Phước Vĩnh Tây</title>
   <style>
-    @page { size: A4 portrait; margin: 14mm; }
-    body { font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; font-size: 11.5px; line-height: 1.45; margin: 0; }
+    @page { size: A4 portrait; margin: 0; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; font-size: 11.5px; line-height: 1.45; margin: 0; padding: 12mm 14mm; }
     .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
     .brand { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; }
     .sub { font-size: 10.5px; color: #475569; margin-top: 2px; }

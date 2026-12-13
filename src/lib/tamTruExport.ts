@@ -17,6 +17,7 @@ import {
   type TamTruValidationItem,
 } from '@/lib/cccdHelpers';
 import { getEffectivePostMergerAddress } from '@/lib/vnAddress2025';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export type TamTruExportScope = 'unregistered' | 'overdue' | 'expiring' | 'today' | 'all';
 export type { TamTruExportTemplate };
@@ -166,9 +167,11 @@ function matchesEnteredToday(w: Worker, todayVN: string): boolean {
 export function filterWorkersForTamTru(
   workers: Worker[],
   scope: TamTruExportScope,
-  ktxFilter?: string
+  ktxFilter?: string,
+  overdueDaysOverride?: number
 ): Worker[] {
   const todayVN = getVNDateString();
+  const overdueLimit = overdueDaysOverride ?? loadOperationalPolicy().tamTruOverdueDays;
   const active = workers.filter(w => {
     if (isCheckedOut(w)) return false;
     if (ktxFilter && ktxFilter !== 'all' && (w.ktx || '').trim() !== ktxFilter.trim()) {
@@ -184,7 +187,7 @@ export function filterWorkersForTamTru(
     filtered = active.filter(w => {
       if (w.tamTruStatus === 'registered') return false;
       const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      return days !== null && days > 7;
+      return days !== null && days > overdueLimit;
     });
   } else if (scope === 'expiring') {
     filtered = active.filter(w => {
@@ -301,10 +304,14 @@ export function buildFullWorkerExportRows(list: Worker[]): Record<string, string
  * Canonical full-field row builder for Temporary Residence declarations (Mẫu CT01 / ASM / Đợt nộp Công an xã).
  * Ensures every CCCD, personal, residence, KTX, and temporary-residence column is always exported completely.
  */
-export function buildFullTamTruExportRows(list: Worker[]): Record<string, string | number>[] {
+export function buildFullTamTruExportRows(
+  list: Worker[],
+  overdueDaysOverride?: number
+): Record<string, string | number>[] {
+  const overdueLimit = overdueDaysOverride ?? loadOperationalPolicy().tamTruOverdueDays;
   return list.map((w, idx) => {
     const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-    const isOverdue = w.tamTruStatus !== 'registered' && stayDays !== null && stayDays > 7;
+    const isOverdue = w.tamTruStatus !== 'registered' && stayDays !== null && stayDays > overdueLimit;
     const tamTruExpiry = w.tamTruStatus === 'registered' ? getDateExpiryStatus(w.tamTruHetHan, 15) : null;
 
     let statusText = 'Chưa đăng ký';
@@ -372,13 +379,14 @@ export function exportTamTruDeclaration(
   docMeta?: TamTruDocumentMeta
 ): TamTruExportResult {
   const todayVN = getVNDateString();
-  const list = filterWorkersForTamTru(workers, scope, ktxFilter);
+  const overdueLimit = loadOperationalPolicy().tamTruOverdueDays;
+  const list = filterWorkersForTamTru(workers, scope, ktxFilter, overdueLimit);
 
   const scopeSlug =
     scope === 'unregistered'
       ? 'ChuaDK'
       : scope === 'overdue'
-      ? 'QuaHan7Ngay'
+      ? `QuaHan${overdueLimit}Ngay`
       : scope === 'expiring'
       ? 'SapHetHanTamTru'
       : scope === 'today'

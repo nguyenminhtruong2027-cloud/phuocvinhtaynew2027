@@ -30,6 +30,7 @@ import {
   computeConsolidationPlan,
   ConsolidationMoveGroup,
 } from '@/lib/roomConsolidation';
+import { fetchRoomAllocationConstraints } from '@/lib/smartRoomAssign';
 import { reconcileBedsWithWorkers, releaseBedByLocation } from '@/lib/bedSync';
 import { printHtmlViaIframe } from '@/lib/printHtml';
 import { exportToExcel } from '@/lib/exportExcel';
@@ -64,19 +65,27 @@ export default function RoomConsolidationModal({
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>(
     () => loadSavedRoomGenderMap()
   );
+  const [lockedRoomKeys, setLockedRoomKeys] = useState<Set<string>>(() => new Set());
+  const [blockedBedsByRoom, setBlockedBedsByRoom] = useState<Map<string, Set<string>>>(() => new Map());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [executing, setExecuting] = useState(false);
   const [executedMoves, setExecutedMoves] = useState<ConsolidationMoveGroup[] | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetchRoomLabelsAuthoritative()
-      .then(res => {
-        if (active && res.ok) {
-          setRoomGenderMap(prev => ({ ...prev, ...res.data }));
-        }
-      })
-      .catch(() => {});
+    Promise.all([
+      fetchRoomLabelsAuthoritative().catch(() => null),
+      fetchRoomAllocationConstraints().catch(() => null),
+    ]).then(([res, constraints]) => {
+      if (!active) return;
+      if (res && res.ok) {
+        setRoomGenderMap(prev => ({ ...prev, ...res.data }));
+      }
+      if (constraints) {
+        setLockedRoomKeys(constraints.lockedRoomKeys);
+        setBlockedBedsByRoom(constraints.blockedBedsByRoom);
+      }
+    });
     return () => {
       active = false;
     };
@@ -90,8 +99,10 @@ export default function RoomConsolidationModal({
         sameDayOnly,
         sameContractorPriority,
         allowBlockFn: isAdmin ? undefined : (day, ktx) => canWriteBlock(day, ktx),
+        lockedRoomKeys,
+        blockedBedsByRoom,
       }),
-    [workers, facilities, capacities, roomGenderMap, ktxFilter, maxFillPercent, sameDayOnly, sameContractorPriority, isAdmin, canWriteBlock]
+    [workers, facilities, capacities, roomGenderMap, ktxFilter, maxFillPercent, sameDayOnly, sameContractorPriority, isAdmin, canWriteBlock, lockedRoomKeys, blockedBedsByRoom]
   );
 
   // Sync selection whenever plan changes

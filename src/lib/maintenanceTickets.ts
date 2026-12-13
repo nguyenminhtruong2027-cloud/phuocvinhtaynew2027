@@ -176,7 +176,7 @@ export async function fetchPublicRoomActiveTickets(
 ): Promise<{ tickets: PublicRoomActiveTicket[]; rpcUnavailable: boolean }> {
   const cleanKtx = ktx.trim();
   const cleanDay = day.trim();
-  const cleanPhong = (extractRoomNumber(phongSo) || phongSo).trim();
+  const cleanPhong = (normalizeRoomLabel(phongSo) || extractRoomNumber(phongSo) || phongSo).trim();
   if (!cleanKtx || !cleanDay || !cleanPhong) {
     return { tickets: [], rpcUnavailable: false };
   }
@@ -248,7 +248,7 @@ export async function submitPublicMaintenanceTicket(input: {
 }): Promise<{ ticketCode: string; duplicate: boolean }> {
   const ktx = input.ktx.trim().slice(0, 120);
   const day = input.day.trim().slice(0, 80);
-  const phong = (extractRoomNumber(input.phong_so) || input.phong_so).trim().slice(0, 60);
+  const phong = (normalizeRoomLabel(input.phong_so) || extractRoomNumber(input.phong_so) || input.phong_so).trim().slice(0, 60);
   const desc = input.description.trim().slice(0, 600);
   const reporterName = (input.reporter_name || '').trim().slice(0, 120);
   const reporterPhone = (input.reporter_phone || '').trim().slice(0, 30);
@@ -693,7 +693,11 @@ BEGIN
   IF v_role = 'technician' AND (array_length(v_blocks,1) IS NULL OR array_length(v_blocks,1) = 0) THEN RETURN true; END IF;
   IF v_role NOT IN ('technician','staff') OR array_length(v_blocks,1) IS NULL THEN RETURN false; END IF;
   FOREACH v_b IN ARRAY v_blocks LOOP
-    IF lower(trim(v_b)) = (v_ktx || ' - ' || v_day) OR lower(trim(v_b)) = v_day OR (position(' - ' in v_b) > 0 AND lower(trim(split_part(v_b,' - ',2))) = v_day) THEN RETURN true; END IF;
+    IF lower(trim(v_b)) = (v_ktx || ' - ' || v_day)
+      OR (position(' - ' in v_b) = 0 AND lower(trim(v_b)) = v_day)
+      OR (position(' - ' in v_b) > 0 AND lower(trim(split_part(v_b,' - ',1))) = v_ktx AND lower(trim(split_part(v_b,' - ',2))) = v_day) THEN
+      RETURN true;
+    END IF;
   END LOOP;
   RETURN false;
 END; $$;

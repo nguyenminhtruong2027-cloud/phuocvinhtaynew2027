@@ -22,6 +22,7 @@ import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
 import { compareKtxNames, naturalSortCompare, Worker } from '@/data/workers';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
@@ -29,9 +30,11 @@ import {
   buildAttendanceRoomKey,
   buildAttendanceSlotKey,
   computeThreeNightAbsenceAlerts,
+  fetchQrCheckedInWorkerKeysForDate,
   fetchRoomAttendanceLogs,
   fetchRoomLeaders,
   loadLocalRoomLeaders,
+  QrCheckedInSummary,
   RoomAttendanceRecord,
   RoomLeaderMap,
   saveRoomLeader,
@@ -53,6 +56,7 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
   const { workers } = useWorkers();
   const { currentUser, isAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
+  const { policy } = useOperations();
 
   const [selectedDate, setSelectedDate] = useState<string>(() => getVNDateString());
   const [selectedKtx, setSelectedKtx] = useState<string>('ALL');
@@ -63,6 +67,12 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
 
   const [leadersMap, setLeadersMap] = useState<RoomLeaderMap>(() => loadLocalRoomLeaders());
   const [logs, setLogs] = useState<RoomAttendanceRecord[]>([]);
+  const [qrSummary, setQrSummary] = useState<QrCheckedInSummary>({
+    maNvSet: new Set(),
+    nameSet: new Set(),
+    totalRecords: 0,
+    sessionCount: 0,
+  });
   const [loading, setLoading] = useState<boolean>(true);
   const [savingRoomKey, setSavingRoomKey] = useState<string | null>(null);
 
@@ -76,21 +86,34 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
     [workers]
   );
 
+  const isWorkerQrCheckedIn = useCallback(
+    (w: Worker): boolean => {
+      if (qrSummary.totalRecords === 0) return false;
+      const ma = (w.maNV || '').trim().toLowerCase();
+      if (ma && ma !== '-' && ma !== 'chờ mã' && qrSummary.maNvSet.has(ma)) return true;
+      const name = (w.hoVaTen || '').trim().toLowerCase();
+      return Boolean(name && qrSummary.nameSet.has(name));
+    },
+    [qrSummary]
+  );
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [leaders, recentLogs] = await Promise.all([
+      const [leaders, recentLogs, qrRes] = await Promise.all([
         fetchRoomLeaders(),
-        fetchRoomAttendanceLogs(7, selectedDate),
+        fetchRoomAttendanceLogs(Math.max(7, policy.absenceAlertNights + 2), selectedDate),
+        fetchQrCheckedInWorkerKeysForDate(selectedDate),
       ]);
       setLeadersMap(leaders);
       setLogs(recentLogs);
+      setQrSummary(qrRes);
     } catch (err: any) {
       toast.error(err?.message || 'Không thể tải dữ liệu điểm danh phòng.');
     } finally {
       setLoading(false);
     }
-  }, [selectedDate]);
+  }, [selectedDate, policy.absenceAlertNights]);
 
   useEffect(() => {
     void loadData();
@@ -137,9 +160,20 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
   }, [logs, selectedDate]);
 
   const threeNightAlerts = useMemo(
-    () => computeThreeNightAbsenceAlerts(logs, activeWorkers, selectedDate),
-    [logs, activeWorkers, selectedDate]
+    () => computeThreeNightAbsenceAlerts(logs, activeWorkers, selectedDate, policy.absenceAlertNights),
+    [logs, activeWorkers, selectedDate, policy.absenceAlertNights]
   );
+
+  const qrMatchedCountInScope = useMemo(() => {
+    if (qrSummary.totalRecords === 0) return 0;
+    let count = 0;
+    for (const r of roomBuckets) {
+      for (const w of r.residents) {
+        if (isWorkerQrCheckedIn(w)) count++;
+      }
+    }
+    return count;
+  }, [roomBuckets, qrSummary.totalRecords, isWorkerQrCheckedIn]);
 
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
@@ -223,9 +257,14 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
     const excusedSet = new Set(existing?.absent_excused_ids || []);
     const nextStates: Record<string, WorkerNightState> = {};
     room.residents.forEach(w => {
-      if (unexcusedSet.has(w.id)) nextStates[w.id] = 'unexcused';
-      else if (excusedSet.has(w.id)) nextStates[w.id] = 'excused';
-      else nextStates[w.id] = 'present';
+      if (existing) {
+        if (unexcusedSet.has(w.id)) nextStates[w.id] = 'unexcused';
+        else if (excusedSet.has(w.id)) nextStates[w.id] = 'excused';
+        else nextStates[w.id] = 'present';
+      } else {
+        // Default present (including QR-checked-in workers)
+        nextStates[w.id] = 'present';
+      }
     });
     setDraftStates(nextStates);
     setDraftNotes(existing?.notes || '');
@@ -348,7 +387,7 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
               <AlertTriangle size={18} className="text-dgr shrink-0 mt-0.5" />
               <div>
                 <h3 className="text-sm font-extrabold text-dgr">
-                  Cảnh báo vắng không phép 3 đêm liên tiếp ({threeNightAlerts.length} người)
+                  Cảnh báo vắng không phép {policy.absenceAlertNights} đêm liên tiếp ({threeNightAlerts.length} người)
                 </h3>
                 <p className="text-xs text-tx/80 mt-0.5">
                   Nghi vấn bỏ ngang không báo — liên hệ Tổ trưởng xác minh để thu hồi giường trống kịp thời.
@@ -411,8 +450,16 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
               Điểm danh nhanh theo Phòng trưởng
             </h2>
             <p className="text-xs text-mu mt-0.5">
-              Bấm 1 chạm &ldquo;Đủ quân số&rdquo; cho phòng đầy đủ, hoặc mở phòng chỉ tick 1–2 người vắng. Hệ thống tự phát hiện vắng 3 đêm liên tiếp.
+              Bấm 1 chạm &ldquo;Đủ quân số&rdquo; cho phòng đầy đủ, hoặc mở phòng chỉ tick 1–2 người vắng. Hệ thống tự nhận diện công nhân đã quét QR và cảnh báo vắng {policy.absenceAlertNights} đêm liên tiếp.
             </p>
+            {qrMatchedCountInScope > 0 && (
+              <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-okbg/50 border border-ok2/40 text-[11px] font-semibold text-ok">
+                <CheckCircle2 size={12} />
+                <span>
+                  Đã liên thông điểm danh QR ngày {selectedDate}: {qrMatchedCountInScope} cư dân đã tự quét QR (tự ghi nhận Có mặt)
+                </span>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-bdr2 bg-page text-xs font-semibold text-tx">
@@ -574,6 +621,15 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
                         <span className="text-xs font-mono font-tabular text-mu">
                           {room.residents.length} người
                         </span>
+                        {qrSummary.totalRecords > 0 && (() => {
+                          const qrInRoom = room.residents.filter(isWorkerQrCheckedIn).length;
+                          if (qrInRoom === 0) return null;
+                          return (
+                            <span className="px-1.5 py-0.5 rounded bg-okbg/60 border border-ok2/35 text-[10px] font-bold text-ok font-mono">
+                              QR {qrInRoom}/{room.residents.length}
+                            </span>
+                          );
+                        })()}
                         <span className="text-ic">·</span>
                         {rec ? (
                           unexcusedCount > 0 ? (
@@ -680,6 +736,11 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
                                 <div className="text-xs font-semibold text-tx truncate">
                                   {w.giuong ? <span className="font-mono text-mu mr-1.5">G{w.giuong}</span> : null}
                                   {w.hoVaTen}
+                                  {isWorkerQrCheckedIn(w) && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-okbg/60 border border-ok2/35 text-[10px] font-bold text-ok">
+                                      Đã quét QR
+                                    </span>
+                                  )}
                                   {leader?.workerId === w.id && (
                                     <span className="ml-1.5 text-[11px] font-semibold text-wn">· Phòng trưởng</span>
                                   )}

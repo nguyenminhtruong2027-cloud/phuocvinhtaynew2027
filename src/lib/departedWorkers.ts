@@ -2,6 +2,11 @@ import { Worker, removeAccents } from '@/data/workers';
 import { createClient } from '@/lib/supabase/client';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 import { getVNDateString } from '@/lib/vnDate';
+import {
+  embedAddress2025InNote,
+  extractAddress2025FromNote,
+  type AddressStandardizationStatus,
+} from '@/lib/vnAddress2025';
 
 export type DepartureReason = 'nghi_viec' | 'dieu_chuyen' | 'ra_ngoai_o' | 'khac';
 
@@ -48,6 +53,9 @@ export interface DepartedWorkerRecord {
   quocTich?: string;
   queQuan?: string;
   ngheNghiep?: string;
+  hoKhauMoi?: string;
+  queQuanMoi?: string;
+  diaChiStatus?: AddressStandardizationStatus;
   reason: DepartureReason;
   note?: string;
   departedDate: string; // YYYY-MM-DD (VN)
@@ -153,6 +161,8 @@ function rowToDepartedRecord(row: Record<string, unknown>): DepartedWorkerRecord
     reasonRaw === 'nghi_viec' || reasonRaw === 'dieu_chuyen' || reasonRaw === 'ra_ngoai_o' || reasonRaw === 'khac'
       ? reasonRaw
       : 'nghi_viec';
+  const rawNote = row.note ? String(row.note) : '';
+  const { cleanNote, meta: embeddedAddr } = extractAddress2025FromNote(rawNote);
   return {
     id: String(row.id || ''),
     workerId: row.worker_id ? String(row.worker_id) : undefined,
@@ -180,8 +190,14 @@ function rowToDepartedRecord(row: Record<string, unknown>): DepartedWorkerRecord
     quocTich: row.quoc_tich ? String(row.quoc_tich) : undefined,
     queQuan: row.que_quan ? String(row.que_quan) : undefined,
     ngheNghiep: row.nghe_nghiep ? String(row.nghe_nghiep) : undefined,
+    hoKhauMoi: (row.ho_khau_moi ? String(row.ho_khau_moi) : '') || embeddedAddr.hoKhauMoi || undefined,
+    queQuanMoi: (row.que_quan_moi ? String(row.que_quan_moi) : '') || embeddedAddr.queQuanMoi || undefined,
+    diaChiStatus:
+      ((row.dia_chi_status ? String(row.dia_chi_status) : '') as AddressStandardizationStatus) ||
+      embeddedAddr.diaChiStatus ||
+      undefined,
     reason,
-    note: row.note ? String(row.note) : undefined,
+    note: cleanNote || undefined,
     departedDate: String(row.departed_date || getVNDateString()),
     departedAt: String(row.departed_at || row.departed_date || new Date().toISOString()),
     departedBy: row.departed_by ? String(row.departed_by) : undefined,
@@ -191,6 +207,11 @@ function rowToDepartedRecord(row: Record<string, unknown>): DepartedWorkerRecord
 }
 
 function departedRecordToRow(rec: DepartedWorkerRecord): Record<string, unknown> {
+  const noteWithAddr = embedAddress2025InNote(rec.note || '', {
+    hoKhauMoi: rec.hoKhauMoi,
+    queQuanMoi: rec.queQuanMoi,
+    diaChiStatus: rec.diaChiStatus,
+  });
   return {
     id: rec.id,
     identity_key: buildIdentityKey(rec.hoVaTen, rec.maNV, rec.cccd),
@@ -220,7 +241,7 @@ function departedRecordToRow(rec: DepartedWorkerRecord): Record<string, unknown>
     que_quan: rec.queQuan || '',
     nghe_nghiep: rec.ngheNghiep || '',
     reason: rec.reason,
-    note: rec.note || null,
+    note: noteWithAddr || null,
     departed_date: rec.departedDate,
     departed_at: rec.departedAt,
     departed_by: rec.departedBy || null,
@@ -246,11 +267,9 @@ export async function loadDepartedStore(): Promise<DepartedWorkerRecord[]> {
       if (!error && Array.isArray(data)) {
         _departedTableMissing = false;
         const rows = (data as Record<string, unknown>[]).map(rowToDepartedRecord);
-        // Merge any legacy system_settings entries if table was just created and still empty
-        if (rows.length > 0) {
-          writeLocalStore(rows);
-          return rows;
-        }
+        // Table exists and responded cleanly: always authoritative (prevents zombie resurrection when 0 rows)
+        writeLocalStore(rows);
+        return rows;
       } else if (isMissingTableError(error)) {
         _departedTableMissing = true;
       }
@@ -323,6 +342,9 @@ export async function recordDepartedWorkers(
     quocTich: (w.quocTich || '').trim(),
     queQuan: (w.queQuan || '').trim(),
     ngheNghiep: (w.ngheNghiep || '').trim(),
+    hoKhauMoi: (w.hoKhauMoi || '').trim() || undefined,
+    queQuanMoi: (w.queQuanMoi || '').trim() || undefined,
+    diaChiStatus: w.diaChiStatus || undefined,
     reason: opts.reason,
     note: cleanNote || undefined,
     departedDate,
@@ -656,5 +678,8 @@ export function buildRestoredWorker(rec: DepartedWorkerRecord): Worker {
     quocTich: rec.quocTich || 'Việt Nam',
     queQuan: rec.queQuan,
     ngheNghiep: rec.ngheNghiep,
+    hoKhauMoi: rec.hoKhauMoi || '',
+    queQuanMoi: rec.queQuanMoi || '',
+    diaChiStatus: rec.diaChiStatus,
   };
 }

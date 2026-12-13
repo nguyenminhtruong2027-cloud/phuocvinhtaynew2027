@@ -23,7 +23,9 @@ import {
 import { toast } from 'sonner';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
+import { useOperations } from '@/context/OperationsContext';
 import { createClient } from '@/lib/supabase/client';
+import ContractorReconciliationPanel from './ContractorReconciliationPanel';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import { StatusTag } from '@/components/ui/StatusTag';
@@ -46,7 +48,9 @@ type QuickFilter = 'all' | 'scattered' | 'tamtru' | 'issues';
 export default function TeamsManagementClient({ embedded = false }: { embedded?: boolean } = {}) {
   const { workers, loading, refreshing, refreshWorkers } = useWorkers();
   const { isAdmin, canWriteBlock } = useAuth();
+  const { policy } = useOperations();
 
+  const [viewMode, setViewMode] = useState<'teams' | 'reconciliation'>('teams');
   const [dimension, setDimension] = useState<TeamGroupDimension>('toTruong');
   const [ktxFilter, setKtxFilter] = useState<string>('all');
   const [dayFilter, setDayFilter] = useState<string>('all');
@@ -250,6 +254,26 @@ export default function TeamsManagementClient({ embedded = false }: { embedded?:
             <RefreshCw size={14} className={refreshing ? 'animate-spin text-lnk' : 'text-mu'} />
             <span>Làm mới</span>
           </button>
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-page border border-bdr">
+            <button
+              type="button"
+              onClick={() => setViewMode('teams')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                viewMode === 'teams' ? 'bg-surf text-tx border border-bdr2' : 'text-mu hover:text-tx'
+              }`}
+            >
+              Tổ đội &amp; Zalo
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('reconciliation')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                viewMode === 'reconciliation' ? 'bg-surf text-tx border border-bdr2' : 'text-mu hover:text-tx'
+              }`}
+            >
+              Đối soát kỳ &amp; Ngày công
+            </button>
+          </div>
           <button
             type="button"
             onClick={openBlockSummaryZalo}
@@ -261,6 +285,16 @@ export default function TeamsManagementClient({ embedded = false }: { embedded?:
         </div>
       </div>
 
+      {viewMode === 'reconciliation' ? (
+        <ContractorReconciliationPanel
+          workers={workers}
+          ktxFilter={ktxFilter}
+          dayFilter={dayFilter}
+          isAdmin={isAdmin}
+          canWriteBlock={canWriteBlock}
+        />
+      ) : (
+        <>
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="surface-elevated rounded-2xl p-4">
@@ -299,7 +333,7 @@ export default function TeamsManagementClient({ embedded = false }: { embedded?:
             <AlertTriangle size={12} /> Quá hạn tạm trú
           </div>
           <div className="text-2xl font-extrabold font-mono text-dgr mt-1">{kpis.tamTruAlertTeams}</div>
-          <p className="text-[11px] text-mu mt-0.5">Đội có người &gt;7 ngày chưa ĐK</p>
+          <p className="text-[11px] text-mu mt-0.5">Đội có người &gt;{policy.tamTruOverdueDays} ngày chưa ĐK</p>
         </button>
       </div>
 
@@ -719,6 +753,8 @@ export default function TeamsManagementClient({ embedded = false }: { embedded?:
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

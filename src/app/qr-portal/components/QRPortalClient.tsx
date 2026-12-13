@@ -76,7 +76,7 @@ import {
   isRegistrationTombstoned,
 } from '@/lib/workerDeletionIntegrity';
 import { Worker } from '@/data/workers';
-import { suggestOptimalRooms } from '@/lib/smartRoomAssign';
+import { fetchRoomAllocationConstraints, suggestOptimalRooms } from '@/lib/smartRoomAssign';
 import { isDiningZoneLabel } from '@/lib/dayOrder';
 import {
   isMissingColumnError,
@@ -339,14 +339,21 @@ function DetailModal({
 
   const [blacklistRecords, setBlacklistRecords] = useState<BlacklistRecord[]>([]);
   const [adminOverrideBlacklist, setAdminOverrideBlacklist] = useState(false);
+  const [roomConstraints, setRoomConstraints] = useState<{
+    lockedRoomKeys: Set<string>;
+    blockedBedsByRoom: Map<string, Set<string>>;
+  }>(() => ({ lockedRoomKeys: new Set(), blockedBedsByRoom: new Map() }));
 
   useEffect(() => {
     let active = true;
-    fetchBlacklist()
-      .then(res => {
-        if (active && !res.tableMissing) setBlacklistRecords(res.data);
-      })
-      .catch(() => {});
+    Promise.all([
+      fetchBlacklist().catch(() => null),
+      fetchRoomAllocationConstraints().catch(() => null),
+    ]).then(([res, constraints]) => {
+      if (!active) return;
+      if (res && !res.tableMissing) setBlacklistRecords(res.data);
+      if (constraints) setRoomConstraints(constraints);
+    });
     return () => { active = false; };
   }, []);
 
@@ -421,6 +428,8 @@ function DetailModal({
         preferPhase1: true,
         allowedDays,
         limit: 4,
+        lockedRoomKeys: roomConstraints.lockedRoomKeys,
+        blockedBedsByRoom: roomConstraints.blockedBedsByRoom,
       }
     );
   }, [
@@ -437,6 +446,7 @@ function DetailModal({
     isAdmin,
     availableDays,
     canWriteBlock,
+    roomConstraints,
   ]);
 
   const selectedBedError = useMemo(() => {
@@ -2126,6 +2136,7 @@ export default function QRPortalClient({
     } catch {}
 
     const genderMap = loadSavedRoomGenderMap();
+    const batchConstraints = await fetchRoomAllocationConstraints();
     const extraOccupiedByRoom = new Map<string, number>();
     const extraOccupiedBeds = new Map<string, Set<string>>();
     const extraAssignedGender = new Map<string, 'male' | 'female'>();
@@ -2155,6 +2166,8 @@ export default function QRPortalClient({
               extraOccupiedByRoom,
               extraOccupiedBeds,
               extraAssignedGender,
+              lockedRoomKeys: batchConstraints.lockedRoomKeys,
+              blockedBedsByRoom: batchConstraints.blockedBedsByRoom,
             }
           );
           const best = suggestions[0];

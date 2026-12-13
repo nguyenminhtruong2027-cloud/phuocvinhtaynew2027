@@ -142,7 +142,7 @@ export async function upsertDutyAssignmentToSupabase(
   dutyKtx: string,
   updatedBy?: string | null,
   targetDate?: string
-): Promise<{ success: boolean; isTableMissing: boolean; error: string | null }> {
+): Promise<{ success: boolean; savedLocalOnly?: boolean; isTableMissing: boolean; error: string | null }> {
   const dateStr = targetDate || getTodayDateVietnam();
   const normalizedKtx = dutyKtx.trim() || 'Nghỉ';
 
@@ -177,13 +177,23 @@ export async function upsertDutyAssignmentToSupabase(
 
     if (error) {
       const isMissing = isTableMissingError(error.message, error.code);
-      return { success: true, isTableMissing: isMissing, error: null };
+      return {
+        success: false,
+        savedLocalOnly: true,
+        isTableMissing: isMissing,
+        error: error.message || 'Không thể đồng bộ phân công trực lên máy chủ',
+      };
     }
 
-    return { success: true, isTableMissing: false, error: null };
+    return { success: true, savedLocalOnly: false, isTableMissing: false, error: null };
   } catch (err: any) {
     const isMissing = isTableMissingError(err?.message);
-    return { success: true, isTableMissing: isMissing, error: null };
+    return {
+      success: false,
+      savedLocalOnly: true,
+      isTableMissing: isMissing,
+      error: err?.message || 'Lỗi kết nối máy chủ khi lưu phân công trực',
+    };
   }
 }
 
@@ -195,9 +205,9 @@ export async function batchUpsertDutyAssignmentsToSupabase(
   dutyKtx: string,
   updatedBy?: string | null,
   targetDate?: string
-): Promise<{ success: boolean; isTableMissing: boolean; error: string | null }> {
+): Promise<{ success: boolean; savedLocalOnly?: boolean; isTableMissing: boolean; error: string | null }> {
   if (!profileIds || profileIds.length === 0) {
-    return { success: true, isTableMissing: false, error: null };
+    return { success: true, savedLocalOnly: false, isTableMissing: false, error: null };
   }
 
   const dateStr = targetDate || getTodayDateVietnam();
@@ -229,12 +239,22 @@ export async function batchUpsertDutyAssignmentsToSupabase(
 
     if (error) {
       const isMissing = isTableMissingError(error.message, error.code);
-      return { success: true, isTableMissing: isMissing, error: null };
+      return {
+        success: false,
+        savedLocalOnly: true,
+        isTableMissing: isMissing,
+        error: error.message || 'Không thể đồng bộ phân công hàng loạt lên máy chủ',
+      };
     }
 
-    return { success: true, isTableMissing: false, error: null };
+    return { success: true, savedLocalOnly: false, isTableMissing: false, error: null };
   } catch (err: any) {
     const isMissing = isTableMissingError(err?.message);
-    return { success: true, isTableMissing: isMissing, error: null };
+    return {
+      success: false,
+      savedLocalOnly: true,
+      isTableMissing: isMissing,
+      error: err?.message || 'Lỗi kết nối máy chủ khi lưu phân công trực',
+    };
   }
 }

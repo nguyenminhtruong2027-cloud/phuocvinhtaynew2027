@@ -256,11 +256,31 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     if (!shouldRun) return;
     try {
       const res = await fetchShiftHandovers(30);
-      setRawPendingHandovers(res.data.filter(l => l.status === 'pending_ack'));
+      const pending = res.data.filter(l => l.status === 'pending_ack');
+      if (isAdmin) {
+        setRawPendingHandovers(pending);
+      } else {
+        const assignedBlocks = currentUser?.assignedBlocks || [];
+        const assignedKtxs = new Set(
+          assignedBlocks
+            .map(b => {
+              const idx = b.indexOf(' - ');
+              return idx > 0 ? b.slice(0, idx).trim().toLowerCase() : '';
+            })
+            .filter(Boolean)
+        );
+        const scoped = pending.filter(h => {
+          const scope = (h.ktx_scope || '').trim().toLowerCase();
+          if (!scope || scope === 'all') return true;
+          if (assignedKtxs.size === 0) return true;
+          return assignedKtxs.has(scope);
+        });
+        setRawPendingHandovers(scoped);
+      }
     } catch {
       // non-blocking
     }
-  }, [shouldRun]);
+  }, [shouldRun, isAdmin, currentUser?.assignedBlocks]);
 
   const loadDepartedAndDisciplines = useCallback(async () => {
     if (!shouldRun || isTechnician) {
@@ -274,14 +294,23 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         fetchDisciplines().catch(() => ({ data: [] as DisciplineRecord[], tableMissing: true })),
       ]);
 
-      const activeDeparted = departedList.filter(
-        r => !r.restoredAt && calcRemainingRetentionDays(r.departedAt || r.departedDate) > 0
-      );
+      const activeDeparted = departedList.filter(r => {
+        if (r.restoredAt || calcRemainingRetentionDays(r.departedAt || r.departedDate) <= 0) {
+          return false;
+        }
+        if (!isAdmin && r.day) {
+          return canWriteBlock(r.day, r.ktx || '');
+        }
+        return true;
+      });
       setRawActiveDeparted(activeDeparted);
 
       if (!discRes.tableMissing) {
         const overdue = discRes.data.filter(rec => {
-          const info = getDefenseDeadlineInfo(rec);
+          if (!isAdmin && rec.day && !canWriteBlock(rec.day, rec.ktx || '')) {
+            return false;
+          }
+          const info = getDefenseDeadlineInfo(rec, policy.defenseDeadlineDays);
           return Boolean(info?.isOverdue);
         });
         setRawOverdueDisciplines(overdue);
@@ -291,7 +320,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     } catch {
       // non-blocking
     }
-  }, [shouldRun, isTechnician]);
+  }, [shouldRun, isTechnician, isAdmin, canWriteBlock, policy.defenseDeadlineDays]);
 
   const refreshOperations = useCallback(async () => {
     await Promise.all([loadTicketsAndQr(), loadHandovers(), loadDepartedAndDisciplines()]);

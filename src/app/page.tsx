@@ -90,6 +90,7 @@ const MaintenanceTrackerModal = dynamic(() => import('./components/MaintenanceTr
 const DailyBriefingModal = dynamic(() => import('./components/DailyBriefingModal'), { ssr: false });
 const BulkGenderAndPrintModal = dynamic(() => import('./components/BulkGenderAndPrintModal'), { ssr: false });
 const HallwayInspectorModal = dynamic(() => import('@/components/HallwayInspectorModal'), { ssr: false });
+const LegalCountdownCard = dynamic(() => import('./components/LegalCountdownCard'), { ssr: false });
 
 interface DashboardSupportCache {
   maintenanceBeds: MaintenanceBedItem[];
@@ -2327,6 +2328,10 @@ export default function OccupancyDashboardPage() {
               roomGenderMap={roomGenderMap}
               onSelectRoom={handleRoomClick}
             />
+          )}
+
+          {!loading && !isEmpty && (
+            <LegalCountdownCard workers={workers} selectedKtx={selectedKTX} />
           )}
 
           <div className="w-full">

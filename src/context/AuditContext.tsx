@@ -4,7 +4,7 @@ import { usePathname } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 
-const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue'];
+const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 
 export type AuditAction =
   | 'Thêm'
@@ -47,7 +47,12 @@ export type AuditAction =
   | 'RESERVE_BED'
   | 'CANCEL_RESERVE_BED'
   | 'SHIFT_HANDOVER_CREATE'
-  | 'SHIFT_HANDOVER_ACK';
+  | 'SHIFT_HANDOVER_ACK'
+  | 'WORKFLOW_PROPOSAL_CREATE'
+  | 'WORKFLOW_PROPOSAL_APPROVE'
+  | 'WORKFLOW_PROPOSAL_REJECT'
+  | 'GATE_LOG_CREATE'
+  | 'PREVENTIVE_MAINT_UPDATE';
 
 export interface AuditEntry {
   id: string;

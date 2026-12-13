@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   X,
@@ -19,6 +19,7 @@ import { naturalSortCompare, Worker } from '@/data/workers';
 import { FacilityItem, formatRoomDisplay } from '@/lib/facilityCapacity';
 import {
   BatchAssignmentPlanItem,
+  fetchRoomAllocationConstraints,
   formatBatchPlanForZalo,
   planBatchSmartAssignments,
 } from '@/lib/smartRoomAssign';
@@ -53,6 +54,22 @@ export default function BatchSmartAssignModal({
   const [strictAvoidIssues, setStrictAvoidIssues] = useState(true);
   const [viewMode, setViewMode] = useState<'rooms' | 'table'>('rooms');
   const [copiedZalo, setCopiedZalo] = useState(false);
+  const [lockedRoomKeys, setLockedRoomKeys] = useState<Set<string>>(() => new Set());
+  const [blockedBedsByRoom, setBlockedBedsByRoom] = useState<Map<string, Set<string>>>(() => new Map());
+
+  useEffect(() => {
+    let active = true;
+    fetchRoomAllocationConstraints()
+      .then(c => {
+        if (!active) return;
+        setLockedRoomKeys(c.lockedRoomKeys);
+        setBlockedBedsByRoom(c.blockedBedsByRoom);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const scopedFacilities = useMemo(() => {
     if (isAdmin || !canWriteBlock) return facilities;
@@ -80,6 +97,8 @@ export default function BatchSmartAssignModal({
         allowedDays,
         preferEmptyRooms,
         strictAvoidIssues,
+        lockedRoomKeys,
+        blockedBedsByRoom,
       }
     );
   }, [
@@ -91,6 +110,8 @@ export default function BatchSmartAssignModal({
     preferEmptyRooms,
     strictAvoidIssues,
     isAdmin,
+    lockedRoomKeys,
+    blockedBedsByRoom,
   ]);
 
   const assignedItems = useMemo(() => plan.filter(p => p.assigned !== null), [plan]);

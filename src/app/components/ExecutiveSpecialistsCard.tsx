@@ -384,7 +384,16 @@ export default function ExecutiveSpecialistsCard({
     }
 
     const actionText = isOff ? 'Nghỉ ca' : `Trực ${targetKtx}`;
-    showToast(`Đã lưu: ${specialistName || 'Chuyên viên'} → ${actionText}`, 'success');
+    if (!res.success) {
+      showToast(
+        res.isTableMissing
+          ? `Đã lưu tạm trên máy (${specialistName || 'Chuyên viên'} → ${actionText}). Bảng duty_assignments chưa được tạo trên Supabase.`
+          : `Chỉ lưu tạm trên máy — chưa đồng bộ máy chủ (${res.error || 'lỗi kết nối'})`,
+        'warning'
+      );
+    } else {
+      showToast(`Đã lưu: ${specialistName || 'Chuyên viên'} → ${actionText}`, 'success');
+    }
   }, [currentUser?.id, user?.id, todayDate, showToast]);
 
   // Batch assign duty to all specialists
@@ -413,7 +422,16 @@ export default function ExecutiveSpecialistsCard({
       setIsTableMissing(false);
     }
 
-    showToast(isOff ? 'Đã chuyển tất cả chuyên viên sang Nghỉ ca' : `Đã phân công tất cả chuyên viên trực ${effectiveKtx}`, 'success');
+    if (!res.success) {
+      showToast(
+        res.isTableMissing
+          ? 'Đã lưu tạm phân công trên máy. Bảng duty_assignments chưa khởi tạo trên Supabase.'
+          : `Chỉ lưu tạm trên máy — chưa đồng bộ máy chủ (${res.error || 'lỗi kết nối'})`,
+        'warning'
+      );
+    } else {
+      showToast(isOff ? 'Đã chuyển tất cả chuyên viên sang Nghỉ ca' : `Đã phân công tất cả chuyên viên trực ${effectiveKtx}`, 'success');
+    }
   };
 
   const onDutyList = useMemo(() => mergedSpecialists.filter(s => s.status === 'on_duty' && s.dutyKtx !== 'Nghỉ'), [mergedSpecialists]);

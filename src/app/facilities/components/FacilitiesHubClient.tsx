@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Box, Building2, ExternalLink, Loader2, Wrench } from 'lucide-react';
+import { Box, Building2, CalendarCheck2, ExternalLink, Loader2, Wrench } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import FacilitiesClient from './FacilitiesClient';
 
@@ -21,6 +21,16 @@ const MaintenanceCenterClient = dynamic(
   }
 );
 
+const PreventiveMaintenanceTab = dynamic(() => import('./PreventiveMaintenanceTab'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 flex items-center justify-center gap-2 text-xs text-mu">
+      <Loader2 size={18} className="animate-spin text-pri2" />
+      <span>Đang tải Lịch Bảo dưỡng Định kỳ...</span>
+    </div>
+  ),
+});
+
 const Ktx3DTestClient = dynamic(
   () => import('@/app/ktx-3d-test/components/Ktx3DTestClient'),
   {
@@ -34,7 +44,11 @@ const Ktx3DTestClient = dynamic(
   }
 );
 
-type FacilitiesHubTab = 'maintenance' | 'facilities' | '3d';
+type FacilitiesHubTab = 'maintenance' | 'preventive' | 'facilities' | '3d';
+
+function isValidFacTab(v: string | null | undefined): v is FacilitiesHubTab {
+  return v === 'maintenance' || v === 'preventive' || v === 'facilities' || v === '3d';
+}
 
 export default function FacilitiesHubClient() {
   const searchParams = useSearchParams();
@@ -42,13 +56,13 @@ export default function FacilitiesHubClient() {
 
   const [activeTab, setActiveTab] = useState<FacilitiesHubTab>(() => {
     const t = searchParams?.get('tab');
-    if (t === 'maintenance' || t === 'facilities' || t === '3d') return t;
+    if (isValidFacTab(t)) return t;
     return 'maintenance';
   });
 
   useEffect(() => {
     const t = searchParams?.get('tab');
-    if (t === 'maintenance' || t === 'facilities' || t === '3d') {
+    if (isValidFacTab(t)) {
       setActiveTab(t);
     } else if (!t) {
       setActiveTab(isTechnician ? 'maintenance' : 'facilities');
@@ -74,6 +88,7 @@ export default function FacilitiesHubClient() {
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto max-w-full scrollbar-thin">
             {[
               { id: 'maintenance' as FacilitiesHubTab, label: 'Kỹ thuật & Bảo trì', icon: Wrench },
+              { id: 'preventive' as FacilitiesHubTab, label: 'Bảo dưỡng định kỳ', icon: CalendarCheck2 },
               { id: 'facilities' as FacilitiesHubTab, label: 'CSVC & Phòng', icon: Building2 },
               { id: '3d' as FacilitiesHubTab, label: 'Bản đồ 3D', icon: Box },
             ].map(tab => {
@@ -108,6 +123,7 @@ export default function FacilitiesHubClient() {
       </div>
 
       {activeTab === 'maintenance' && <MaintenanceCenterClient />}
+      {activeTab === 'preventive' && <PreventiveMaintenanceTab />}
       {activeTab === 'facilities' && <FacilitiesClient />}
       {activeTab === '3d' && (
         <div className="p-2.5 sm:p-4">

@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/client';
 import type { Worker } from '@/data/workers';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString, parseVNDateSafe } from '@/lib/vnDate';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export type DisciplineCategory =
   | 'alcohol'
@@ -304,25 +305,33 @@ export interface DefenseDeadlineInfo {
 }
 
 /**
- * Tracks the 10-day self-defense window from Quy định Nội bộ chung (Nhóm 2 - STT 17)
+ * Tracks the configurable self-defense window (default 10 days from Quy định Nội bộ chung, Nhóm 2 - STT 17)
  * for records that are still in 'open' status.
  */
-export function getDefenseDeadlineInfo(record: DisciplineRecord): DefenseDeadlineInfo | null {
+export function getDefenseDeadlineInfo(
+  record: DisciplineRecord,
+  deadlineDays?: number
+): DefenseDeadlineInfo | null {
   if (record.status === 'resolved') return null;
   const d = parseVNDateSafe(record.incident_date || record.created_at);
   if (!d) return null;
+  const limit = Math.max(
+    1,
+    Math.min(30, Math.round(deadlineDays ?? loadOperationalPolicy().defenseDeadlineDays))
+  );
+  const dueSoonAt = Math.max(1, limit - 3);
   const now = new Date();
   const diffMs = now.getTime() - d.getTime();
   const daysElapsed = Math.max(0, Math.floor(diffMs / (24 * 60 * 60 * 1000)));
-  const daysRemaining = 10 - daysElapsed;
-  const isOverdue = daysElapsed > 10;
-  const isDueSoon = !isOverdue && daysElapsed >= 7;
+  const daysRemaining = limit - daysElapsed;
+  const isOverdue = daysElapsed > limit;
+  const isDueSoon = !isOverdue && daysElapsed >= dueSoonAt;
 
   let label = `Còn ${daysRemaining} ngày hạn bào chữa`;
   if (isOverdue) {
-    label = `Quá hạn bào chữa 10 ngày (+${daysElapsed - 10} ngày) — Cần chốt quyết định`;
+    label = `Quá hạn bào chữa ${limit} ngày (+${daysElapsed - limit} ngày) — Cần chốt quyết định`;
   } else if (daysRemaining === 0) {
-    label = 'Hôm nay hết hạn bào chữa 10 ngày';
+    label = `Hôm nay hết hạn bào chữa ${limit} ngày`;
   }
 
   return { daysElapsed, daysRemaining, isOverdue, isDueSoon, label };

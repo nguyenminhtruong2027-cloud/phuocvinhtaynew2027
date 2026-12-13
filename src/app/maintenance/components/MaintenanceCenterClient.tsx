@@ -83,6 +83,13 @@ import {
   printQrBulletinPoster,
 } from '@/lib/qrPosterPrint';
 import { exportToExcel } from '@/lib/exportExcel';
+import {
+  COMMON_MAINTENANCE_PARTS,
+  encodePartsIntoResolutionNote,
+  extractPartsFromResolutionNote,
+  formatVnd,
+  type MaintenancePartUsage,
+} from '@/lib/preventiveMaintenance';
 
 interface MaintenanceBedRow {
   id: string;
@@ -161,6 +168,9 @@ export default function MaintenanceCenterClient() {
   const [showQrModal, setShowQrModal] = useState(false);
   const [resolvingTicket, setResolvingTicket] = useState<MaintenanceTicket | null>(null);
   const [resolutionNote, setResolutionNote] = useState('');
+  const [selectedParts, setSelectedParts] = useState<MaintenancePartUsage[]>([]);
+  const [customPartName, setCustomPartName] = useState('');
+  const [customPartCost, setCustomPartCost] = useState('');
   const [deletingTicket, setDeletingTicket] = useState<MaintenanceTicket | null>(null);
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -440,6 +450,15 @@ export default function MaintenanceCenterClient() {
     return Array.from(set).sort(naturalSortCompare);
   }, [scopedTickets]);
 
+  const totalResolvedPartsCost = useMemo(() => {
+    let sum = 0;
+    for (const t of scopedTickets) {
+      if (t.status !== 'resolved' || !t.resolution_note) continue;
+      sum += extractPartsFromResolutionNote(t.resolution_note).totalCost;
+    }
+    return sum;
+  }, [scopedTickets]);
+
   const filteredTickets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scopedTickets
@@ -588,26 +607,47 @@ export default function MaintenanceCenterClient() {
     if (!currentUser || !resolvingTicket) return;
     setBusyTicketId(resolvingTicket.id);
     try {
+      const baseNote = resolutionNote.trim() || 'Đã kiểm tra và khắc phục xong.';
+      const encodedNote = encodePartsIntoResolutionNote(baseNote, selectedParts);
+      const partsCost = selectedParts.reduce(
+        (sum, p) => sum + Math.max(1, p.qty) * Math.max(0, p.unitCost),
+        0
+      );
       const updated = await resolveMaintenanceTicket(
         resolvingTicket.id,
         currentUser.id,
         actorLabel,
-        resolutionNote || 'Đã kiểm tra và khắc phục xong.'
+        encodedNote
       );
       setTickets(prev => prev.map(t => (t.id === updated.id ? updated : t)));
       addLog(
         actorLabel,
         'MAINTENANCE_TICKET_RESOLVE',
-        `Hoàn thành phiếu ${resolvingTicket.ticket_code} (${resolvingTicket.day} - ${formatRoomDisplay(resolvingTicket.phong_so)}): ${resolutionNote || 'Đã khắc phục xong'}`
+        `Hoàn thành phiếu ${resolvingTicket.ticket_code} (${resolvingTicket.day} - ${formatRoomDisplay(resolvingTicket.phong_so)}): ${baseNote}${partsCost > 0 ? ` · Vật tư: ${formatVnd(partsCost)}` : ''}`
       );
       toast.success(`Đã hoàn thành phiếu ${resolvingTicket.ticket_code}`);
       setResolvingTicket(null);
       setResolutionNote('');
+      setSelectedParts([]);
+      setCustomPartName('');
+      setCustomPartCost('');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không thể cập nhật hoàn thành.');
     } finally {
       setBusyTicketId(null);
     }
+  };
+
+  const addQuickPart = (name: string, defaultCost: number) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setSelectedParts(prev => {
+      const idx = prev.findIndex(p => p.name.toLowerCase() === trimmed.toLowerCase());
+      if (idx >= 0) {
+        return prev.map((p, i) => (i === idx ? { ...p, qty: p.qty + 1 } : p));
+      }
+      return [...prev, { name: trimmed, qty: 1, unitCost: Math.max(0, Math.round(defaultCost)) }];
+    });
   };
 
   const handleReopen = async (ticket: MaintenanceTicket) => {
@@ -765,25 +805,33 @@ export default function MaintenanceCenterClient() {
   };
 
   const handleExportExcel = () => {
-    const rows = filteredTickets.map((t, idx) => ({
-      STT: idx + 1,
-      'Mã phiếu': t.ticket_code,
-      'Khu KTX': t.ktx,
-      Dãy: t.day,
-      Phòng: formatRoomDisplay(t.phong_so),
-      'Hạng mục': getTicketCategoryLabel(t.category),
-      'Ưu tiên': t.priority === 'urgent' ? 'Khẩn cấp' : 'Bình thường',
-      'Mô tả sự cố': t.description,
-      'Người báo': t.reporter_name || (t.source === 'qr' ? 'Công nhân (QR)' : ''),
-      'SĐT liên hệ': t.reporter_phone || '',
-      'Trạng thái':
-        t.status === 'open' ? 'Mới báo' : t.status === 'in_progress' ? 'Đang sửa' : 'Đã xử lý',
-      'Kỹ thuật tiếp nhận': t.assigned_to_name || '',
-      'Người hoàn thành': t.resolved_by_name || '',
-      'Ghi chú xử lý': t.resolution_note || '',
-      'Thời gian báo': formatVnDateTime(t.created_at),
-      'Thời gian xong': formatVnDateTime(t.resolved_at),
-    }));
+    const rows = filteredTickets.map((t, idx) => {
+      const parsed = extractPartsFromResolutionNote(t.resolution_note);
+      const partsSummary = parsed.parts
+        .map(p => `${p.name} x${p.qty}${p.unitCost > 0 ? ` (${formatVnd(p.qty * p.unitCost)})` : ''}`)
+        .join('; ');
+      return {
+        STT: idx + 1,
+        'Mã phiếu': t.ticket_code,
+        'Khu KTX': t.ktx,
+        Dãy: t.day,
+        Phòng: formatRoomDisplay(t.phong_so),
+        'Hạng mục': getTicketCategoryLabel(t.category),
+        'Ưu tiên': t.priority === 'urgent' ? 'Khẩn cấp' : 'Bình thường',
+        'Mô tả sự cố': t.description,
+        'Người báo': t.reporter_name || (t.source === 'qr' ? 'Công nhân (QR)' : ''),
+        'SĐT liên hệ': t.reporter_phone || '',
+        'Trạng thái':
+          t.status === 'open' ? 'Mới báo' : t.status === 'in_progress' ? 'Đang sửa' : 'Đã xử lý',
+        'Kỹ thuật tiếp nhận': t.assigned_to_name || '',
+        'Người hoàn thành': t.resolved_by_name || '',
+        'Ghi chú xử lý': parsed.cleanNote || '',
+        'Vật tư đã thay': partsSummary,
+        'Chi phí vật tư (VND)': parsed.totalCost > 0 ? parsed.totalCost : '',
+        'Thời gian báo': formatVnDateTime(t.created_at),
+        'Thời gian xong': formatVnDateTime(t.resolved_at),
+      };
+    });
     exportToExcel(rows, 'Bao_cao_bao_tri_KTX', 'PhieuBaoTri');
     toast.success(`Đã xuất ${rows.length} phiếu bảo trì ra file Excel.`);
   };
@@ -1130,11 +1178,12 @@ export default function MaintenanceCenterClient() {
             <CheckCircle2 size={16} className="text-ok" />
           </div>
           <p className="text-2xl font-extrabold text-ok font-tabular mt-1.5">{kpis.resolved}</p>
-          {analytics.avgResolveMinutes !== null && (
-            <p className="text-[10.5px] text-mu mt-0.5 font-tabular">
-              TB xử lý: {formatDurationVi(analytics.avgResolveMinutes)}
-            </p>
-          )}
+          <p className="text-[10.5px] text-mu mt-0.5 font-tabular">
+            {analytics.avgResolveMinutes !== null
+              ? `TB: ${formatDurationVi(analytics.avgResolveMinutes)}`
+              : 'Đã khắc phục'}
+            {totalResolvedPartsCost > 0 ? ` · VT: ${formatVnd(totalResolvedPartsCost)}` : ''}
+          </p>
         </button>
       </div>
 
@@ -1520,13 +1569,42 @@ export default function MaintenanceCenterClient() {
                             )}
                           </div>
 
-                          {/* Resolution Note */}
-                          {ticket.status === 'resolved' && ticket.resolution_note && (
-                            <div className="rounded-xl bg-okbg/60 border border-ok2/25 px-3 py-2 text-xs text-tx">
-                              <span className="font-bold text-ok">Kết quả xử lý: </span>
-                              <span>{ticket.resolution_note}</span>
-                            </div>
-                          )}
+                          {/* Resolution Note & Itemized Parts */}
+                          {ticket.status === 'resolved' && ticket.resolution_note && (() => {
+                            const parsed = extractPartsFromResolutionNote(ticket.resolution_note);
+                            return (
+                              <div className="rounded-xl bg-okbg/60 border border-ok2/25 px-3 py-2 text-xs text-tx space-y-1.5">
+                                <div>
+                                  <span className="font-bold text-ok">Kết quả xử lý: </span>
+                                  <span>{parsed.cleanNote || 'Đã hoàn thành sửa chữa.'}</span>
+                                </div>
+                                {parsed.parts.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-ok2/20">
+                                    <span className="text-[11px] font-semibold text-mu">Vật tư:</span>
+                                    {parsed.parts.map((part, idx) => (
+                                      <span
+                                        key={`${part.name}-${idx}`}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surf border border-bdr text-[11px] font-medium text-tx font-tabular"
+                                      >
+                                        <span>{part.name}</span>
+                                        <span className="text-mu">×{part.qty}</span>
+                                        {part.unitCost > 0 && (
+                                          <span className="text-lnk font-semibold">
+                                            ({formatVnd(part.qty * part.unitCost)})
+                                          </span>
+                                        )}
+                                      </span>
+                                    ))}
+                                    {parsed.totalCost > 0 && (
+                                      <span className="ml-auto text-[11px] font-extrabold text-ok font-tabular">
+                                        Tổng: {formatVnd(parsed.totalCost)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -1560,6 +1638,9 @@ export default function MaintenanceCenterClient() {
                             onClick={() => {
                               setResolvingTicket(ticket);
                               setResolutionNote('');
+                              setSelectedParts([]);
+                              setCustomPartName('');
+                              setCustomPartCost('');
                             }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-okbg hover:opacity-90 text-ok border border-ok2/35 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
                           >
@@ -1682,9 +1763,9 @@ export default function MaintenanceCenterClient() {
           <form
             onSubmit={handleConfirmResolve}
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-surf border border-bdr2 shadow-2xl overflow-hidden"
+            className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl bg-surf border border-bdr2 shadow-2xl overflow-hidden"
           >
-            <div className="px-5 py-4 border-b border-bdr flex items-center justify-between bg-side">
+            <div className="px-5 py-4 border-b border-bdr flex items-center justify-between bg-side shrink-0">
               <div>
                 <h3 className="text-sm sm:text-base font-bold text-tx">Xác nhận hoàn thành sửa chữa</h3>
                 <p className="text-xs text-mu mt-0.5">
@@ -1699,17 +1780,18 @@ export default function MaintenanceCenterClient() {
                 <X size={18} />
               </button>
             </div>
-            <div className="p-5 space-y-3">
+            <div className="p-5 space-y-3.5 overflow-y-auto flex-1">
               <div className="rounded-xl bg-page border border-bdr p-3 text-xs text-mu">
                 <strong className="text-tx">Nội dung báo hỏng: </strong>
                 {resolvingTicket.description}
               </div>
+
               <div>
                 <label className="text-xs font-semibold text-tx block mb-1.5">
-                  Ghi chú kết quả xử lý / vật tư đã thay (không bắt buộc)
+                  Ghi chú kết quả xử lý (không bắt buộc)
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   maxLength={600}
                   value={resolutionNote}
                   onChange={e => setResolutionNote(e.target.value)}
@@ -1717,8 +1799,118 @@ export default function MaintenanceCenterClient() {
                   className="w-full px-3 py-2 rounded-xl bg-page border border-bdr2 text-sm text-tx placeholder:text-mu focus:outline-none focus:border-pri2 resize-none"
                 />
               </div>
+
+              {/* Optional Parts & Cost Section */}
+              <div className="rounded-xl bg-page/70 border border-bdr p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-tx">Vật tư thay thế &amp; Chi phí ước tính (tùy chọn)</span>
+                  {selectedParts.length > 0 && (
+                    <span className="text-xs font-extrabold text-ok font-tabular">
+                      Tổng: {formatVnd(selectedParts.reduce((s, p) => s + p.qty * p.unitCost, 0))}
+                    </span>
+                  )}
+                </div>
+
+                {/* Quick-pick common parts */}
+                <div className="flex flex-wrap gap-1.5">
+                  {COMMON_MAINTENANCE_PARTS.map(item => (
+                    <button
+                      key={item.name}
+                      type="button"
+                      onClick={() => addQuickPart(item.name, item.defaultCost)}
+                      className="px-2 py-1 rounded-lg bg-surf hover:bg-act border border-bdr text-[11px] font-medium text-tx transition-colors cursor-pointer"
+                      title={`Thêm ${item.name} (${formatVnd(item.defaultCost)})`}
+                    >
+                      + {item.name}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Custom part adder */}
+                <div className="grid grid-cols-12 gap-1.5">
+                  <input
+                    type="text"
+                    value={customPartName}
+                    onChange={e => setCustomPartName(e.target.value)}
+                    placeholder="Tên vật tư khác..."
+                    className="col-span-6 px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx placeholder:text-mu focus:outline-none focus:border-pri2"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={customPartCost}
+                    onChange={e => setCustomPartCost(e.target.value)}
+                    placeholder="Đơn giá (đ)"
+                    className="col-span-4 px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs text-tx font-tabular placeholder:text-mu focus:outline-none focus:border-pri2"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!customPartName.trim()) return;
+                      addQuickPart(customPartName, Number(customPartCost) || 0);
+                      setCustomPartName('');
+                      setCustomPartCost('');
+                    }}
+                    className="col-span-2 px-2 py-1.5 rounded-lg bg-pri hover:bg-pri2 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Thêm
+                  </button>
+                </div>
+
+                {/* Selected parts rows */}
+                {selectedParts.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-bdr">
+                    {selectedParts.map((part, idx) => (
+                      <div
+                        key={`${part.name}-${idx}`}
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surf border border-bdr text-xs"
+                      >
+                        <span className="flex-1 min-w-0 truncate font-medium text-tx">{part.name}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={part.qty}
+                          onChange={e => {
+                            const qty = Math.max(1, Number(e.target.value) || 1);
+                            setSelectedParts(prev =>
+                              prev.map((p, i) => (i === idx ? { ...p, qty } : p))
+                            );
+                          }}
+                          className="w-12 px-1.5 py-0.5 rounded bg-page border border-bdr2 text-center text-xs font-tabular text-tx"
+                          title="Số lượng"
+                        />
+                        <span className="text-mu">×</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1000}
+                          value={part.unitCost}
+                          onChange={e => {
+                            const unitCost = Math.max(0, Number(e.target.value) || 0);
+                            setSelectedParts(prev =>
+                              prev.map((p, i) => (i === idx ? { ...p, unitCost } : p))
+                            );
+                          }}
+                          className="w-24 px-1.5 py-0.5 rounded bg-page border border-bdr2 text-right text-xs font-tabular text-tx"
+                          title="Đơn giá (VND)"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setSelectedParts(prev => prev.filter((_, i) => i !== idx))}
+                          className="p-1 rounded text-mu hover:text-dgr hover:bg-dgrbg cursor-pointer"
+                          title="Bỏ vật tư"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="px-5 py-3.5 border-t border-bdr bg-side/60 flex items-center justify-end gap-2">
+            <div className="px-5 py-3.5 border-t border-bdr bg-side/60 flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setResolvingTicket(null)}

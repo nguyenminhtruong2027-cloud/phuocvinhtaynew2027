@@ -437,8 +437,10 @@ export function printShiftHandoverA4(log: ShiftHandoverLog) {
   <meta charset="utf-8" />
   <title>Biên bản Giao ca KTX - ${escapeHtml(log.shift_date)}</title>
   <style>
-    @page { size: A4 portrait; margin: 14mm; }
-    body { font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; font-size: 12.5px; line-height: 1.5; }
+    @page { size: A4 portrait; margin: 0; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    body { font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; font-size: 12px; line-height: 1.48; padding: 12mm 14mm; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .hdr { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
     .title { text-align: center; margin: 12px 0 16px; }
     .title h1 { font-size: 18px; margin: 0 0 4px; letter-spacing: 0.4px; }

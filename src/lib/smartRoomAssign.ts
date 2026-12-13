@@ -2,6 +2,8 @@ import { Worker, DEFAULT_ROOM_CAPACITY, naturalSortCompare } from '@/data/worker
 import { FacilityItem, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { getRoomGenderInfo, normalizeGender } from '@/lib/roomGender';
+import { createClient } from '@/lib/supabase/client';
+import { fetchRoomLocks } from '@/lib/roomLocks';
 
 export const FACILITY_ISSUE_REGEX = /hỏng|hư|sửa|bảo trì|lỗi|thay|kém|yếu|chập/i;
 
@@ -45,6 +47,70 @@ export interface SmartAssignOptions {
   extraOccupiedBeds?: Map<string, Set<string>>;
   extraAssignedGender?: Map<string, 'male' | 'female'>;
   lockedRoomKeys?: Set<string>;
+  /** Beds unavailable for assignment (maintenance beds & active bed_reservations), keyed by `${ktx}||${day}||${normRoom}` */
+  blockedBedsByRoom?: Map<string, Set<string>>;
+}
+
+export interface RoomAllocationConstraints {
+  lockedRoomKeys: Set<string>;
+  blockedBedsByRoom: Map<string, Set<string>>;
+}
+
+/**
+ * Fetches live room locks, maintenance beds, and active bed reservations in parallel
+ * so Smart Room Assignment, Batch Assignment, QR Approval, and Room Consolidation never collide.
+ */
+export async function fetchRoomAllocationConstraints(): Promise<RoomAllocationConstraints> {
+  const lockedRoomKeys = new Set<string>();
+  const blockedBedsByRoom = new Map<string, Set<string>>();
+
+  const addBlockedBed = (ktx?: string | null, day?: string | null, room?: string | null, bed?: string | null) => {
+    const k = (ktx || '').trim();
+    const d = (day || '').trim();
+    const r = normalizeRoomLabel(room || '');
+    const b = normalizeBedLabel(bed || '');
+    if (!k || !d || !r || !b) return;
+    const key = `${k}||${d}||${r}`;
+    let set = blockedBedsByRoom.get(key);
+    if (!set) {
+      set = new Set<string>();
+      blockedBedsByRoom.set(key, set);
+    }
+    set.add(b);
+  };
+
+  try {
+    const supabase = createClient();
+    const [locksMap, maintRes, reservRes] = await Promise.all([
+      fetchRoomLocks().catch(() => ({} as Record<string, unknown>)),
+      supabase.from('beds').select('ktx, day, phong_so, giuong').eq('status', 'maintenance').limit(2000),
+      supabase.from('bed_reservations').select('ktx, day, phong_so, giuong').eq('status', 'active').limit(2000),
+    ]);
+
+    Object.keys(locksMap || {}).forEach(rawKey => {
+      lockedRoomKeys.add(rawKey);
+      const parts = rawKey.split('||');
+      if (parts.length === 3) {
+        lockedRoomKeys.add(`${parts[0].trim()}||${parts[1].trim()}||${normalizeRoomLabel(parts[2])}`);
+      }
+    });
+
+    if (!maintRes.error && Array.isArray(maintRes.data)) {
+      for (const row of maintRes.data as Array<{ ktx?: string; day?: string; phong_so?: string; giuong?: string }>) {
+        addBlockedBed(row.ktx, row.day, row.phong_so, row.giuong);
+      }
+    }
+
+    if (!reservRes.error && Array.isArray(reservRes.data)) {
+      for (const row of reservRes.data as Array<{ ktx?: string; day?: string; phong_so?: string; giuong?: string }>) {
+        addBlockedBed(row.ktx, row.day, row.phong_so, row.giuong);
+      }
+    }
+  } catch {
+    // non-blocking
+  }
+
+  return { lockedRoomKeys, blockedBedsByRoom };
 }
 
 function normalizeText(v?: string | null): string {
@@ -109,6 +175,7 @@ export function suggestOptimalRooms(
     extraOccupiedBeds,
     extraAssignedGender,
     lockedRoomKeys,
+    blockedBedsByRoom,
   } = options;
 
   const targetGender = toRoomGenderBucket(target.gioiTinh);
@@ -182,9 +249,20 @@ export function suggestOptimalRooms(
     if (strictAvoidIssues && hasIssue) continue;
 
     const existing = workersByRoom.get(normKey) || [];
+    const existingBeds = usedBedsByRoom.get(normKey) || new Set<string>();
+    const blockedBeds = blockedBedsByRoom?.get(normKey) || blockedBedsByRoom?.get(rawKey);
+    let distinctBlockedCount = 0;
+    if (blockedBeds) {
+      blockedBeds.forEach(b => {
+        const bedNum = parseInt(b, 10);
+        if (!existingBeds.has(b) && (!Number.isFinite(bedNum) || bedNum <= capacity)) {
+          distinctBlockedCount++;
+        }
+      });
+    }
     const extraCount = extraOccupiedByRoom?.get(normKey) || 0;
     const currentCount = existing.length + extraCount;
-    const availableSlots = capacity - currentCount;
+    const availableSlots = capacity - currentCount - distinctBlockedCount;
 
     if (availableSlots <= 0) continue;
 
@@ -275,7 +353,12 @@ export function suggestOptimalRooms(
     if (batchBeds) {
       batchBeds.forEach(b => usedBeds.add(b));
     }
+    if (blockedBeds) {
+      blockedBeds.forEach(b => usedBeds.add(b));
+    }
     const firstFreeBed = findFirstAvailableBed(capacity, usedBeds);
+    const firstBedNum = parseInt(firstFreeBed, 10);
+    if (Number.isFinite(firstBedNum) && firstBedNum > capacity) continue;
 
     candidates.push({
       ktx,
@@ -335,6 +418,7 @@ export interface BatchSmartAssignOptions {
   keepExistingRoom?: boolean;
   manualRoomOverrides?: Record<string, { ktx: string; day: string; room: string }>;
   lockedRoomKeys?: Set<string>;
+  blockedBedsByRoom?: Map<string, Set<string>>;
   /** Explicit pinned target rooms (filled in listed order before/instead of auto-search). */
   directTargetRooms?: Array<{ ktx: string; day: string; room: string }>;
   /** When true and directTargetRooms is non-empty, never spill into non-pinned rooms. */
@@ -458,6 +542,7 @@ export function planBatchSmartAssignments(
           extraOccupiedByRoom,
           extraOccupiedBeds,
           extraAssignedGender,
+          blockedBedsByRoom: options.blockedBedsByRoom,
         }
       );
       if (manualCandidates[0]) {
@@ -485,8 +570,10 @@ export function planBatchSmartAssignments(
         );
         const extraCount = extraOccupiedByRoom.get(roomKey) || 0;
         const currentCount = inRoom.length + extraCount;
+        const isExistingLocked = Boolean(options.lockedRoomKeys?.has(roomKey));
+        const blockedInExisting = options.blockedBedsByRoom?.get(roomKey);
 
-        if (cap > 0 && currentCount < cap) {
+        if (!isExistingLocked && cap > 0 && currentCount < cap) {
           const usedBeds = new Set<string>();
           inRoom.forEach(w => {
             const b = normalizeBedLabel(w.giuong || '');
@@ -496,12 +583,19 @@ export function planBatchSmartAssignments(
           if (batchBeds) {
             batchBeds.forEach(b => usedBeds.add(b));
           }
+          if (blockedInExisting) {
+            blockedInExisting.forEach(b => usedBeds.add(b));
+          }
 
           const existingBedNorm = normalizeBedLabel(item.giuong || '');
           const chosenBed =
             existingBedNorm && !usedBeds.has(existingBedNorm)
               ? existingBedNorm
               : findFirstAvailableBed(cap, usedBeds);
+          const chosenBedNum = parseInt(chosenBed, 10);
+          if (Number.isFinite(chosenBedNum) && chosenBedNum > cap) {
+            // No unblocked free bed in existing room — fall through to search other rooms
+          } else {
 
           const rawKey = `${facKtx}||${facDay}||${existingFac.phong_khu_vuc.trim()}`;
           const adminGender = roomGenderMap[rawKey] || roomGenderMap[roomKey];
@@ -525,6 +619,7 @@ export function planBatchSmartAssignments(
             reasons: ['Giữ nguyên phòng hiện tại (chỉ xếp giường)'],
           };
           keptExistingRoom = true;
+          }
         }
       }
     }
@@ -557,6 +652,7 @@ export function planBatchSmartAssignments(
             extraOccupiedBeds,
             extraAssignedGender,
             lockedRoomKeys: options.lockedRoomKeys,
+            blockedBedsByRoom: options.blockedBedsByRoom,
           }
         );
         if (pinnedCandidates[0]) {
@@ -593,6 +689,7 @@ export function planBatchSmartAssignments(
           extraOccupiedBeds,
           extraAssignedGender,
           lockedRoomKeys: options.lockedRoomKeys,
+          blockedBedsByRoom: options.blockedBedsByRoom,
         }
       );
       chosen = suggestions[0] || null;

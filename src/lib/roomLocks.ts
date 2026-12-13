@@ -130,11 +130,9 @@ export async function fetchRoomLocks(forceRefresh = false): Promise<RoomLockMap>
             };
           }
         }
-        // If table has data, it's authoritative; if empty, check legacy system_settings once so existing locks aren't lost before migration
-        if (Object.keys(map).length > 0) {
-          saveLocalRoomLocks(map);
-          return map;
-        }
+        // Table exists and responded cleanly: always authoritative (including 0 locked rooms)
+        saveLocalRoomLocks(map);
+        return map;
       } else if (isMissingTableErr(error)) {
         _roomLocksTableMissing = true;
       }

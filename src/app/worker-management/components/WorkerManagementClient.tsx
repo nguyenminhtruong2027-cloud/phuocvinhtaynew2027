@@ -1472,6 +1472,8 @@ function TamTruExportModal({
   canWriteBlock: (day: string, ktx?: string) => boolean;
   isAdmin: boolean;
 }) {
+  const { policy } = useOperations();
+  const overdueDays = policy.tamTruOverdueDays;
   const [filter, setFilter] = useState<'unregistered' | 'overdue' | 'all'>('unregistered');
   const [template, setTemplate] = useState<'ct01_asm' | 'compact'>('ct01_asm');
   const [exportedUnregisteredIds, setExportedUnregisteredIds] = useState<string[]>([]);
@@ -1484,9 +1486,9 @@ function TamTruExportModal({
     () =>
       unregisteredList.filter(w => {
         const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-        return days !== null && days > 7;
+        return days !== null && days > overdueDays;
       }),
-    [unregisteredList]
+    [unregisteredList, overdueDays]
   );
 
   const targetList = filter === 'all' ? workers : filter === 'overdue' ? overdueList : unregisteredList;
@@ -1554,7 +1556,7 @@ function TamTruExportModal({
           }));
 
     const vnDate = formatDateVN(nowVN()).replace(/\//g, '-');
-    const suffix = filter === 'all' ? 'TatCa' : filter === 'overdue' ? 'QuaHan7Ngay' : 'ChuaDangKy';
+    const suffix = filter === 'all' ? 'TatCa' : filter === 'overdue' ? `QuaHan${overdueDays}Ngay` : 'ChuaDangKy';
     const tplTag = template === 'ct01_asm' ? 'CT01_ASM' : 'RutGon';
     const fileName = `KTX_TamTru_${tplTag}_${suffix}_${vnDate}.xlsx`;
 
@@ -1672,7 +1674,7 @@ function TamTruExportModal({
                 <label className="flex items-center gap-3 p-2.5 rounded-xl border border-border cursor-pointer hover:bg-muted/30">
                   <input type="radio" name="tamtru-filter" value="overdue" checked={filter === 'overdue'} onChange={() => setFilter('overdue')} className="accent-primary" />
                   <div>
-                    <p className="text-sm font-semibold text-wn">Quá hạn &gt; 7 ngày chưa đăng ký</p>
+                    <p className="text-sm font-semibold text-wn">Quá hạn &gt; {overdueDays} ngày chưa đăng ký</p>
                     <p className="text-xs text-muted-foreground font-tabular">{overdueList.length} công nhân ưu tiên nộp gấp</p>
                   </div>
                 </label>
@@ -2733,7 +2735,7 @@ export function WorkerManagementClient() {
         if ((w.tamTruStatus || 'unregistered') === 'registered') return false;
         if (w.ngayRaKTX || w.ghiChu?.includes('[Đã Check-out') || w.ghiChu?.includes('[CHECKOUT]')) return false;
         const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-        return days !== null && days > 7;
+        return days !== null && days > policy.tamTruOverdueDays;
       });
     } else if (filters.tamTruStatus) {
       list = list.filter(w => (w.tamTruStatus || 'unregistered') === filters.tamTruStatus);

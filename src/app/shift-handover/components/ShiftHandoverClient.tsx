@@ -53,6 +53,12 @@ import {
   formatShiftHandoverForZalo,
   printShiftHandoverA4,
 } from '@/lib/shiftHandover';
+import {
+  fetchGateLogs,
+  summarizeTodayGateActivity,
+  GATE_LOGS_UPDATED_EVENT,
+} from '@/lib/gateLogService';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 
 interface StaffOption {
@@ -108,13 +114,14 @@ function normalizeDatePrefix(raw?: string | null): string {
 }
 
 export default function ShiftHandoverClient() {
-  const { currentUser, isAdmin } = useAuth();
+  const { currentUser, isAdmin, isTechnician } = useAuth();
   const { workers } = useWorkers();
   const { addLog } = useAudit();
   const { selectedKtxScope } = useOperations();
 
   const currentShiftInfo = useMemo(() => detectCurrentShiftVN(), []);
   const todayVN = useMemo(() => getTodayDateVietnam(), []);
+  const curfewHour = useMemo(() => loadOperationalPolicy().curfewHour, []);
 
   // Data state
   const [logs, setLogs] = useState<ShiftHandoverLog[]>([]);
@@ -125,6 +132,11 @@ export default function ShiftHandoverClient() {
   const [activeTickets, setActiveTickets] = useState<MaintenanceTicket[]>([]);
   const [pendingQrRows, setPendingQrRows] = useState<PendingQrRow[]>([]);
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
+  const [gateSummary, setGateSummary] = useState<{
+    todayCurfewCount: number;
+    activeVisitorsCount: number;
+    todayVisitorsTotal: number;
+  }>({ todayCurfewCount: 0, activeVisitorsCount: 0, todayVisitorsTotal: 0 });
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
 
   // View state
@@ -230,10 +242,28 @@ export default function ShiftHandoverClient() {
     }
   }, []);
 
+  const loadGateSummary = useCallback(async () => {
+    if (isTechnician) return;
+    try {
+      const gateRows = await fetchGateLogs(1);
+      setGateSummary(summarizeTodayGateActivity(gateRows));
+    } catch {
+      // non-blocking
+    }
+  }, [isTechnician]);
+
   useEffect(() => {
     void loadHandoverLogs();
     void loadLiveSources();
-  }, [loadHandoverLogs, loadLiveSources]);
+    void loadGateSummary();
+  }, [loadHandoverLogs, loadLiveSources, loadGateSummary]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isTechnician) return;
+    const onGateUpdated = () => void loadGateSummary();
+    window.addEventListener(GATE_LOGS_UPDATED_EVENT, onGateUpdated);
+    return () => window.removeEventListener(GATE_LOGS_UPDATED_EVENT, onGateUpdated);
+  }, [loadGateSummary, isTechnician]);
 
   // Distinct KTX scope choices
   const ktxOptions = useMemo(() => {
@@ -359,6 +389,15 @@ export default function ShiftHandoverClient() {
       const trimmed = prev.trim();
       if (trimmed.includes(line)) return prev;
       return trimmed ? `${trimmed}\n- ${line}` : `- ${line}`;
+    });
+  };
+
+  const appendGateSummaryToHandoverNotes = () => {
+    const summaryLine = `Sổ cổng hôm nay: ${gateSummary.todayCurfewCount} trường hợp về muộn sau ${curfewHour}h, ${gateSummary.activeVisitorsCount} khách đang trong KTX (tổng ${gateSummary.todayVisitorsTotal} lượt khách trong ngày).`;
+    setHandoverNotes(prev => {
+      const trimmed = prev.trim();
+      if (trimmed.includes(summaryLine)) return prev;
+      return trimmed ? `${trimmed}\n${summaryLine}` : summaryLine;
     });
   };
 
@@ -858,9 +897,27 @@ export default function ShiftHandoverClient() {
               {/* Structured Notes */}
               <div className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-bold text-tx mb-1.5">
-                    1. Diễn biến chính trong ca trực
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-bold text-tx">
+                      1. Diễn biến chính trong ca trực
+                    </label>
+                    {!isTechnician &&
+                      (gateSummary.todayCurfewCount > 0 ||
+                        gateSummary.activeVisitorsCount > 0 ||
+                        gateSummary.todayVisitorsTotal > 0) && (
+                        <button
+                          type="button"
+                          onClick={appendGateSummaryToHandoverNotes}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-act hover:bg-surf border border-bdr2 text-[11px] font-medium text-tx cursor-pointer"
+                          title={`Chèn nhanh số liệu Sổ cổng hôm nay (${gateSummary.todayCurfewCount} về muộn sau ${curfewHour}h · ${gateSummary.activeVisitorsCount} khách đang trong KTX)`}
+                        >
+                          <Sparkles size={11} className="text-wn" />
+                          <span>
+                            + Chèn Sổ cổng ({gateSummary.todayCurfewCount} muộn · {gateSummary.activeVisitorsCount} khách)
+                          </span>
+                        </button>
+                      )}
+                  </div>
                   <textarea
                     rows={3}
                     value={handoverNotes}

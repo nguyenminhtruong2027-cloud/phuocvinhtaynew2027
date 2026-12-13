@@ -42,6 +42,7 @@ import {
 } from '@/lib/roomGender';
 import {
   BatchAssignmentPlanItem,
+  fetchRoomAllocationConstraints,
   formatBatchPlanForZalo,
   hasFacilityIssueNote,
   planBatchSmartAssignments,
@@ -121,6 +122,7 @@ export default function BatchAssignClient({
     () => loadSavedRoomGenderMap()
   );
   const [internalRoomLocks, setInternalRoomLocks] = useState<RoomLockMap>(() => loadLocalRoomLocks());
+  const [blockedBedsByRoom, setBlockedBedsByRoom] = useState<Map<string, Set<string>>>(() => new Map());
   const [metaLoading, setMetaLoading] = useState(true);
 
   const effectiveRoomLocks = externalRoomLocks ?? internalRoomLocks;
@@ -163,13 +165,15 @@ export default function BatchAssignClient({
   const loadMetadata = useCallback(async () => {
     setMetaLoading(true);
     try {
-      const [facList, genderMap, locksMap] = await Promise.all([
+      const [facList, genderMap, locksMap, constraints] = await Promise.all([
         fetchFacilitiesList(),
         fetchRoomLabelsAuthoritative(),
         externalRoomLocks ? Promise.resolve(externalRoomLocks) : fetchRoomLocks(),
+        fetchRoomAllocationConstraints(),
       ]);
       setFacilities(facList);
       setRoomGenderMap(genderMap?.data || {});
+      setBlockedBedsByRoom(constraints.blockedBedsByRoom);
       if (!externalRoomLocks) {
         setInternalRoomLocks(locksMap);
       }
@@ -344,6 +348,8 @@ export default function BatchAssignClient({
         adminG === 'male' ? 'Nam' : adminG === 'female' ? 'Nữ' : null
       );
       const cap = Math.max(0, Math.floor(Number(f.giuong || 0)));
+      const blockedSet = blockedBedsByRoom.get(key);
+      const blockedCount = blockedSet ? blockedSet.size : 0;
       const isLocked = lockedRoomKeys.has(buildRoomLockKey(k, d, r)) || lockedRoomKeys.has(rawKey);
       map.set(key, {
         key,
@@ -352,7 +358,7 @@ export default function BatchAssignClient({
         room: r,
         capacity: cap,
         existingCount: existing.length,
-        freeSlots: Math.max(0, cap - existing.length),
+        freeSlots: Math.max(0, cap - existing.length - blockedCount),
         gender: gInfo.gender,
         hasIssue: hasFacilityIssueNote(f.ghi_chu),
         isLocked,
@@ -360,7 +366,7 @@ export default function BatchAssignClient({
     });
 
     return map;
-  }, [workers, selectedWorkers, writableFacilities, roomGenderMap, lockedRoomKeys]);
+  }, [workers, selectedWorkers, writableFacilities, roomGenderMap, lockedRoomKeys, blockedBedsByRoom]);
 
   // Direct room picker list
   const directRoomPickerList = useMemo(() => {
@@ -412,6 +418,7 @@ export default function BatchAssignClient({
         keepExistingRoom: targetMode === 'auto' ? keepExistingRoom : false,
         manualRoomOverrides: manualOverrides,
         lockedRoomKeys,
+        blockedBedsByRoom,
         directTargetRooms:
           targetMode === 'direct_rooms' && directRooms.length > 0
             ? directRooms.map(r => ({ ktx: r.ktx, day: r.day, room: r.room }))
@@ -431,6 +438,7 @@ export default function BatchAssignClient({
     keepExistingRoom,
     manualOverrides,
     lockedRoomKeys,
+    blockedBedsByRoom,
     targetMode,
     directRooms,
     isAdmin,

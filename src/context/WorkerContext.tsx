@@ -37,7 +37,7 @@ import {
   type AddressStandardizationStatus,
 } from '@/lib/vnAddress2025';
 
-const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue'];
+const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 
 const EXTENDED_WORKER_DB_KEYS = [
   'cccd_ngay_cap',
@@ -786,18 +786,21 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         throw new Error(atomicRes.error || 'Không thể thêm công nhân.');
       }
       // Best-effort persist native 2025 address columns if supported and atomic RPC didn't include them
+      let latestUpdatedAt: string | undefined;
       if (supportsAddress2025SchemaRef.current && (worker.hoKhauMoi || worker.queQuanMoi || worker.diaChiStatus)) {
-        const { error: addrErr } = await supabase
+        const { data: addrUpdated, error: addrErr } = await supabase
           .from('workers')
           .update({
             ho_khau_moi: worker.hoKhauMoi ?? '',
             que_quan_moi: worker.queQuanMoi ?? '',
             dia_chi_status: worker.diaChiStatus ?? '',
           })
-          .eq('id', id);
+          .eq('id', id)
+          .select('updated_at')
+          .maybeSingle();
         if (addrErr && isMissingColumnError(addrErr)) {
           supportsAddress2025SchemaRef.current = false;
-          await supabase
+          const { data: noteUpdated } = await supabase
             .from('workers')
             .update({
               ghi_chu: embedAddress2025InNote(worker.ghiChu, {
@@ -806,7 +809,12 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
                 diaChiStatus: worker.diaChiStatus,
               }),
             })
-            .eq('id', id);
+            .eq('id', id)
+            .select('updated_at')
+            .maybeSingle();
+          if (noteUpdated?.updated_at) latestUpdatedAt = String(noteUpdated.updated_at);
+        } else if (addrUpdated?.updated_at) {
+          latestUpdatedAt = String(addrUpdated.updated_at);
         }
       }
       const savedWorker: Worker = atomicRes.worker
@@ -815,13 +823,14 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
             hoKhauMoi: worker.hoKhauMoi || dbRowToWorker(atomicRes.worker).hoKhauMoi || '',
             queQuanMoi: worker.queQuanMoi || dbRowToWorker(atomicRes.worker).queQuanMoi || '',
             diaChiStatus: worker.diaChiStatus || dbRowToWorker(atomicRes.worker).diaChiStatus,
+            updatedAt: latestUpdatedAt || dbRowToWorker(atomicRes.worker).updatedAt,
           }
         : {
             ...worker,
             id,
             khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
             createdAt: worker.createdAt || new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            updatedAt: latestUpdatedAt || new Date().toISOString(),
           };
       workerMetaByIdRef.current.set(id, savedWorker);
       setWorkers(prev => {
@@ -910,18 +919,21 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         }
         throw new Error(atomicRes.error || 'Không thể cập nhật hồ sơ công nhân.');
       }
+      let latestUpdatedAt: string | undefined;
       if (supportsAddress2025SchemaRef.current && (worker.hoKhauMoi !== undefined || worker.queQuanMoi !== undefined || worker.diaChiStatus !== undefined)) {
-        const { error: addrErr } = await supabase
+        const { data: addrUpdated, error: addrErr } = await supabase
           .from('workers')
           .update({
             ho_khau_moi: worker.hoKhauMoi ?? '',
             que_quan_moi: worker.queQuanMoi ?? '',
             dia_chi_status: worker.diaChiStatus ?? '',
           })
-          .eq('id', worker.id);
+          .eq('id', worker.id)
+          .select('updated_at')
+          .maybeSingle();
         if (addrErr && isMissingColumnError(addrErr)) {
           supportsAddress2025SchemaRef.current = false;
-          await supabase
+          const { data: noteUpdated } = await supabase
             .from('workers')
             .update({
               ghi_chu: embedAddress2025InNote(worker.ghiChu, {
@@ -930,7 +942,12 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
                 diaChiStatus: worker.diaChiStatus,
               }),
             })
-            .eq('id', worker.id);
+            .eq('id', worker.id)
+            .select('updated_at')
+            .maybeSingle();
+          if (noteUpdated?.updated_at) latestUpdatedAt = String(noteUpdated.updated_at);
+        } else if (addrUpdated?.updated_at) {
+          latestUpdatedAt = String(addrUpdated.updated_at);
         }
       }
       const updatedWorker: Worker = atomicRes.worker
@@ -939,12 +956,13 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
             hoKhauMoi: worker.hoKhauMoi ?? dbRowToWorker(atomicRes.worker).hoKhauMoi ?? '',
             queQuanMoi: worker.queQuanMoi ?? dbRowToWorker(atomicRes.worker).queQuanMoi ?? '',
             diaChiStatus: worker.diaChiStatus ?? dbRowToWorker(atomicRes.worker).diaChiStatus,
+            updatedAt: latestUpdatedAt || dbRowToWorker(atomicRes.worker).updatedAt,
           }
         : {
             ...prevWorker,
             ...worker,
             khoaTraCuu: String(fullRow.khoa_tra_cuu || `${worker.ktx}|${worker.day}|${worker.phongSo}`),
-            updatedAt: new Date().toISOString(),
+            updatedAt: latestUpdatedAt || new Date().toISOString(),
           };
       workerMetaByIdRef.current.set(worker.id, updatedWorker);
       setWorkers(prev => {

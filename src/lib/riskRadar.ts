@@ -17,6 +17,7 @@ import { getTicketSlaStatus } from '@/lib/maintenanceTickets';
 import type { BlacklistRecord, DisciplineRecord } from '@/lib/disciplineService';
 import { isBlacklistRecordEffective } from '@/lib/disciplineService';
 import { loadOperationalPolicy } from '@/lib/operationalConfig';
+import { matchesKtxScope } from '@/lib/operationalTruth';
 
 export type RiskSeverity = 'critical' | 'high' | 'medium';
 
@@ -436,13 +437,16 @@ export function computeOperationalRisks(input: {
     });
   }
 
-  // 4. Security & Discipline signals
+  // 4. Security & Discipline signals (scoped to ktxFilter)
   const activeBlacklist = blacklist.filter(isBlacklistRecordEffective);
-  const recent30dDisciplines = disciplines.filter(d => {
+  const scopedDisciplines = disciplines.filter(d =>
+    matchesKtxScope(d.ktx, ktxFilter, { treatEmptyAsGlobal: true })
+  );
+  const recent30dDisciplines = scopedDisciplines.filter(d => {
     const ts = new Date(d.created_at).getTime();
     return !Number.isNaN(ts) && ts >= thirtyDaysAgo;
   });
-  const openSevereDisciplines = disciplines.filter(
+  const openSevereDisciplines = scopedDisciplines.filter(
     d => d.status === 'open' && (d.severity === 'record' || d.severity === 'expulsion')
   );
 

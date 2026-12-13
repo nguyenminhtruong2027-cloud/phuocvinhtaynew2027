@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/client';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
+import { loadOperationalPolicy } from '@/lib/operationalConfig';
 import type { Worker } from '@/data/workers';
 
 export interface RoomLeaderEntry {
@@ -129,14 +130,13 @@ export async function fetchRoomLeaders(): Promise<RoomLeaderMap> {
             };
           }
         }
-        if (Object.keys(map).length > 0) {
-          if (typeof window !== 'undefined') {
-            try {
-              window.localStorage.setItem(LEADERS_LOCAL_KEY, JSON.stringify(map));
-            } catch {}
-          }
-          return map;
+        // Valid SQL query result (even if empty) is authoritative — prevents zombie room leaders from reappearing
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(LEADERS_LOCAL_KEY, JSON.stringify(map));
+          } catch {}
         }
+        return map;
       } else if (isMissingTableErr(error)) {
         _leadersTableMissing = true;
       }
@@ -255,7 +255,8 @@ function pruneOldLogs(records: RoomAttendanceRecord[], keepDays = 21): RoomAtten
 
 export async function fetchRoomAttendanceLogs(daysBack = 7, referenceDate?: string): Promise<RoomAttendanceRecord[]> {
   const base = referenceDate || getVNDateString();
-  const minDate = shiftDateYMD(base, -(Math.max(daysBack, 3) - 1));
+  const minWindow = Math.max(daysBack, loadOperationalPolicy().absenceAlertNights + 2, 4);
+  const minDate = shiftDateYMD(base, -(minWindow - 1));
 
   if (_tableMissing !== true) {
     try {
@@ -388,23 +389,44 @@ export async function upsertRoomAttendanceLog(record: RoomAttendanceRecord): Pro
 }
 
 /**
- * Computes active workers who have been marked unexcused absent for 3 consecutive nights
- * ending on `referenceDate` (or the latest 3 consecutive nights up to `referenceDate`).
+ * Computes active workers who have been marked unexcused absent for N consecutive nights
+ * (using operational policy `absenceAlertNights`, default 3).
+ * Morning-safe: checks both the N-night streak ending on `referenceDate` (d0)
+ * AND the N-night streak ending yesterday (d1) when the worker has NOT been logged present/excused on d0 yet.
  */
 export function computeThreeNightAbsenceAlerts(
   logs: RoomAttendanceRecord[],
   activeWorkers: Worker[],
-  referenceDate?: string
+  referenceDate?: string,
+  requiredNights?: number
 ): ThreeNightAbsenceAlert[] {
+  const n = Math.max(
+    2,
+    Math.min(14, Math.round(requiredNights ?? loadOperationalPolicy().absenceAlertNights))
+  );
   const base = referenceDate || getVNDateString();
-  const d0 = base;
-  const d1 = shiftDateYMD(base, -1);
-  const d2 = shiftDateYMD(base, -2);
-  const targetDates = [d0, d1, d2];
+  const currentStreakDates: string[] = [];
+  const prevStreakDates: string[] = [];
+  for (let i = 0; i < n; i++) {
+    currentStreakDates.push(shiftDateYMD(base, -i));
+    prevStreakDates.push(shiftDateYMD(base, -(i + 1)));
+  }
+  const relevantDates = new Set<string>([...currentStreakDates, ...prevStreakDates]);
 
   const unexcusedByWorker = new Map<string, Set<string>>();
+  // Rooms that already completed attendance on `base` (d0)
+  const loggedRoomsOnBase = new Set<string>();
+  const absentOrExcusedOnBase = new Set<string>();
+
   for (const log of logs) {
-    if (!targetDates.includes(log.attendance_date)) continue;
+    if (!relevantDates.has(log.attendance_date)) continue;
+    if (log.attendance_date === base) {
+      loggedRoomsOnBase.add(buildAttendanceRoomKey(log.ktx, log.day, log.phong_so));
+      for (const wid of log.absent_unexcused_ids || []) {
+        if (wid) absentOrExcusedOnBase.add(wid);
+      }
+      // Excused workers count as resolved/accounted on d0, so only unexcused breaks presence
+    }
     for (const wid of log.absent_unexcused_ids || []) {
       if (!wid) continue;
       const set = unexcusedByWorker.get(wid) || new Set<string>();
@@ -417,11 +439,28 @@ export function computeThreeNightAbsenceAlerts(
   for (const w of activeWorkers) {
     if (!w.id || (w.ngayRaKTX || '').trim()) continue;
     const datesSet = unexcusedByWorker.get(w.id);
-    if (datesSet && datesSet.size >= 3) {
+    if (!datesSet || datesSet.size < n) continue;
+
+    const roomKey = buildAttendanceRoomKey(w.ktx, w.day, w.phongSo);
+    const hasCurrentStreak = currentStreakDates.every(d => datesSet.has(d));
+    if (hasCurrentStreak) {
       alerts.push({
         worker: w,
-        dates: [d2, d1, d0],
-        roomKey: buildAttendanceRoomKey(w.ktx, w.day, w.phongSo),
+        dates: [...currentStreakDates].reverse(),
+        roomKey,
+      });
+      continue;
+    }
+
+    // Morning-safe check: if worker's room hasn't been logged today (d0) yet,
+    // keep alerting on the consecutive N-night streak ending yesterday (d1)
+    const accountedPresentOrExcusedToday =
+      loggedRoomsOnBase.has(roomKey) && !absentOrExcusedOnBase.has(w.id);
+    if (!accountedPresentOrExcusedToday && prevStreakDates.every(d => datesSet.has(d))) {
+      alerts.push({
+        worker: w,
+        dates: [...prevStreakDates].reverse(),
+        roomKey,
       });
     }
   }
@@ -433,4 +472,68 @@ export function computeThreeNightAbsenceAlerts(
   });
 
   return alerts;
+}
+
+export interface QrCheckedInSummary {
+  maNvSet: Set<string>;
+  nameSet: Set<string>;
+  totalRecords: number;
+  sessionCount: number;
+}
+
+/**
+ * Fetches workers who have already checked in via QR attendance (`attendance_sessions` + `attendance_records`)
+ * on a given YYYY-MM-DD date, so Room Night Attendance can auto-recognize them and prevent double-marking.
+ */
+export async function fetchQrCheckedInWorkerKeysForDate(dateYmd: string): Promise<QrCheckedInSummary> {
+  const empty: QrCheckedInSummary = {
+    maNvSet: new Set(),
+    nameSet: new Set(),
+    totalRecords: 0,
+    sessionCount: 0,
+  };
+  if (!dateYmd) return empty;
+  try {
+    const supabase = createClient();
+    const { data: sessions, error: sessErr } = await supabase
+      .from('attendance_sessions')
+      .select('id')
+      .eq('session_date', dateYmd)
+      .limit(50);
+
+    if (sessErr || !Array.isArray(sessions) || sessions.length === 0) return empty;
+    const sessionIds = sessions.map((s: { id: string }) => s.id).filter(Boolean);
+    if (sessionIds.length === 0) return empty;
+
+    const { data: records, error: recErr } = await supabase
+      .from('attendance_records')
+      .select('ma_nv, ho_va_ten, status')
+      .in('session_id', sessionIds)
+      .limit(10000);
+
+    if (recErr || !Array.isArray(records)) return empty;
+
+    const maNvSet = new Set<string>();
+    const nameSet = new Set<string>();
+    let totalRecords = 0;
+
+    for (const r of records as Array<{ ma_nv?: string | null; ho_va_ten?: string | null; status?: string | null }>) {
+      const st = (r.status || 'present').toLowerCase();
+      if (st !== 'present' && st !== 'excused') continue;
+      totalRecords++;
+      const ma = (r.ma_nv || '').trim().toLowerCase();
+      const name = (r.ho_va_ten || '').trim().toLowerCase();
+      if (ma && ma !== '-' && ma !== 'chờ mã') maNvSet.add(ma);
+      if (name) nameSet.add(name);
+    }
+
+    return {
+      maNvSet,
+      nameSet,
+      totalRecords,
+      sessionCount: sessionIds.length,
+    };
+  } catch {
+    return empty;
+  }
 }

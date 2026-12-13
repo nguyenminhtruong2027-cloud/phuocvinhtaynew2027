@@ -3,6 +3,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { normalizeBedLabel, reconcileBedsWithWorkers } from '@/lib/bedSync';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
+import { normalizeGender } from '@/lib/roomGender';
 
 export interface SwapWorkerParticipant {
   id: string;
@@ -66,6 +67,25 @@ export async function swapWorkerBeds(
       summaryText: '',
       auditDetailJson: '',
     };
+  }
+
+  // Enforce strict gender separation when swapping across two different rooms
+  const isDifferentRoom =
+    slotA.ktx !== slotB.ktx ||
+    slotA.day !== slotB.day ||
+    slotA.phong_so !== slotB.phong_so;
+  if (isDifferentRoom) {
+    const gA = normalizeGender(workerA.gioiTinh);
+    const gB = normalizeGender(workerB.gioiTinh);
+    if ((gA === 'nam' && gB === 'nu') || (gA === 'nu' && gB === 'nam')) {
+      return {
+        ok: false,
+        error:
+          'Không thể hoán đổi trực tiếp giữa công nhân Nam và Nữ ở hai phòng khác nhau (vi phạm quy định tách biệt giới tính KTX).',
+        summaryText: '',
+        auditDetailJson: '',
+      };
+    }
   }
 
   const buildSuccessResult = (): BedSwapResult => {
