@@ -36,8 +36,10 @@ import {
   extractAddress2025FromNote,
   type AddressStandardizationStatus,
 } from '@/lib/vnAddress2025';
+import { buildWorkerIndex, type WorkerIndex } from '@/lib/workerIndex';
 
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
+const WORKER_BROADCAST_CHANNEL = 'ktx_workers_delta_v2';
 
 const EXTENDED_WORKER_DB_KEYS = [
   'cccd_ngay_cap',
@@ -221,6 +223,8 @@ function workerToDbRow(w: Worker, options?: { includeEmptyAvatar?: boolean; embe
 
 interface WorkerContextValue {
   workers: Worker[];
+  /** Pre-compiled O(1) lookup maps & sub-3ms accent-stripped search index */
+  workerIndex: WorkerIndex;
   workerCount: number;
   totalWorkerCount: number;
   loading: boolean;
@@ -266,7 +270,7 @@ interface WorkerContextValue {
       diaChiStatus?: AddressStandardizationStatus;
     }>
   ) => Promise<void>;
-  refreshWorkers: () => Promise<void>;
+  refreshWorkers: (options?: { forceFull?: boolean }) => Promise<void>;
   markWorkersDeleted: (ids: string[]) => void;
   setWorkers: React.Dispatch<React.SetStateAction<Worker[]>>;
 }
@@ -311,11 +315,20 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     if (maxIso) maxUpdatedAtRef.current = maxIso;
   }, []);
 
-  const persistWorkersSnapshot = useCallback((rows: Worker[]) => {
+  const persistWorkersSnapshot = useCallback((rows: Worker[], broadcastToTabs = true) => {
     workersRef.current = rows;
     trackMaxUpdatedAt(rows);
     setKnownWorkersForStructure(rows);
     setCachedData(CACHE_KEYS.WORKERS_LIST, rows, { persist: true });
+    if (broadcastToTabs && typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel(WORKER_BROADCAST_CHANNEL);
+        ch.postMessage({ type: 'snapshot_updated', count: rows.length, maxUpdatedAt: maxUpdatedAtRef.current, at: Date.now() });
+        ch.close();
+      } catch {
+        // non-blocking
+      }
+    }
   }, [trackMaxUpdatedAt]);
 
   /** Invalidate downstream domains (beds, dashboard, structure) WITHOUT wiping our freshly updated WORKERS_LIST snapshot. */
@@ -785,22 +798,58 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         if (!deltaOk) await fetchWorkers(true);
       })();
     });
+
+    // Cross-tab instant cache sharing so multiple open tabs on one computer stay in sync without redundant full queries
+    let broadcastChannel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        broadcastChannel = new BroadcastChannel(WORKER_BROADCAST_CHANNEL);
+        broadcastChannel.onmessage = (evt: MessageEvent) => {
+          const msg = evt.data as { type?: string; maxUpdatedAt?: string } | null;
+          if (!msg || msg.type !== 'snapshot_updated') return;
+          if (msg.maxUpdatedAt && msg.maxUpdatedAt === maxUpdatedAtRef.current) return;
+          void (async () => {
+            const shared = await getCachedDataAsync<Worker[]>(CACHE_KEYS.WORKERS_LIST, 30 * 60 * 1000);
+            if (!shared) return;
+            const nextMap = new Map<string, Worker>();
+            shared.forEach(w => {
+              if (w.id && (w.ngayRaKTX || '').trim() === '') nextMap.set(w.id, w);
+            });
+            workerMetaByIdRef.current = nextMap;
+            workersRef.current = shared;
+            trackMaxUpdatedAt(shared);
+            setKnownWorkersForStructure(shared);
+            setWorkers(shared);
+          })();
+        };
+      } catch {
+        broadcastChannel = null;
+      }
+    }
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('ktx_workers_deleted', handleExternalDeleted);
 
     return () => {
       if (flushTimer) clearTimeout(flushTimer);
+      if (broadcastChannel) {
+        try { broadcastChannel.close(); } catch {}
+      }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('ktx_workers_deleted', handleExternalDeleted);
       unsubscribeCrossTab();
       unsubscribeReconnect();
       unsubscribeWorkers();
     };
-  }, [shouldLoadWorkers, fetchWorkers, fetchWorkersDelta, isRecentlyDeleted, markWorkersDeleted, persistWorkersSnapshot]);
+  }, [shouldLoadWorkers, fetchWorkers, fetchWorkersDelta, isRecentlyDeleted, markWorkersDeleted, persistWorkersSnapshot, trackMaxUpdatedAt]);
 
-  const refreshWorkers = useCallback(async () => {
+  const refreshWorkers = useCallback(async (options?: { forceFull?: boolean }) => {
+    if (!options?.forceFull) {
+      const deltaOk = await fetchWorkersDelta();
+      if (deltaOk) return;
+    }
     await fetchWorkers(true);
-  }, [fetchWorkers]);
+  }, [fetchWorkers, fetchWorkersDelta]);
 
   const addWorker = useCallback(async (worker: Worker) => {
     const fullRow = workerToDbRow(worker, {
@@ -1784,8 +1833,11 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     invalidateWorkersDownstream();
   }, [supabase, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
+  const workerIndex = useMemo<WorkerIndex>(() => buildWorkerIndex(workers), [workers]);
+
   const contextValue = useMemo<WorkerContextValue>(() => ({
     workers,
+    workerIndex,
     workerCount: workers.length,
     totalWorkerCount: workers.length,
     loading,
@@ -1806,6 +1858,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     setWorkers,
   }), [
     workers,
+    workerIndex,
     loading,
     refreshing,
     addWorker,

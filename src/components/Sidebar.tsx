@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard, Users, ChevronLeft, ChevronRight, ChevronDown, LogOut, BarChart2,
   ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, Search, ArrowRightLeft,
-  Pin, Clock, User, Trash2, Check,
+  Pin, Clock, User, Trash2, Check, Inbox,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
@@ -230,6 +230,8 @@ export default function Sidebar() {
     scopedUnbeddedCount,
     scopedIntegrityAlertCount,
     openIntegrityCenter,
+    openActionInbox,
+    totalActionInboxCount,
     selectedKtxScope,
     setSelectedKtxScope,
   } = useOperations();
@@ -484,12 +486,31 @@ export default function Sidebar() {
             )}
           </div>
 
-          {/* Right: Pinned 360° Dock + Global Search + Notifications */}
+          {/* Right: Action Inbox + Pinned 360° Dock + Global Search + Notifications */}
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
+              onClick={openActionInbox}
+              className={`relative inline-flex items-center justify-center min-w-[40px] h-11 px-2 rounded-xl transition-colors active:scale-95 cursor-pointer ${
+                totalActionInboxCount > 0
+                  ? 'text-lnk bg-bdg/55 border border-pri2/35'
+                  : 'text-nav hover:text-tx hover:bg-act'
+              }`}
+              aria-label="Mở Hộp thư công việc thống nhất"
+              title="Hộp thư công việc thống nhất"
+            >
+              <Inbox size={17} />
+              {totalActionInboxCount > 0 && (
+                <span className="ml-1 text-[11px] font-mono font-extrabold tabular-nums">
+                  {totalActionInboxCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMobileDockOpen(true)}
-              className={`relative inline-flex items-center justify-center min-w-[44px] h-11 px-2 rounded-xl transition-colors active:scale-95 cursor-pointer ${
+              className={`relative inline-flex items-center justify-center min-w-[40px] h-11 px-2 rounded-xl transition-colors active:scale-95 cursor-pointer ${
                 pinnedItems.length > 0
                   ? 'text-lnk bg-bdg/55 border border-pri2/35'
                   : 'text-nav hover:text-tx hover:bg-act'
@@ -508,7 +529,7 @@ export default function Sidebar() {
             <button
               type="button"
               onClick={openCommandPalette}
-              className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-tx hover:bg-act active:scale-95 transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center w-10 h-11 rounded-xl text-tx hover:bg-act active:scale-95 transition-colors cursor-pointer"
               title="Tìm nhanh toàn hệ thống"
               aria-label="Tìm kiếm nhanh"
             >

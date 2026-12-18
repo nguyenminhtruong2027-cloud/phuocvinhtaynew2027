@@ -850,11 +850,35 @@ export default function SecurityDisciplineClient() {
 
       syncSecurityCache(nextDisciplines, nextBlacklist);
 
-      toast.success(
-        wantBlacklist
-          ? 'Đã lưu biên bản vi phạm và kích hoạt chốt chặn Danh sách Đen.'
-          : 'Đã ghi nhận biên bản vi phạm nội quy.'
-      );
+      const savedWorkerId = discForm.worker_id;
+      const savedWorkerName = discForm.ho_va_ten;
+      const isExpulsion = discForm.severity === 'expulsion';
+
+      if (isExpulsion && savedWorkerId) {
+        toast.success(
+          wantBlacklist
+            ? 'Đã lưu biên bản Buộc rời KTX & bật chốt chặn Blacklist.'
+            : 'Đã ghi nhận biên bản Buộc rời KTX.',
+          {
+            duration: 9000,
+            description: `Mở nhanh Check-out 360° cho ${savedWorkerName} để giải phóng giường?`,
+            action: {
+              label: 'Check-out ngay →',
+              onClick: () =>
+                openWorker360(savedWorkerId, {
+                  label: savedWorkerName,
+                  initialAction: 'checkout',
+                }),
+            },
+          }
+        );
+      } else {
+        toast.success(
+          wantBlacklist
+            ? 'Đã lưu biên bản vi phạm và kích hoạt chốt chặn Danh sách Đen.'
+            : 'Đã ghi nhận biên bản vi phạm nội quy.'
+        );
+      }
       clearDiscDraft();
       closeDisciplineModal();
       setDiscForm(EMPTY_DISC_FORM());

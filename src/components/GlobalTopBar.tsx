@@ -3,12 +3,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  Briefcase,
   Building2,
   ChevronDown,
   ClipboardCheck,
   Clock,
   DoorOpen,
   FileWarning,
+  Inbox,
   Pin,
   Plus,
   Search,
@@ -17,12 +19,14 @@ import {
   User,
   UserMinus,
   UserPlus,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, getRoleDisplayLabel } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
+import { usePresence } from '@/context/PresenceContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { getUniqueKTX, compareKtxNames } from '@/data/workers';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
@@ -57,7 +61,10 @@ export default function GlobalTopBar() {
     setSelectedKtxScope,
     scopedIntegrityAlertCount,
     openIntegrityCenter,
+    openActionInbox,
+    totalActionInboxCount,
   } = useOperations();
+  const { onlineTeammates } = usePresence();
   const {
     pinnedItems,
     recentItems,
@@ -68,11 +75,13 @@ export default function GlobalTopBar() {
 
   const [quickOpen, setQuickOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(false);
+  const [presenceOpen, setPresenceOpen] = useState(false);
   const quickRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
+  const presenceRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!quickOpen && !dockOpen) return;
+    if (!quickOpen && !dockOpen && !presenceOpen) return;
     const onOutside = (e: MouseEvent) => {
       if (quickOpen && quickRef.current && !quickRef.current.contains(e.target as Node)) {
         setQuickOpen(false);
@@ -80,11 +89,15 @@ export default function GlobalTopBar() {
       if (dockOpen && dockRef.current && !dockRef.current.contains(e.target as Node)) {
         setDockOpen(false);
       }
+      if (presenceOpen && presenceRef.current && !presenceRef.current.contains(e.target as Node)) {
+        setPresenceOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setQuickOpen(false);
         setDockOpen(false);
+        setPresenceOpen(false);
       }
     };
     document.addEventListener('mousedown', onOutside);
@@ -93,7 +106,7 @@ export default function GlobalTopBar() {
       document.removeEventListener('mousedown', onOutside);
       window.removeEventListener('keydown', onKey);
     };
-  }, [quickOpen, dockOpen]);
+  }, [quickOpen, dockOpen, presenceOpen]);
 
   const routeMeta = useMemo(() => {
     if (pathname === '/') return { title: 'Tổng Quan Điều Hành', group: 'Điều hành' };
@@ -186,6 +199,8 @@ export default function GlobalTopBar() {
                 >
                   {item.type === 'room' ? (
                     <DoorOpen size={12} className="text-ok shrink-0" />
+                  ) : item.type === 'unit' ? (
+                    <Briefcase size={12} className="text-wn shrink-0" />
                   ) : (
                     <User size={12} className="text-lnk shrink-0" />
                   )}
@@ -204,6 +219,107 @@ export default function GlobalTopBar() {
           </div>
         )}
 
+        {/* Live Online Teammates Presence Strip */}
+        {onlineTeammates.length > 0 && (
+          <div ref={presenceRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setDockOpen(false);
+                setQuickOpen(false);
+                setPresenceOpen(v => !v);
+              }}
+              aria-expanded={presenceOpen}
+              title={`${onlineTeammates.length} đồng đội đang trực tuyến`}
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span className="flex -space-x-1.5">
+                {onlineTeammates.slice(0, 3).map(peer => {
+                  const initials = (peer.name || peer.email || '?')
+                    .trim()
+                    .split(/\s+/)
+                    .slice(-2)
+                    .map(s => s[0]?.toUpperCase() || '')
+                    .join('')
+                    .slice(0, 2);
+                  return (
+                    <span
+                      key={peer.userId}
+                      className="w-5 h-5 rounded-full bg-pri text-white text-[9px] font-bold flex items-center justify-center ring-2 ring-surf"
+                    >
+                      {initials}
+                    </span>
+                  );
+                })}
+              </span>
+              <span className="font-mono tabular-nums text-[11px] font-bold text-ok">
+                {onlineTeammates.length}
+              </span>
+            </button>
+
+            {presenceOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-80 rounded-xl border border-bdr2 bg-surf shadow-xl z-50 overflow-hidden">
+                <div className="px-3 py-2.5 border-b border-bdr flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-mu">
+                    <Users size={12} className="text-ok" />
+                    Đồng đội đang trực tuyến ({onlineTeammates.length})
+                  </span>
+                  <span className="text-[10px] text-ok font-semibold">Thời gian thực</span>
+                </div>
+                <div className="p-2 max-h-64 overflow-y-auto scrollbar-thin space-y-1">
+                  {onlineTeammates.map(peer => (
+                    <div
+                      key={peer.userId}
+                      className="px-2.5 py-2 rounded-lg hover:bg-act/60 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-tx truncate">{peer.name}</p>
+                        <span className="text-[10px] font-semibold text-mu shrink-0">
+                          {getRoleDisplayLabel(peer.role)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-mu truncate mt-0.5">
+                        {peer.routeLabel}
+                        {peer.ktxScope && peer.ktxScope !== 'all' ? ` · ${peer.ktxScope}` : ''}
+                      </p>
+                      {peer.editingKey && (
+                        <p className="text-[10px] font-semibold text-wn truncate mt-0.5">
+                          Đang thao tác: {peer.editingLabel || peer.editingKey}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Unified Action Inbox Trigger */}
+        <button
+          type="button"
+          onClick={() => {
+            setDockOpen(false);
+            setQuickOpen(false);
+            setPresenceOpen(false);
+            openActionInbox();
+          }}
+          title="Hộp thư công việc thống nhất (Duyệt đề xuất, QR, Bảo trì khẩn, Kỷ luật, Bàn giao ca)"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            totalActionInboxCount > 0
+              ? 'bg-surf border-pri2/50 text-tx hover:bg-act'
+              : 'bg-surf border-bdr2 text-mu hover:text-tx hover:bg-act'
+          }`}
+        >
+          <Inbox size={13} className={totalActionInboxCount > 0 ? 'text-lnk' : 'text-mu'} />
+          <span className="hidden xl:inline">Hộp việc</span>
+          {totalActionInboxCount > 0 && (
+            <span className="font-mono tabular-nums text-[11px] font-extrabold text-lnk">
+              {totalActionInboxCount}
+            </span>
+          )}
+        </button>
+
         {/* 1-Click System Integrity Scanner Trigger */}
         {!isTechnician && (
           <button
@@ -211,6 +327,7 @@ export default function GlobalTopBar() {
             onClick={() => {
               setDockOpen(false);
               setQuickOpen(false);
+              setPresenceOpen(false);
               openIntegrityCenter();
             }}
             title="Quét & Tự sửa lệch dữ liệu 1 chạm (Giường, Công nhân, Địa chỉ 2025)"
@@ -224,7 +341,7 @@ export default function GlobalTopBar() {
               size={13}
               className={scopedIntegrityAlertCount > 0 ? 'text-wn' : 'text-ok'}
             />
-            <span className="hidden xl:inline">Kiểm dữ liệu</span>
+            <span className="hidden 2xl:inline">Kiểm dữ liệu</span>
             {scopedIntegrityAlertCount > 0 && (
               <span className="font-mono tabular-nums text-[11px] font-extrabold text-wn">
                 {scopedIntegrityAlertCount}
@@ -292,10 +409,20 @@ export default function GlobalTopBar() {
                         >
                           <span
                             className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-bdr ${
-                              item.type === 'room' ? 'bg-ok/10 text-ok' : 'bg-pri/10 text-lnk'
+                              item.type === 'room'
+                                ? 'bg-ok/10 text-ok'
+                                : item.type === 'unit'
+                                ? 'bg-wn/10 text-wn'
+                                : 'bg-pri/10 text-lnk'
                             }`}
                           >
-                            {item.type === 'room' ? <DoorOpen size={13} /> : <User size={13} />}
+                            {item.type === 'room' ? (
+                              <DoorOpen size={13} />
+                            ) : item.type === 'unit' ? (
+                              <Briefcase size={13} />
+                            ) : (
+                              <User size={13} />
+                            )}
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-semibold text-tx truncate">{item.label}</p>
@@ -354,6 +481,8 @@ export default function GlobalTopBar() {
                       >
                         {item.type === 'room' ? (
                           <DoorOpen size={13} className="text-ok shrink-0" />
+                        ) : item.type === 'unit' ? (
+                          <Briefcase size={13} className="text-wn shrink-0" />
                         ) : (
                           <User size={13} className="text-lnk shrink-0" />
                         )}

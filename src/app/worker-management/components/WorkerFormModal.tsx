@@ -19,6 +19,7 @@ import {
   suggestOptimalRooms,
 } from '@/lib/smartRoomAssign';
 import { useAuth } from '@/context/AuthContext';
+import { useEditingLock, EditingCollisionBanner } from '@/context/PresenceContext';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import { type DecodedCCCDData } from '@/lib/cccdQrDecoder';
 import CCCDScannerModal from '@/components/CCCDScannerModal';
@@ -60,6 +61,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   const [confirmBlacklistOverride, setConfirmBlacklistOverride] = useState(false);
   const { isAdmin, currentUser, canWriteBlock } = useAuth();
   const isEdit = !!worker;
+  const otherEditors = useEditingLock(worker?.id ? `worker:${worker.id}` : null, worker?.hoVaTen || undefined);
   const assignedBlocks = useMemo(() => currentUser?.assignedBlocks ?? [], [currentUser?.assignedBlocks]);
   const assignedScopeSummary = useMemo(
     () => formatAssignedBlocksSummary(assignedBlocks),
@@ -835,6 +837,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
 
           <form onSubmit={handleSubmit(onSubmit)} className="flex-1 flex flex-col min-h-0">
             <div className="flex-1 overflow-y-auto scrollbar-thin px-4 sm:px-5 py-4 space-y-5">
+              <EditingCollisionBanner peers={otherEditors} />
               {!isEdit && hasWorkerDraft && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-bdg/60 border border-bdr2 text-xs">
                   <div className="flex items-center gap-2 text-tx font-medium">

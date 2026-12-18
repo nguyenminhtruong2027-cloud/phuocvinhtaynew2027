@@ -750,7 +750,18 @@ export default function MaintenanceCenterClient() {
         'MAINTENANCE_TICKET_CREATE',
         `Tạo phiếu bảo trì ${created.ticket_code} tại ${created.day} - ${formatRoomDisplay(created.phong_so)} (${getTicketCategoryShortLabel(created.category)}): ${created.description}`
       );
-      toast.success(`Đã tạo phiếu ${created.ticket_code}`);
+      if (created.priority === 'urgent') {
+        toast.warning(`Đã tạo phiếu KHẨN ${created.ticket_code} tại ${created.day} · ${formatRoomDisplay(created.phong_so)}`, {
+          duration: 9000,
+          description: 'Kiểm tra công nhân đang ở phòng & cân nhắc khóa phòng bảo trì.',
+          action: {
+            label: 'Mở Phòng 360° →',
+            onClick: () => openRoom360(created.ktx, created.day, created.phong_so),
+          },
+        });
+      } else {
+        toast.success(`Đã tạo phiếu ${created.ticket_code}`);
+      }
       clearCreateDraft();
       setCreateDesc('');
       setCreateReporterPhone('');

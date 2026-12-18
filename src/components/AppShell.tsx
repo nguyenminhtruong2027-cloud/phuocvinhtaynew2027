@@ -10,6 +10,7 @@ import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { PageReveal } from '@/components/ui/MotionPrimitives';
 import CommandPalette from '@/components/ui/CommandPalette';
 import GlobalInspectorDrawer from '@/components/GlobalInspectorDrawer';
+import UnifiedActionInboxDrawer from '@/components/UnifiedActionInboxDrawer';
 import SystemIntegrityModal from '@/components/SystemIntegrityModal';
 import OfflineIndicator from '@/components/OfflineIndicator';
 
@@ -93,6 +94,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       </div>
       <MobileBottomNav />
       <GlobalInspectorDrawer />
+      <UnifiedActionInboxDrawer />
       <SystemIntegrityModal />
       <CommandPalette />
       <OfflineIndicator />

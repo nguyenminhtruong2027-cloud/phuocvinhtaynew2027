@@ -103,10 +103,18 @@ interface OperationsContextValue {
   scopedOverdueTamTruCount: number;
   scopedIntegrityAlertCount: number;
   scopedTruth: ScopedOperationalTruth;
+  /** Scoped operational queues for Unified Action Inbox */
+  pendingHandovers: ShiftHandoverLog[];
+  overdueDisciplines: DisciplineRecord[];
   /** Global 1-click System Integrity Center modal state */
   integrityModalOpen: boolean;
   openIntegrityCenter: () => void;
   closeIntegrityCenter: () => void;
+  /** Global Unified Action Inbox drawer state */
+  actionInboxOpen: boolean;
+  openActionInbox: () => void;
+  closeActionInbox: () => void;
+  totalActionInboxCount: number;
   soundEnabled: boolean;
   toggleSound: () => void;
   refreshOperations: () => Promise<void>;
@@ -120,7 +128,16 @@ const OperationsContext = createContext<OperationsContextValue | null>(null);
  * đều tự động đồng bộ 100% theo phạm vi KTX đang chọn (selectedKtxScope) và sức chứa phòng thực tế.
  */
 export function OperationsProvider({ children }: { children: React.ReactNode }) {
-  const { currentUser, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, loading: authLoading } = useAuth();
+  const {
+    currentUser,
+    isAdmin,
+    isTechnician,
+    canWriteBlock,
+    canAccessMaintenanceBlock,
+    loading: authLoading,
+    preferences,
+    updatePreferences,
+  } = useAuth();
   const { workers } = useWorkers();
   const deferredWorkers = useDeferredValue(workers);
   const pathname = usePathname();
@@ -141,11 +158,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const [rawAllDisciplines, setRawAllDisciplines] = useState<DisciplineRecord[]>([]);
   const [rawOverdueDisciplines, setRawOverdueDisciplines] = useState<DisciplineRecord[]>([]);
   const [integrityModalOpen, setIntegrityModalOpen] = useState(false);
+  const [actionInboxOpen, setActionInboxOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
 
   const initialTicketsLoadedRef = useRef(false);
   const alertedUrgentIdsRef = useRef<Set<string>>(new Set());
   const soundEnabledRef = useRef(true);
+  const hydratedScopeUserRef = useRef<string | null>(null);
 
   useEffect(() => {
     try {
@@ -161,16 +180,38 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     } catch {}
   }, []);
 
-  const setSelectedKtxScope = useCallback((ktx: string) => {
-    const clean = (ktx || 'all').trim() || 'all';
-    setSelectedKtxScopeState(clean);
-    try {
-      localStorage.setItem(GLOBAL_KTX_SCOPE_KEY, clean);
-    } catch {}
-  }, []);
+  useEffect(() => {
+    if (!currentUser?.id) {
+      hydratedScopeUserRef.current = null;
+      return;
+    }
+    if (hydratedScopeUserRef.current === currentUser.id) return;
+    if (preferences.defaultKtxScope && preferences.defaultKtxScope.trim()) {
+      hydratedScopeUserRef.current = currentUser.id;
+      const scope = preferences.defaultKtxScope.trim();
+      setSelectedKtxScopeState(scope);
+      try {
+        localStorage.setItem(GLOBAL_KTX_SCOPE_KEY, scope);
+      } catch {}
+    }
+  }, [currentUser?.id, preferences.defaultKtxScope]);
+
+  const setSelectedKtxScope = useCallback(
+    (ktx: string) => {
+      const clean = (ktx || 'all').trim() || 'all';
+      setSelectedKtxScopeState(clean);
+      try {
+        localStorage.setItem(GLOBAL_KTX_SCOPE_KEY, clean);
+      } catch {}
+      void updatePreferences({ defaultKtxScope: clean });
+    },
+    [updatePreferences]
+  );
 
   const openIntegrityCenter = useCallback(() => setIntegrityModalOpen(true), []);
   const closeIntegrityCenter = useCallback(() => setIntegrityModalOpen(false), []);
+  const openActionInbox = useCallback(() => setActionInboxOpen(true), []);
+  const closeActionInbox = useCallback(() => setActionInboxOpen(false), []);
 
   const toggleSound = useCallback(() => {
     setSoundEnabled(prev => {
@@ -522,26 +563,28 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     };
   }, [rawPendingQrs, selectedKtxScope]);
 
-  const pendingHandoverCount = useMemo(
+  const pendingHandovers = useMemo(
     () =>
       rawPendingHandovers.filter(h =>
         matchesKtxScope(h.ktx_scope, selectedKtxScope, { treatEmptyAsGlobal: true })
-      ).length,
+      ),
     [rawPendingHandovers, selectedKtxScope]
   );
+  const pendingHandoverCount = pendingHandovers.length;
 
   const departedCount = useMemo(
     () => rawActiveDeparted.filter(d => matchesKtxScope(d.ktx, selectedKtxScope)).length,
     [rawActiveDeparted, selectedKtxScope]
   );
 
-  const overdueDefenseCount = useMemo(
+  const overdueDisciplines = useMemo(
     () =>
       rawOverdueDisciplines.filter(rec =>
         matchesKtxScope(rec.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })
-      ).length,
+      ),
     [rawOverdueDisciplines, selectedKtxScope]
   );
+  const overdueDefenseCount = overdueDisciplines.length;
 
   const scopedTruth = useMemo<ScopedOperationalTruth>(() => {
     if (!shouldRun || isTechnician) return EMPTY_SCOPED_TRUTH;
@@ -554,6 +597,18 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       canWriteBlock,
     });
   }, [shouldRun, isTechnician, deferredWorkers, selectedKtxScope, policy, roomCapacities, isAdmin, canWriteBlock]);
+
+  const urgentTicketsCount = useMemo(
+    () => activeTickets.filter(t => t.priority === 'urgent' && t.status === 'open').length,
+    [activeTickets]
+  );
+
+  const totalActionInboxCount =
+    pendingRegCount +
+    pendingCheckoutCount +
+    urgentTicketsCount +
+    pendingHandoverCount +
+    overdueDefenseCount;
 
   const value = useMemo<OperationsContextValue>(
     () => ({
@@ -580,9 +635,15 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       scopedOverdueTamTruCount: scopedTruth.overdueTamTruWorkers.length,
       scopedIntegrityAlertCount: scopedTruth.integrityIssueCount,
       scopedTruth,
+      pendingHandovers,
+      overdueDisciplines,
       integrityModalOpen,
       openIntegrityCenter,
       closeIntegrityCenter,
+      actionInboxOpen,
+      openActionInbox,
+      closeActionInbox,
+      totalActionInboxCount,
       soundEnabled,
       toggleSound,
       refreshOperations,
@@ -605,9 +666,15 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       departedCount,
       overdueDefenseCount,
       scopedTruth,
+      pendingHandovers,
+      overdueDisciplines,
       integrityModalOpen,
       openIntegrityCenter,
       closeIntegrityCenter,
+      actionInboxOpen,
+      openActionInbox,
+      closeActionInbox,
+      totalActionInboxCount,
       soundEnabled,
       toggleSound,
       refreshOperations,
@@ -641,9 +708,15 @@ const FALLBACK_OPS: OperationsContextValue = {
   scopedOverdueTamTruCount: 0,
   scopedIntegrityAlertCount: 0,
   scopedTruth: EMPTY_SCOPED_TRUTH,
+  pendingHandovers: [],
+  overdueDisciplines: [],
   integrityModalOpen: false,
   openIntegrityCenter: () => {},
   closeIntegrityCenter: () => {},
+  actionInboxOpen: false,
+  openActionInbox: () => {},
+  closeActionInbox: () => {},
+  totalActionInboxCount: 0,
   soundEnabled: true,
   toggleSound: () => {},
   refreshOperations: async () => {},

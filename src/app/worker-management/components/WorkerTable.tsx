@@ -1,5 +1,5 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Worker, calcSoNgay, getProfileStatus } from '@/data/workers';
 import {
   Eye,
@@ -214,6 +214,11 @@ const WorkerTable = React.memo(function WorkerTable({
   activeWorkerId = null,
 }: Props) {
   const [mobileMode, setMobileMode] = useState<'cards' | 'table'>('cards');
+  const [focusedIndex, setFocusedIndex] = useState<number>(-1);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(640);
+
   const isCompact = density === 'compact';
   const cellPy = isCompact ? 'py-1.5' : 'py-2.5';
   const headPy = isCompact ? 'py-2' : 'py-2.5';
@@ -225,6 +230,87 @@ const WorkerTable = React.memo(function WorkerTable({
     : hiddenColumns && hiddenColumns.size >= 5
     ? 'min-w-[820px]'
     : 'min-w-[1250px]';
+
+  // Automatic 60fps window virtualization when rendering large lists (> 80 rows)
+  const shouldVirtualize = workers.length > 80;
+  const estRowHeight = isCompact ? 54 : 62;
+  const OVERSCAN = 12;
+
+  useEffect(() => {
+    if (!shouldVirtualize) {
+      setScrollTop(0);
+      return;
+    }
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      setViewportHeight(el.clientHeight || 640);
+    };
+    syncHeight();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncHeight);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [shouldVirtualize, workers.length]);
+
+  useEffect(() => {
+    setFocusedIndex(prev => (prev >= workers.length ? Math.max(-1, workers.length - 1) : prev));
+  }, [workers.length]);
+
+  const { visibleSlice, startIdx, topSpacerHeight, bottomSpacerHeight } = useMemo(() => {
+    if (!shouldVirtualize) {
+      return {
+        visibleSlice: workers,
+        startIdx: 0,
+        topSpacerHeight: 0,
+        bottomSpacerHeight: 0,
+      };
+    }
+    const rawStart = Math.floor(scrollTop / estRowHeight) - OVERSCAN;
+    const start = Math.max(0, rawStart);
+    const visibleCount = Math.ceil(viewportHeight / estRowHeight) + OVERSCAN * 2;
+    const end = Math.min(workers.length, start + visibleCount);
+    return {
+      visibleSlice: workers.slice(start, end),
+      startIdx: start,
+      topSpacerHeight: start * estRowHeight,
+      bottomSpacerHeight: Math.max(0, (workers.length - end) * estRowHeight),
+    };
+  }, [shouldVirtualize, workers, scrollTop, estRowHeight, viewportHeight]);
+
+  const handleTableKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (workers.length === 0) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = focusedIndex < workers.length - 1 ? focusedIndex + 1 : 0;
+      setFocusedIndex(next);
+      if (shouldVirtualize && scrollContainerRef.current) {
+        const targetTop = next * estRowHeight;
+        const container = scrollContainerRef.current;
+        if (targetTop + estRowHeight > container.scrollTop + container.clientHeight - 48) {
+          container.scrollTop = Math.max(0, targetTop - container.clientHeight + estRowHeight * 2);
+        }
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = focusedIndex > 0 ? focusedIndex - 1 : workers.length - 1;
+      setFocusedIndex(next);
+      if (shouldVirtualize && scrollContainerRef.current) {
+        const targetTop = next * estRowHeight;
+        const container = scrollContainerRef.current;
+        if (targetTop < container.scrollTop + 44) {
+          container.scrollTop = Math.max(0, targetTop - 44);
+        }
+      }
+    } else if (e.key === 'Enter' && focusedIndex >= 0 && focusedIndex < workers.length) {
+      e.preventDefault();
+      onView(workers[focusedIndex]);
+    }
+  };
 
   const allSelected = allIds.length > 0 && allIds.every(id => selectedIds.has(id));
   const someSelected = allIds.some(id => selectedIds.has(id)) && !allSelected;
@@ -572,7 +658,15 @@ const WorkerTable = React.memo(function WorkerTable({
             <span className="font-mono font-tabular font-semibold text-lnk">{workers.length} dòng</span>
           </div>
         )}
-        <div className="overflow-x-auto scrollbar-thin">
+        <div
+          ref={scrollContainerRef}
+          tabIndex={0}
+          onKeyDown={handleTableKeyDown}
+          onScroll={shouldVirtualize ? e => setScrollTop(e.currentTarget.scrollTop) : undefined}
+          className={`overflow-x-auto scrollbar-thin focus:outline-none ${
+            shouldVirtualize ? 'max-h-[70vh] overflow-y-auto' : ''
+          }`}
+        >
           {compactView ? (
             <table className={`w-full border-collapse ${tableMinW} text-left`}>
               <thead>
@@ -637,9 +731,16 @@ const WorkerTable = React.memo(function WorkerTable({
                 </tr>
               </thead>
               <tbody className="divide-y divide-bdr">
-                {workers.map((w, idx) => {
+                {topSpacerHeight > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={7} style={{ height: topSpacerHeight, padding: 0, border: 'none' }} />
+                  </tr>
+                )}
+                {visibleSlice.map((w, localIdx) => {
+                  const idx = startIdx + localIdx;
                   const isSelected = selectedIds.has(w.id);
                   const isActive = activeWorkerId === w.id;
+                  const isFocused = focusedIndex === idx;
                   const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
                   const displayStt = rowOffset + idx + 1;
                   const isFemale =
@@ -663,11 +764,16 @@ const WorkerTable = React.memo(function WorkerTable({
                       className={`transition-colors cursor-pointer group ${
                         isActive
                           ? 'bg-bdg/75'
+                          : isFocused
+                          ? 'bg-act ring-1 ring-inset ring-pri2/50'
                           : isSelected
                           ? 'bg-bdg/45'
                           : 'bg-surf hover:bg-act/60'
                       }`}
-                      onClick={() => onView(w)}
+                      onClick={() => {
+                        setFocusedIndex(idx);
+                        onView(w);
+                      }}
                     >
                       <td className={`pl-3 pr-2 ${cellPy} whitespace-nowrap`} onClick={e => e.stopPropagation()}>
                         <div className="flex items-center gap-2">
@@ -843,6 +949,11 @@ const WorkerTable = React.memo(function WorkerTable({
                     </tr>
                   );
                 })}
+                {bottomSpacerHeight > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={7} style={{ height: bottomSpacerHeight, padding: 0, border: 'none' }} />
+                  </tr>
+                )}
               </tbody>
             </table>
           ) : (
@@ -892,9 +1003,16 @@ const WorkerTable = React.memo(function WorkerTable({
               </tr>
             </thead>
             <tbody className="divide-y divide-bdr">
-              {workers.map((w, idx) => {
+              {topSpacerHeight > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={COLUMNS.length + 3} style={{ height: topSpacerHeight, padding: 0, border: 'none' }} />
+                </tr>
+              )}
+              {visibleSlice.map((w, localIdx) => {
+                const idx = startIdx + localIdx;
                 const isSelected = selectedIds.has(w.id);
                 const isActive = activeWorkerId === w.id;
+                const isFocused = focusedIndex === idx;
                 const soNgay = calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
                 const displayStt = rowOffset + idx + 1;
                 const isFemale =
@@ -907,13 +1025,18 @@ const WorkerTable = React.memo(function WorkerTable({
                     className={`transition-colors cursor-pointer group ${
                       isActive
                         ? 'bg-bdg/80'
+                        : isFocused
+                        ? 'bg-act ring-1 ring-inset ring-pri2/50'
                         : isSelected
                         ? 'bg-bdg/70'
                         : idx % 2 === 0
                         ? 'bg-surf'
                         : 'bg-act/35'
                     } hover:bg-act/75`}
-                    onClick={() => onView(w)}
+                    onClick={() => {
+                      setFocusedIndex(idx);
+                      onView(w);
+                    }}
                   >
                     <td className={`px-3 ${cellPy} text-center`} onClick={e => e.stopPropagation()}>
                       <input
@@ -1096,6 +1219,11 @@ const WorkerTable = React.memo(function WorkerTable({
                   </tr>
                 );
               })}
+              {bottomSpacerHeight > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={COLUMNS.length + 3} style={{ height: bottomSpacerHeight, padding: 0, border: 'none' }} />
+                </tr>
+              )}
             </tbody>
           </table>
           )}

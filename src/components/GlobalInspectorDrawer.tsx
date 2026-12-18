@@ -10,6 +10,7 @@ import {
   ArrowUpRight,
   BedDouble,
   Box,
+  Briefcase,
   Building2,
   Check,
   CheckCircle2,
@@ -17,6 +18,7 @@ import {
   Copy,
   ExternalLink,
   FileWarning,
+  History,
   Loader2,
   LogOut,
   MapPin,
@@ -37,11 +39,13 @@ import {
   useWorkspace,
   makeRoomWorkspaceKey,
   makeWorkerWorkspaceKey,
+  makeUnitWorkspaceKey,
 } from '@/context/WorkspaceContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
+import { useEditingLock, EditingCollisionBanner } from '@/context/PresenceContext';
 import { calcSoNgay, compareKtxNames, DEFAULT_ROOM_CAPACITY, naturalSortCompare } from '@/data/workers';
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { fetchFacilitiesList, normalizeRoomLabel, type FacilityItem } from '@/lib/facilityCapacity';
@@ -92,18 +96,21 @@ export default function GlobalInspectorDrawer() {
   const router = useRouter();
   const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
-  const { workers, updateWorker, deleteWorker, updateTamTruStatus } = useWorkers();
+  const { workers, workerIndex, updateWorker, deleteWorker, updateTamTruStatus } = useWorkers();
   const { activeTickets, allActiveTickets, policy, selectedKtxScope, refreshOperations } = useOperations();
   const {
     activeTarget,
     historyStack,
     openWorker360,
     openRoom360,
+    openUnit360,
     goBackInspector,
     closeInspector,
     togglePin,
     isPinned,
   } = useWorkspace();
+
+  const otherEditors = useEditingLock(activeTarget?.key || null, activeTarget?.label || undefined);
 
   const [disciplines, setDisciplines] = useState<DisciplineRecord[]>([]);
   const [loadingDisciplines, setLoadingDisciplines] = useState(false);
@@ -183,8 +190,57 @@ export default function GlobalInspectorDrawer() {
 
   const currentWorker = useMemo(() => {
     if (!activeTarget || activeTarget.type !== 'worker') return null;
-    return workers.find(w => w.id === activeTarget.workerId) || null;
-  }, [activeTarget, workers]);
+    return workerIndex.byId.get(activeTarget.workerId) || workers.find(w => w.id === activeTarget.workerId) || null;
+  }, [activeTarget, workerIndex, workers]);
+
+  const unitContext = useMemo(() => {
+    if (!activeTarget || activeTarget.type !== 'unit') return null;
+    const members = workerIndex.getUnitWorkers(activeTarget.unitName);
+    const total = members.length;
+    let tamTruRegistered = 0;
+    let unbedded = 0;
+    let male = 0;
+    let female = 0;
+    const roomMap = new Map<string, { ktx: string; day: string; room: string; count: number }>();
+    const leaderCounts = new Map<string, number>();
+
+    for (const w of members) {
+      if (w.tamTruStatus === 'registered') tamTruRegistered++;
+      if (isUnbeddedResident(w)) unbedded++;
+      const g = normalizeGender(w.gioiTinh);
+      if (g === 'nam') male++;
+      else if (g === 'nu') female++;
+      const leader = (w.toTruong || '').trim();
+      if (leader) leaderCounts.set(leader, (leaderCounts.get(leader) || 0) + 1);
+      const room = normalizeRoomLabel(w.phongSo || '') || (w.phongSo || '').trim();
+      if (room) {
+        const rk = `${w.ktx || ''}||${w.day || ''}||${room}`;
+        const prev = roomMap.get(rk);
+        if (prev) prev.count++;
+        else roomMap.set(rk, { ktx: w.ktx || '', day: w.day || '', room, count: 1 });
+      }
+    }
+
+    const rooms = Array.from(roomMap.values()).sort(
+      (a, b) => b.count - a.count || naturalSortCompare(a.room, b.room)
+    );
+    const leaders = Array.from(leaderCounts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+
+    return {
+      unitName: activeTarget.unitName,
+      members: [...members].sort((a, b) => (a.hoVaTen || '').localeCompare(b.hoVaTen || '', 'vi')),
+      total,
+      tamTruRegistered,
+      tamTruPercent: total > 0 ? Math.round((tamTruRegistered / total) * 100) : 0,
+      unbedded,
+      male,
+      female,
+      rooms,
+      leaders,
+    };
+  }, [activeTarget, workerIndex]);
 
   // Reset inline forms & apply initialAction whenever target changes
   useEffect(() => {
@@ -501,6 +557,16 @@ export default function GlobalInspectorDrawer() {
                 .join(' · ')
             : activeTarget.sublabel,
         }
+      : activeTarget.type === 'unit'
+      ? {
+          type: 'unit' as const,
+          key: makeUnitWorkspaceKey(activeTarget.unitName),
+          unitName: activeTarget.unitName,
+          label: activeTarget.unitName,
+          sublabel: unitContext
+            ? `${unitContext.total} CN · ${unitContext.rooms.length} phòng`
+            : activeTarget.sublabel || 'Nhà thầu / Đơn vị',
+        }
       : {
           type: 'room' as const,
           key: makeRoomWorkspaceKey(activeTarget.ktx, activeTarget.day, activeTarget.room),
@@ -806,11 +872,15 @@ export default function GlobalInspectorDrawer() {
               className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                 activeTarget.type === 'worker'
                   ? 'bg-bdg border-bdr2 text-lnk font-extrabold text-base'
+                  : activeTarget.type === 'unit'
+                  ? 'bg-wn/10 border-wn/40 text-wn'
                   : 'bg-okbg/60 border-ok2/40 text-ok'
               }`}
             >
               {activeTarget.type === 'worker' ? (
                 (currentWorker?.hoVaTen || activeTarget.label).split(' ').pop()?.charAt(0)?.toUpperCase() || 'W'
+              ) : activeTarget.type === 'unit' ? (
+                <Briefcase size={18} />
               ) : (
                 <Building2 size={18} />
               )}
@@ -825,7 +895,12 @@ export default function GlobalInspectorDrawer() {
                 </span>
               </div>
               <p className="text-xs text-mu truncate mt-0.5 font-tabular">
-                {pinInput.sublabel || (activeTarget.type === 'worker' ? 'Công nhân lưu trú' : 'Phòng KTX')}
+                {pinInput.sublabel ||
+                  (activeTarget.type === 'worker'
+                    ? 'Công nhân lưu trú'
+                    : activeTarget.type === 'unit'
+                    ? 'Nhà thầu / Đơn vị'
+                    : 'Phòng KTX')}
               </p>
             </div>
           </div>
@@ -857,6 +932,7 @@ export default function GlobalInspectorDrawer() {
 
         {/* ── Drawer Body ── */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 bg-bg/40">
+          <EditingCollisionBanner peers={otherEditors} />
           {/* ═══════════════ MODE A: WORKER 360° ═══════════════ */}
           {activeTarget.type === 'worker' && (
             currentWorker ? (
@@ -1300,11 +1376,25 @@ export default function GlobalInspectorDrawer() {
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                           <div>
                             <p className="text-[10.5px] text-mu">Mã NV / Đơn vị</p>
-                            <p className="font-bold text-tx font-mono tabular-nums mt-0.5 truncate">
-                              {[currentWorker.maNV || '—', currentWorker.donVi || null, currentWorker.tieuDoan ? `TD ${currentWorker.tieuDoan}` : null]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
+                            <div className="font-bold text-tx font-mono tabular-nums mt-0.5 truncate flex items-center gap-1 flex-wrap">
+                              <span>{currentWorker.maNV || '—'}</span>
+                              {currentWorker.donVi && (
+                                <>
+                                  <span className="text-mu">·</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => openUnit360(currentWorker.donVi!)}
+                                    className="text-lnk hover:underline font-sans font-bold cursor-pointer truncate max-w-[140px]"
+                                    title={`Mở hồ sơ 360° đơn vị ${currentWorker.donVi}`}
+                                  >
+                                    {currentWorker.donVi}
+                                  </button>
+                                </>
+                              )}
+                              {currentWorker.tieuDoan && (
+                                <span className="text-mu font-sans text-[11px]">· TD {currentWorker.tieuDoan}</span>
+                              )}
+                            </div>
                           </div>
                           <div>
                             <p className="text-[10.5px] text-mu">Số điện thoại</p>
@@ -1545,6 +1635,55 @@ export default function GlobalInspectorDrawer() {
                               ))}
                             </div>
                           )}
+                        </div>
+                      </section>
+
+                      {/* Pillar 5: Dòng thời gian hoạt động hợp nhất (Unified Activity Timeline) */}
+                      <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
+                        <div className="px-3.5 py-2.5 border-b border-bdr flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
+                            <History size={13} className="text-lnk" />
+                            Dòng thời gian hồ sơ
+                          </span>
+                          <span className="text-[10.5px] text-mu font-mono tabular-nums">
+                            {soNgay > 0 ? `${soNgay} ngày lưu trú` : 'Mới nhập KTX'}
+                          </span>
+                        </div>
+                        <div className="p-3.5 space-y-2.5 text-xs">
+                          <div className="flex items-start gap-2.5">
+                            <span className="w-2 h-2 rounded-full bg-ok mt-1.5 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-tx">
+                                Nhập KTX {currentWorker.ktx || ''}{hasRoom ? ` · ${currentWorker.day} · P.${currentWorker.phongSo}` : ''}
+                              </p>
+                              <p className="text-[11px] text-mu font-mono tabular-nums">
+                                {currentWorker.ngayVaoKTX || 'Chưa ghi nhận ngày vào'}
+                                {isTamTruOk ? ' · Đã ĐK tạm trú' : ' · Chưa ĐK tạm trú'}
+                              </p>
+                            </div>
+                          </div>
+                          {disciplines.slice(0, 3).map(rec => (
+                            <div key={`tl-d-${rec.id}`} className="flex items-start gap-2.5">
+                              <span className="w-2 h-2 rounded-full bg-dgr mt-1.5 shrink-0" />
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-tx truncate">Biên bản: {rec.title}</p>
+                                <p className="text-[11px] text-mu font-mono tabular-nums">
+                                  {rec.incident_date} · {DISCIPLINE_SEVERITY_META[rec.severity]?.label || rec.severity}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
+                          {workerRoomTickets.slice(0, 2).map(t => (
+                            <div key={`tl-t-${t.id}`} className="flex items-start gap-2.5">
+                              <span className="w-2 h-2 rounded-full bg-wn mt-1.5 shrink-0" />
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-tx truncate">
+                                  Bảo trì {t.ticket_code}: {getTicketCategoryShortLabel(t.category)}
+                                </p>
+                                <p className="text-[11px] text-mu truncate">{t.description}</p>
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </section>
                     </>
@@ -1928,6 +2067,132 @@ export default function GlobalInspectorDrawer() {
               </section>
             </>
           )}
+
+          {/* ═══════════════ MODE C: UNIT / CONTRACTOR 360° ═══════════════ */}
+          {activeTarget.type === 'unit' && unitContext && (
+            <>
+              <section className="rounded-xl border border-bdr bg-surf p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-mu">
+                      Tổng quân số đơn vị / nhà thầu
+                    </p>
+                    <div className="flex items-baseline gap-2 mt-1 font-mono tabular-nums">
+                      <span className="text-2xl font-extrabold text-tx">{unitContext.total}</span>
+                      <span className="text-xs text-mu">công nhân đang ở KTX</span>
+                    </div>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <p className="text-[11px] text-mu">Tạm trú hoàn tất</p>
+                    <p className={`text-lg font-extrabold ${unitContext.tamTruPercent >= 90 ? 'text-ok' : 'text-wn'}`}>
+                      {unitContext.tamTruPercent}%
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-mu border-t border-bdr pt-2.5 font-tabular">
+                  <span>
+                    Phân bổ <strong className="text-tx font-mono">{unitContext.rooms.length}</strong> phòng
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Nam <strong className="text-tx font-mono">{unitContext.male}</strong> / Nữ <strong className="text-tx font-mono">{unitContext.female}</strong>
+                  </span>
+                  {unitContext.unbedded > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-wn font-semibold">
+                        <strong className="font-mono">{unitContext.unbedded}</strong> chưa gắn giường
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {unitContext.leaders.length > 0 && (
+                  <div className="border-t border-bdr pt-2.5 text-xs">
+                    <p className="text-[10.5px] font-bold uppercase tracking-wider text-mu mb-1.5">
+                      Tổ trưởng phụ trách ({unitContext.leaders.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {unitContext.leaders.slice(0, 8).map(l => (
+                        <span
+                          key={l.name}
+                          className="text-xs text-tx bg-act/70 border border-bdr rounded-lg px-2 py-1 font-medium"
+                        >
+                          {l.name} <span className="font-mono text-mu">({l.count})</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Rooms occupied by this contractor */}
+              <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-bdr flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
+                    <Building2 size={13} className="text-ok" />
+                    Phân bổ phòng ({unitContext.rooms.length})
+                  </span>
+                  <span className="text-[10.5px] text-ic">Bấm để mở Phòng 360°</span>
+                </div>
+                {unitContext.rooms.length === 0 ? (
+                  <p className="p-4 text-xs text-mu">Chưa có công nhân nào được gán phòng.</p>
+                ) : (
+                  <div className="p-3 flex flex-wrap gap-2">
+                    {unitContext.rooms.slice(0, 30).map(r => (
+                      <button
+                        key={`${r.ktx}-${r.day}-${r.room}`}
+                        type="button"
+                        onClick={() => openRoom360(r.ktx, r.day, r.room)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-act/60 hover:bg-act border border-bdr text-xs font-semibold text-tx transition-colors cursor-pointer"
+                      >
+                        <span>{r.day ? `${r.day} · ` : ''}P.{r.room}</span>
+                        <span className="font-mono tabular-nums text-[11px] text-lnk font-bold">{r.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Members list */}
+              <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-bdr flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-mu inline-flex items-center gap-1.5">
+                    <Users size={13} className="text-lnk" />
+                    Danh sách công nhân ({unitContext.members.length})
+                  </span>
+                </div>
+                <div className="divide-y divide-bdr max-h-80 overflow-y-auto scrollbar-thin">
+                  {unitContext.members.slice(0, 60).map(w => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => openWorker360(w.id, { label: w.hoVaTen })}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-act/60 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-tx truncate">{w.hoVaTen}</p>
+                        <p className="text-[11px] text-mu truncate font-tabular">
+                          {[w.maNV, w.day, w.phongSo ? `P.${w.phongSo}` : 'Chưa phòng', w.giuong ? `G${w.giuong}` : null]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <span className={`text-[11px] font-semibold shrink-0 ${w.tamTruStatus === 'registered' ? 'text-ok' : 'text-wn'}`}>
+                        {w.tamTruStatus === 'registered' ? 'Tạm trú OK' : 'Chưa ĐK'}
+                      </span>
+                    </button>
+                  ))}
+                  {unitContext.members.length > 60 && (
+                    <p className="px-3.5 py-2 text-[11px] text-mu text-center">
+                      Hiển thị 60/{unitContext.members.length} người. Bấm &quot;Mở danh sách lọc&quot; bên dưới để xem toàn bộ.
+                    </p>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
         </div>
 
         {/* ── Drawer Footer: Contextual Cross-Module Actions ── */}
@@ -2037,6 +2302,31 @@ export default function GlobalInspectorDrawer() {
                   <span>Công nhân</span>
                 </button>
               )}
+            </div>
+          ) : unitContext ? (
+            <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  closeInspector();
+                  router.push(`/worker-management?search=${encodeURIComponent(unitContext.unitName)}`);
+                }}
+                className="flex-1 sm:flex-none min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-xl bg-pri text-white text-xs font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
+              >
+                <Users size={13} />
+                <span>Mở danh sách lọc đơn vị</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeInspector();
+                  router.push('/worker-management?tab=teams');
+                }}
+                className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl border border-bdr2 bg-surf hover:bg-act text-xs font-semibold text-tx cursor-pointer whitespace-nowrap"
+              >
+                <Briefcase size={13} className="text-lnk" />
+                <span>Tổ đội &amp; Zalo</span>
+              </button>
             </div>
           ) : null}
         </div>

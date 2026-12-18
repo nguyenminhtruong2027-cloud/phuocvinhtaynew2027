@@ -8,8 +8,19 @@ import {
 import { invalidateCachedData } from '@/lib/clientCache';
 import { matchesAssignedBlock } from '@/lib/blockScope';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
+import { isMissingColumnError } from '@/lib/cccdHelpers';
+import {
+  hasCapability,
+  resolveEffectiveCapabilities,
+  sanitizePermissionsMap,
+  sanitizeUserPreferences,
+  type CapabilityKey,
+  type UserCloudPreferences,
+  type UserPermissionsMap,
+} from '@/lib/permissions';
 
 export type UserRole = 'super_admin' | 'admin' | 'staff' | 'technician';
+export type { CapabilityKey, UserPermissionsMap, UserCloudPreferences };
 
 const PROFILE_CACHE_KEY = 'ktx_profile_cache_v1';
 
@@ -31,6 +42,8 @@ function readCachedProfile(userId: string): AppUser | null {
           role: normalizeUserRole(parsed.role),
           status: 'active',
           assignedBlocks: Array.isArray(parsed.assignedBlocks) ? parsed.assignedBlocks : [],
+          permissions: sanitizePermissionsMap(parsed.permissions),
+          preferences: sanitizeUserPreferences(parsed.preferences),
         };
       }
     } catch {}
@@ -46,6 +59,8 @@ function writeCachedProfile(profile: AppUser): void {
     name: profile.name,
     role: profile.role,
     assignedBlocks: profile.assignedBlocks,
+    permissions: profile.permissions ?? {},
+    preferences: profile.preferences ?? {},
   });
   try {
     if (getRememberMePreference()) {
@@ -97,6 +112,8 @@ export interface AppUser {
   role: UserRole;
   status: 'active' | 'inactive';
   assignedBlocks: string[];
+  permissions?: UserPermissionsMap;
+  preferences?: UserCloudPreferences;
 }
 
 export interface AccountPermissionResult {
@@ -145,6 +162,14 @@ interface AuthContextValue {
   canAccessMaintenanceBlock: (blockName: string, ktxName?: string) => boolean;
   /** Evaluate hierarchical permissions against a target account */
   getAccountPermissions: (targetRole: UserRole, targetId?: string) => AccountPermissionResult;
+  /** Hybrid RBAC: resolved 12-capability map for current user */
+  effectiveCapabilities: Record<CapabilityKey, boolean>;
+  /** Hybrid RBAC helper: check if current user holds a specific operational capability */
+  can: (capability: CapabilityKey) => boolean;
+  /** Cloud-synced per-account preferences (pins, saved views, table density, default KTX) */
+  preferences: UserCloudPreferences;
+  /** Merge & persist per-account preferences locally and to profiles.preferences */
+  updatePreferences: (patch: Partial<UserCloudPreferences>) => Promise<void>;
   /** Supabase sign in (rememberMe = true keeps session across browser restarts) */
   signIn: (email: string, password: string, rememberMe?: boolean) => Promise<void>;
   /** Supabase sign out */
@@ -173,6 +198,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loadedUserIdRef = useRef<string | null>(null);
   const lastRefreshAttemptRef = useRef<number>(0);
   const lastProfileFetchAtRef = useRef<number>(0);
+  const supportsExtendedProfileColsRef = useRef<boolean>(true);
+  const prefSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPrefRef = useRef<UserCloudPreferences | null>(null);
 
   const loadUserProfile = useCallback(async (userId: string, email: string, force = false) => {
     if (!force && (loadedUserIdRef.current === userId || loadingUserIdRef.current === userId)) {
@@ -188,20 +216,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     loadingUserIdRef.current = userId;
     try {
-      const { data, error } = await supabase
+      const cols = supportsExtendedProfileColsRef.current
+        ? 'id, email, full_name, role, assigned_blocks, permissions, preferences'
+        : 'id, email, full_name, role, assigned_blocks';
+      let res = await supabase
         .from('profiles')
-        .select('id, email, full_name, role, assigned_blocks')
+        .select(cols)
         .eq('id', userId)
         .single();
 
+      if (res.error && supportsExtendedProfileColsRef.current && isMissingColumnError(res.error)) {
+        supportsExtendedProfileColsRef.current = false;
+        res = await supabase
+          .from('profiles')
+          .select('id, email, full_name, role, assigned_blocks')
+          .eq('id', userId)
+          .single();
+      }
+
+      const data = res.data as Record<string, unknown> | null;
+      const error = res.error;
+
       if (!error && data) {
         const resolvedUser: AppUser = {
-          id: data.id,
-          email: data.email ?? email,
-          name: data.full_name ?? email.split('@')[0],
-          role: normalizeUserRole(data.role),
+          id: String(data.id),
+          email: String(data.email ?? email),
+          name: String(data.full_name ?? email.split('@')[0]),
+          role: normalizeUserRole(typeof data.role === 'string' ? data.role : null),
           status: 'active',
-          assignedBlocks: data.assigned_blocks ?? [],
+          assignedBlocks: Array.isArray(data.assigned_blocks) ? (data.assigned_blocks as string[]) : [],
+          permissions: sanitizePermissionsMap(data.permissions),
+          preferences: sanitizeUserPreferences(data.preferences ?? cached?.preferences),
         };
         loadedUserIdRef.current = userId;
         lastProfileFetchAtRef.current = Date.now();
@@ -508,16 +553,75 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isTechnician = currentUser?.role === 'technician';
   const isManager = false;
 
-  const canOperateMaintenance = isAdmin || isTechnician;
-  const canCreateMaintenanceTicket = isAdmin || isTechnician || isStaff;
-  const canDeleteResolvedTicket = isAdmin || isTechnician;
-  const canDeleteSingle = isAdmin || isStaff;
-  const canBulkDelete = isAdmin;
+  const effectiveCapabilities = useMemo(
+    () =>
+      currentUser
+        ? resolveEffectiveCapabilities(currentUser.role, currentUser.permissions)
+        : resolveEffectiveCapabilities('technician', { maintenance_operate: false }),
+    [currentUser]
+  );
+
+  const can = useCallback(
+    (capability: CapabilityKey): boolean => {
+      if (!currentUser) return false;
+      return hasCapability(currentUser.role, currentUser.permissions, capability);
+    },
+    [currentUser]
+  );
+
+  const preferences = useMemo<UserCloudPreferences>(
+    () => currentUser?.preferences ?? {},
+    [currentUser?.preferences]
+  );
+
+  const updatePreferences = useCallback(
+    async (patch: Partial<UserCloudPreferences>) => {
+      if (!currentUser) return;
+      const merged: UserCloudPreferences = {
+        ...(pendingPrefRef.current ?? currentUser.preferences ?? {}),
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      };
+      pendingPrefRef.current = merged;
+
+      setCurrentUserState(prev => {
+        if (!prev) return prev;
+        const nextUser: AppUser = { ...prev, preferences: merged };
+        writeCachedProfile(nextUser);
+        return nextUser;
+      });
+
+      if (!supportsExtendedProfileColsRef.current) return;
+      if (prefSyncTimerRef.current) clearTimeout(prefSyncTimerRef.current);
+      const userId = currentUser.id;
+      prefSyncTimerRef.current = setTimeout(() => {
+        prefSyncTimerRef.current = null;
+        const payload = pendingPrefRef.current;
+        if (!payload) return;
+        void (async () => {
+          const { error } = await supabase
+            .from('profiles')
+            .update({ preferences: payload })
+            .eq('id', userId);
+          if (error && isMissingColumnError(error)) {
+            supportsExtendedProfileColsRef.current = false;
+          }
+        })();
+      }, 900);
+    },
+    [currentUser, supabase]
+  );
+
+  const canOperateMaintenance = isAdmin || isTechnician || effectiveCapabilities.maintenance_operate;
+  const canCreateMaintenanceTicket = isAdmin || isTechnician || isStaff || effectiveCapabilities.maintenance_operate;
+  const canDeleteResolvedTicket = isAdmin || isTechnician || effectiveCapabilities.maintenance_operate;
+  const canDeleteSingle = isAdmin || effectiveCapabilities.workers_write;
+  const canBulkDelete = isAdmin || effectiveCapabilities.workers_bulk_ops;
   const canDeleteAll = isSuperAdmin;
-  const canManageAccounts = isAdmin;
+  const canManageAccounts = isAdmin || effectiveCapabilities.accounts_manage;
   const canManageAdmins = isSuperAdmin;
   const canRunMigrations = isSuperAdmin;
-  const canConfigKTX = isAdmin;
+  const canConfigKTX = isAdmin || effectiveCapabilities.accounts_manage;
 
   const getAccountPermissions = useCallback(
     (targetRole: UserRole, targetId?: string): AccountPermissionResult => {
@@ -541,7 +645,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      if (isSubAdmin) {
+      if (isSubAdmin || effectiveCapabilities.accounts_manage) {
         if (targetRole === 'staff' || targetRole === 'technician') {
           return {
             canEdit: true,
@@ -558,33 +662,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       return { canEdit: false, canDelete: false, canChangeRole: false };
     },
-    [currentUser, isSuperAdmin, isSubAdmin]
+    [currentUser, isSuperAdmin, isSubAdmin, effectiveCapabilities.accounts_manage]
   );
 
   /**
    * Returns true if the current user can write (add/edit/delete) workers in the given KTX + block combination.
-   * Super Admin & Admin can write to all blocks. Staff can only write to their assigned KTX+Block combinations.
-   * Technicians NEVER write to workers.
+   * Super Admin & Admin can write to all blocks. Staff / versatile accounts require `workers_write` capability + block scope.
    */
   const canWriteBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
-    if (!currentUser || isTechnician) return false;
+    if (!currentUser || !effectiveCapabilities.workers_write) return false;
     return matchesAssignedBlock(currentUser.assignedBlocks, blockName, ktxName);
-  }, [isAdmin, isTechnician, currentUser]);
+  }, [isAdmin, currentUser, effectiveCapabilities.workers_write]);
 
   /**
    * Maintenance scope check:
    * - Admin/Super Admin: full campus
-   * - Technician: empty assignedBlocks = full campus; non-empty = restricted to assigned blocks
+   * - Technician (or staff granted maintenance_operate with empty assignedBlocks): full campus; non-empty = restricted to assigned blocks
    * - Staff: restricted to assigned blocks
    */
   const canAccessMaintenanceBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
     if (!currentUser) return false;
     const assigned = currentUser.assignedBlocks ?? [];
-    if (isTechnician && assigned.length === 0) return true;
+    if ((isTechnician || effectiveCapabilities.maintenance_operate) && assigned.length === 0) return true;
     return matchesAssignedBlock(assigned, blockName, ktxName);
-  }, [isAdmin, isTechnician, currentUser]);
+  }, [isAdmin, isTechnician, currentUser, effectiveCapabilities.maintenance_operate]);
 
   const addUser = useCallback((_user: Omit<AppUser, 'id'>) => {}, []);
   const updateUser = useCallback((_id: string, _updates: Partial<AppUser>) => {}, []);
@@ -643,6 +746,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     canWriteBlock,
     canAccessMaintenanceBlock,
     getAccountPermissions,
+    effectiveCapabilities,
+    can,
+    preferences,
+    updatePreferences,
     signIn,
     signOut,
     users,
@@ -675,6 +782,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     canWriteBlock,
     canAccessMaintenanceBlock,
     getAccountPermissions,
+    effectiveCapabilities,
+    can,
+    preferences,
+    updatePreferences,
     signIn,
     signOut,
     users,

@@ -39,6 +39,8 @@ import {
   Ban,
   FileWarning,
   SlidersHorizontal,
+  Inbox,
+  Briefcase,
 } from 'lucide-react';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
@@ -145,10 +147,10 @@ export default function CommandPalette() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const router = useRouter();
   const pathname = usePathname();
-  const { workers, refreshWorkers, refreshing } = useWorkers();
+  const { workers, workerIndex, refreshWorkers, refreshing } = useWorkers();
   const { isAdmin, isTechnician } = useAuth();
-  const { activeTickets, policy, refreshOperations } = useOperations();
-  const { openWorker360, openRoom360 } = useWorkspace();
+  const { activeTickets, policy, refreshOperations, openActionInbox, totalActionInboxCount } = useOperations();
+  const { openWorker360, openRoom360, openUnit360 } = useWorkspace();
 
   const [themeMode, setThemeMode] = useState<ThemeMode>('midnight');
   const [roomsCatalog, setRoomsCatalog] = useState<FacilityItem[]>([]);
@@ -416,6 +418,20 @@ export default function CommandPalette() {
 
   const actionItems: CommandItem[] = useMemo(
     () => [
+      {
+        id: 'action-open-inbox',
+        group: 'action' as const,
+        label: 'Mở Hộp Thư Công Việc Thống Nhất (Action Inbox)',
+        sublabel:
+          totalActionInboxCount > 0
+            ? `${totalActionInboxCount} đầu việc chờ xử lý: Đề xuất, QR, Bảo trì khẩn, Kỷ luật, Bàn giao ca`
+            : 'Tập trung toàn bộ đầu việc cần duyệt & xử lý theo mức độ khẩn cấp',
+        icon: Inbox,
+        onSelect: () => {
+          setOpen(false);
+          openActionInbox();
+        },
+      },
       ...(!isTechnician
         ? [
             {
@@ -585,21 +601,34 @@ export default function CommandPalette() {
         },
       },
     ],
-    [isAdmin, isTechnician, navigate, policy, themeMode, selectTheme, refreshWorkers, refreshOperations, refreshing]
+    [isAdmin, isTechnician, navigate, policy, themeMode, selectTheme, refreshWorkers, refreshOperations, refreshing, openActionInbox, totalActionInboxCount]
   );
+
+  // Smart prefix parser: `p:` rooms, `dv:` units/contractors, `qd:` regulations, `>` commands
+  const parsedSearch = useMemo(() => {
+    const trimmed = query.trim();
+    const match = trimmed.match(/^(p:|phong:|dv:|unit:|qd:|nbc:|>)\s*(.*)$/i);
+    if (!match) {
+      return { mode: 'all' as const, raw: trimmed, norm: stripVN(trimmed) };
+    }
+    const prefix = match[1].toLowerCase();
+    const rest = (match[2] || '').trim();
+    const mode =
+      prefix === 'p:' || prefix === 'phong:'
+        ? ('room' as const)
+        : prefix === 'dv:' || prefix === 'unit:'
+        ? ('unit' as const)
+        : prefix === 'qd:' || prefix === 'nbc:'
+        ? ('regulation' as const)
+        : ('command' as const);
+    return { mode, raw: rest, norm: stripVN(rest) };
+  }, [query]);
 
   const workerMatches: CommandItem[] = useMemo(() => {
     if (isTechnician) return [];
-    const q = stripVN(query.trim());
-    if (!q) return [];
-    const matched = workers
-      .filter(w => {
-        const hay = stripVN(
-          `${w.hoVaTen || ''} ${w.maNV || ''} ${w.cccd || ''} ${w.day || ''} ${w.phongSo || ''} ${w.ktx || ''}`
-        );
-        return hay.includes(q);
-      })
-      .slice(0, 6);
+    if (parsedSearch.mode !== 'all') return [];
+    if (!parsedSearch.raw) return [];
+    const matched = workerIndex.search(parsedSearch.raw, 7);
 
     return matched.map(w => {
       const loc = [
@@ -634,31 +663,35 @@ export default function CommandPalette() {
         },
       };
     });
-  }, [isTechnician, query, workers, openWorker360]);
+  }, [isTechnician, parsedSearch, workerIndex, openWorker360]);
 
   const roomMatches: CommandItem[] = useMemo(() => {
-    const q = stripVN(query.trim());
-    if (!q || roomsCatalog.length === 0) return [];
-    const tokens = q.split(/\s+/).filter(Boolean);
+    if (parsedSearch.mode !== 'all' && parsedSearch.mode !== 'room') return [];
+    const q = parsedSearch.norm;
+    if (!q && parsedSearch.mode !== 'room') return [];
+    if (roomsCatalog.length === 0) return [];
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
     const matched = roomsCatalog
       .filter(f => {
         if (f.is_visible === false) return false;
+        if (tokens.length === 0) return true;
         const normR = normalizeRoomLabel(f.phong_khu_vuc);
         const hay = stripVN(
           `${f.ktx} ${f.day} phong ${normR} p.${normR} p${normR} ${f.phong_khu_vuc} ${f.ghi_chu || ''}`
         );
         return tokens.every(tok => hay.includes(tok));
       })
-      .slice(0, 6);
+      .slice(0, parsedSearch.mode === 'room' ? 10 : 6);
 
     return matched.map(f => {
       const normR = normalizeRoomLabel(f.phong_khu_vuc);
       const roomLabel = formatRoomDisplay(f.phong_khu_vuc);
+      const liveResidents = workerIndex.getRoomResidents(f.ktx, f.day, normR).length;
       return {
         id: `room-${f.id}`,
         group: 'room' as const,
         label: `${f.day} · ${roomLabel}`,
-        sublabel: `${f.ktx} · ${f.giuong || 20} chỗ · Mở ngăn kéo 360° tại chỗ`,
+        sublabel: `${f.ktx} · ${liveResidents}/${f.giuong || 20} người · Mở ngăn kéo 360°`,
         badge: (
           <div className="flex items-center gap-1.5">
             <MonoChip tone="blue">Xem 360°</MonoChip>
@@ -674,56 +707,41 @@ export default function CommandPalette() {
         },
       };
     });
-  }, [query, roomsCatalog, openRoom360]);
+  }, [parsedSearch, roomsCatalog, workerIndex, openRoom360]);
 
   const teamMatches: CommandItem[] = useMemo(() => {
     if (isTechnician) return [];
-    const q = stripVN(query.trim());
-    if (!q || q.length < 2) return [];
-    const teamCounts = new Map<string, { label: string; kind: 'Tổ trưởng' | 'Đơn vị'; count: number }>();
-    for (const w of workers) {
-      if (w.ngayRaKTX) continue;
-      if (w.toTruong?.trim()) {
-        const key = `tt:${stripVN(w.toTruong.trim())}`;
-        const prev = teamCounts.get(key);
-        teamCounts.set(key, {
-          label: w.toTruong.trim(),
-          kind: 'Tổ trưởng',
-          count: (prev?.count || 0) + 1,
-        });
-      }
-      if (w.donVi?.trim()) {
-        const key = `dv:${stripVN(w.donVi.trim())}`;
-        const prev = teamCounts.get(key);
-        teamCounts.set(key, {
-          label: w.donVi.trim(),
-          kind: 'Đơn vị',
-          count: (prev?.count || 0) + 1,
-        });
-      }
-    }
-    return Array.from(teamCounts.entries())
-      .filter(([, v]) => stripVN(v.label).includes(q))
-      .sort((a, b) => b[1].count - a[1].count)
-      .slice(0, 4)
-      .map(([key, v]) => ({
-        id: `team-${key}`,
+    if (parsedSearch.mode !== 'all' && parsedSearch.mode !== 'unit') return [];
+    const q = parsedSearch.norm;
+    if (!q && parsedSearch.mode !== 'unit') return [];
+    if (parsedSearch.mode === 'all' && q.length < 2) return [];
+
+    const unitItems: CommandItem[] = workerIndex
+      .getUnitSummaries()
+      .filter(u => !q || stripVN(u.name).includes(q))
+      .slice(0, parsedSearch.mode === 'unit' ? 10 : 4)
+      .map(u => ({
+        id: `unit-${u.key}`,
         group: 'team' as const,
-        label: v.label,
-        sublabel: `${v.kind} · ${v.count} công nhân đang ở KTX`,
-        badge: <MonoChip tone="blue">{v.kind}</MonoChip>,
-        icon: Users2,
-        onSelect: () =>
-          navigate(`/worker-management?search=${encodeURIComponent(v.label)}`, {
-            id: `team-${key}`,
-            label: `${v.kind}: ${v.label}`,
-            sublabel: `${v.count} công nhân`,
-          }),
+        label: u.name,
+        sublabel: `Đơn vị / Nhà thầu · ${u.total} công nhân · ${u.roomCount} phòng · Tạm trú ${u.tamTruPercent}%`,
+        badge: <MonoChip tone="blue">Đơn vị 360°</MonoChip>,
+        icon: Briefcase,
+        onSelect: () => {
+          setOpen(false);
+          openUnit360(u.name, {
+            label: u.name,
+            sublabel: `${u.total} CN · ${u.roomCount} phòng`,
+          });
+        },
       }));
-  }, [isTechnician, query, workers, navigate]);
+
+    return unitItems;
+  }, [isTechnician, parsedSearch, workerIndex, openUnit360]);
 
   const ticketMatches: CommandItem[] = useMemo(() => {
-    const q = stripVN(query.trim());
+    if (parsedSearch.mode !== 'all') return [];
+    const q = parsedSearch.norm;
     if (!q || activeTickets.length === 0) return [];
     return activeTickets
       .filter(t => {
@@ -756,9 +774,12 @@ export default function CommandPalette() {
   // 274 Vincons Internal Regulations Lookup
   const regulationMatches: CommandItem[] = useMemo(() => {
     if (isTechnician) return [];
-    const q = query.trim();
-    if (q.length < 2) return [];
-    const matches = searchRegulationSituations(q, { limit: 5 });
+    if (parsedSearch.mode !== 'all' && parsedSearch.mode !== 'regulation') return [];
+    const q = parsedSearch.raw;
+    if (parsedSearch.mode === 'all' && q.length < 2) return [];
+    const matches = searchRegulationSituations(q || 'ktx', {
+      limit: parsedSearch.mode === 'regulation' ? 10 : 5,
+    });
     return matches.map(item => {
       const meta = REGULATION_GROUP_META[item.article.group];
       return {
@@ -784,12 +805,12 @@ export default function CommandPalette() {
           ),
       };
     });
-  }, [isTechnician, query, navigate]);
+  }, [isTechnician, parsedSearch, navigate]);
 
   // Discipline Records Search
   const disciplineMatches: CommandItem[] = useMemo(() => {
-    if (isTechnician) return [];
-    const q = stripVN(query.trim());
+    if (isTechnician || parsedSearch.mode !== 'all') return [];
+    const q = parsedSearch.norm;
     if (q.length < 2 || disciplines.length === 0) return [];
     return disciplines
       .filter(d => {
@@ -820,12 +841,12 @@ export default function CommandPalette() {
             }),
         };
       });
-  }, [isTechnician, query, disciplines, navigate]);
+  }, [isTechnician, parsedSearch, disciplines, navigate]);
 
   // Blacklist Search
   const blacklistMatches: CommandItem[] = useMemo(() => {
-    if (isTechnician) return [];
-    const q = stripVN(query.trim());
+    if (isTechnician || parsedSearch.mode !== 'all') return [];
+    const q = parsedSearch.norm;
     if (q.length < 2 || blacklist.length === 0) return [];
     return blacklist
       .filter(b => {
@@ -851,7 +872,7 @@ export default function CommandPalette() {
             }
           ),
       }));
-  }, [isTechnician, query, blacklist, navigate]);
+  }, [isTechnician, parsedSearch, blacklist, navigate]);
 
   const recentItems: CommandItem[] = useMemo(() => {
     if (query.trim()) return [];
@@ -866,20 +887,22 @@ export default function CommandPalette() {
   }, [query, recentRecords, navigate]);
 
   const filteredRoutes = useMemo(() => {
-    const q = stripVN(query.trim());
+    if (parsedSearch.mode !== 'all' && parsedSearch.mode !== 'command') return [];
+    const q = parsedSearch.norm;
     if (!q) return routeItems;
     return routeItems.filter(
       r => stripVN(r.label).includes(q) || stripVN(r.sublabel || '').includes(q)
     );
-  }, [query, routeItems]);
+  }, [parsedSearch, routeItems]);
 
   const filteredActions = useMemo(() => {
-    const q = stripVN(query.trim());
+    if (parsedSearch.mode !== 'all' && parsedSearch.mode !== 'command') return [];
+    const q = parsedSearch.norm;
     if (!q) return actionItems;
     return actionItems.filter(
       a => stripVN(a.label).includes(q) || stripVN(a.sublabel || '').includes(q)
     );
-  }, [query, actionItems]);
+  }, [parsedSearch, actionItems]);
 
   const allItems = useMemo(
     () => [
@@ -1039,13 +1062,40 @@ export default function CommandPalette() {
           </kbd>
         </div>
 
+        {/* Smart Prefix Quick-Filter Strip */}
+        <div className="px-3 sm:px-4 py-1.5 border-b border-bdr bg-act/40 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0 text-[11px]">
+          <span className="text-mu font-semibold shrink-0">Tiền tố:</span>
+          {[
+            { prefix: 'p: ', label: 'p: Phòng' },
+            ...(!isTechnician
+              ? [
+                  { prefix: 'dv: ', label: 'dv: Đơn vị' },
+                  { prefix: 'qd: ', label: 'qd: Quy định' },
+                ]
+              : []),
+            { prefix: '> ', label: '> Lệnh nhanh' },
+          ].map(opt => (
+            <button
+              key={opt.prefix}
+              type="button"
+              onClick={() => {
+                setQuery(opt.prefix);
+                inputRef.current?.focus();
+              }}
+              className="px-2 py-0.5 rounded-md bg-surf hover:bg-act border border-bdr2 font-mono text-[10px] font-semibold text-tx transition-colors cursor-pointer shrink-0"
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
         {/* Results List */}
-        <div className="flex-1 sm:flex-none sm:max-h-[62vh] overflow-y-auto scrollbar-thin py-1.5 bg-surf/90">
+        <div className="flex-1 sm:flex-none sm:max-h-[60vh] overflow-y-auto scrollbar-thin py-1.5 bg-surf/90">
           {allItems.length === 0 ? (
             <div className="py-12 px-4 text-center space-y-1.5">
               <p className="text-sm font-semibold text-tx">Không tìm thấy kết quả phù hợp</p>
               <p className="text-xs text-mu">
-                Thử nhập họ tên, CCCD, số phòng, từ khóa Quy định NBC (vd: rượu bia, nấu ăn, #86) hoặc chức năng
+                Thử gõ tên, CCCD, hoặc dùng tiền tố <span className="font-mono text-tx">p:</span> (phòng), <span className="font-mono text-tx">dv:</span> (đơn vị), <span className="font-mono text-tx">qd:</span> (quy định NBC), <span className="font-mono text-tx">&gt;</span> (lệnh)
               </p>
             </div>
           ) : (
@@ -1056,7 +1106,7 @@ export default function CommandPalette() {
               {renderSection(`Danh sách Đen — Blacklist (${blacklistMatches.length})`, blacklistMatches)}
               {renderSection(`Biên bản kỷ luật (${disciplineMatches.length})`, disciplineMatches)}
               {renderSection(`Quy định Nội bộ chung NBC — 274 tình huống (${regulationMatches.length})`, regulationMatches)}
-              {renderSection(`Tổ trưởng & Đơn vị (${teamMatches.length})`, teamMatches)}
+              {renderSection(`Đơn vị / Nhà thầu → Hồ sơ 360° (${teamMatches.length})`, teamMatches)}
               {renderSection(`Phiếu bảo trì đang mở (${ticketMatches.length})`, ticketMatches)}
               {renderSection('Điều hướng nhanh', filteredRoutes)}
               {renderSection('Tiện ích & Lệnh nhanh', filteredActions)}

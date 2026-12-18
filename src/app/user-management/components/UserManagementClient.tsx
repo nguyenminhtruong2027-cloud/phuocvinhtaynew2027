@@ -20,6 +20,16 @@ import {
 } from '@/lib/systemBackup';
 import { BED_RESERVATIONS_SETUP_SQL } from '@/lib/bedReservations';
 import { OPERATIONAL_UPGRADE_SECURITY_SQL, resetSystemSettingsAvailabilityFlag } from '@/lib/systemSettings';
+import { isMissingColumnError } from '@/lib/cccdHelpers';
+import {
+  CAPABILITY_DEFINITIONS,
+  ROLE_PRESET_TEMPLATES,
+  countCustomOverrides,
+  resolveEffectiveCapabilities,
+  sanitizePermissionsMap,
+  type CapabilityKey,
+  type UserPermissionsMap,
+} from '@/lib/permissions';
 import BackupRestoreModal from './BackupRestoreModal';
 
 interface ProfileRecord {
@@ -28,6 +38,7 @@ interface ProfileRecord {
   full_name: string;
   role: UserRole;
   assigned_blocks: string[];
+  permissions?: UserPermissionsMap;
   created_at: string;
   password?: string;
 }
@@ -38,9 +49,17 @@ interface UserFormData {
   password: string;
   role: UserRole;
   assigned_blocks: string[];
+  permissions: UserPermissionsMap;
 }
 
-const emptyForm: UserFormData = { full_name: '', email: '', password: '', role: 'staff', assigned_blocks: [] };
+const emptyForm: UserFormData = {
+  full_name: '',
+  email: '',
+  password: '',
+  role: 'staff',
+  assigned_blocks: [],
+  permissions: {},
+};
 
 // Toast notification component
 function Toast({ message, type, onClose }: { message: string; type: 'success' | 'error'; onClose: () => void }) {
@@ -388,26 +407,61 @@ export default function UserManagementClient() {
       const { data: rpcData, error: rpcError } = await Promise.race([rpcPromise, timeoutPromise]);
 
       if (!rpcError && rpcData && Array.isArray(rpcData) && rpcData.length > 0) {
+        // Also fetch permissions column if available (get_all_profiles RPC may not include permissions yet)
+        const permMap = new Map<string, UserPermissionsMap>();
+        try {
+          const { data: permRows, error: permErr } = await supabase
+            .from('profiles')
+            .select('id, permissions');
+          if (!permErr && Array.isArray(permRows)) {
+            permRows.forEach((r: Record<string, unknown>) => {
+              if (typeof r.id === 'string') {
+                permMap.set(r.id, sanitizePermissionsMap(r.permissions));
+              }
+            });
+          }
+        } catch {}
+
         const dbList = Array.from(
           new Map(
             (rpcData as ProfileRecord[]).map(p => [
               p.id,
-              { ...p, assigned_blocks: p.assigned_blocks ?? [] },
+              {
+                ...p,
+                assigned_blocks: p.assigned_blocks ?? [],
+                permissions: permMap.get(p.id) ?? sanitizePermissionsMap(p.permissions),
+              },
             ])
           ).values()
         );
         setProfiles(dbList);
         saveLocalProfiles(dbList);
       } else {
-        const { data, error } = await supabase
+        let res = await supabase
           .from('profiles')
-          .select('id, email, full_name, role, assigned_blocks, created_at')
+          .select('id, email, full_name, role, assigned_blocks, permissions, created_at')
           .order('created_at', { ascending: false });
+
+        if (res.error && isMissingColumnError(res.error)) {
+          res = await supabase
+            .from('profiles')
+            .select('id, email, full_name, role, assigned_blocks, created_at')
+            .order('created_at', { ascending: false });
+        }
+
+        const { data, error } = res;
 
         if (!error && data && Array.isArray(data) && data.length > 0) {
           const dbList = Array.from(
             new Map(
-              data.map(p => [p.id, { ...p, assigned_blocks: p.assigned_blocks ?? [] }])
+              (data as unknown as ProfileRecord[]).map(p => [
+                p.id,
+                {
+                  ...p,
+                  assigned_blocks: p.assigned_blocks ?? [],
+                  permissions: sanitizePermissionsMap(p.permissions),
+                },
+              ])
             ).values()
           );
           setProfiles(dbList);
@@ -523,9 +577,34 @@ export default function UserManagementClient() {
       password: '',
       role: profile.role,
       assigned_blocks: normalizedAssigned,
+      permissions: sanitizePermissionsMap(profile.permissions),
     });
     setFormError('');
     setShowModal(true);
+  };
+
+  const toggleCapability = (cap: CapabilityKey) => {
+    setForm(f => {
+      const resolved = resolveEffectiveCapabilities(f.role, f.permissions);
+      const nextVal = !resolved[cap];
+      return {
+        ...f,
+        permissions: {
+          ...(f.permissions ?? {}),
+          [cap]: nextVal,
+        },
+      };
+    });
+  };
+
+  const applyRolePreset = (presetId: string) => {
+    const preset = ROLE_PRESET_TEMPLATES.find(t => t.id === presetId);
+    if (!preset) return;
+    setForm(f => ({
+      ...f,
+      role: canManageAdmins || preset.recommendedBaseRole !== 'admin' ? preset.recommendedBaseRole : f.role,
+      permissions: { ...preset.permissions },
+    }));
   };
 
   const toggleBlock = (block: string) => {
@@ -589,20 +668,36 @@ export default function UserManagementClient() {
 
     const effectiveBlocks =
       requestedRole === 'staff' || requestedRole === 'technician' ? form.assigned_blocks : [];
+    const effectivePermissions: UserPermissionsMap =
+      requestedRole === 'super_admin' ? {} : sanitizePermissionsMap(form.permissions);
 
     setSubmitting(true);
     setFormError('');
 
     try {
       if (editTarget) {
-        const { error: updateErr } = await supabase
+        let updateRes = await supabase
           .from('profiles')
           .update({
             full_name: form.full_name.trim(),
             role: requestedRole,
             assigned_blocks: effectiveBlocks,
+            permissions: effectivePermissions,
           })
           .eq('id', editTarget.id);
+
+        if (updateRes.error && isMissingColumnError(updateRes.error)) {
+          updateRes = await supabase
+            .from('profiles')
+            .update({
+              full_name: form.full_name.trim(),
+              role: requestedRole,
+              assigned_blocks: effectiveBlocks,
+            })
+            .eq('id', editTarget.id);
+        }
+
+        const updateErr = updateRes.error;
 
         if (updateErr) {
           const hint = updateErr.message.includes('profiles_role_check')
@@ -619,16 +714,18 @@ export default function UserManagementClient() {
                 full_name: form.full_name.trim(),
                 role: requestedRole,
                 assigned_blocks: effectiveBlocks,
+                permissions: effectivePermissions,
                 ...(form.password.trim() ? { password: form.password.trim() } : {}),
               }
             : p
         );
         setProfiles(updatedList);
         saveLocalProfiles(updatedList);
+        const customCount = countCustomOverrides(requestedRole, effectivePermissions);
         addLog(
           currentUser?.email || 'system',
           'UPDATE',
-          `Cập nhật tài khoản ${form.email} (${form.full_name.trim()}) → vai trò ${requestedRole}`
+          `Cập nhật tài khoản ${form.email} (${form.full_name.trim()}) → vai trò ${requestedRole}${customCount > 0 ? ` (+${customCount} quyền tùy chỉnh)` : ''}`
         );
         setShowModal(false);
         showToast(`Đã cập nhật tài khoản ${form.full_name} thành công.`, 'success');
@@ -725,20 +822,40 @@ export default function UserManagementClient() {
           full_name: form.full_name.trim(),
           role: requestedRole,
           assigned_blocks: effectiveBlocks,
+          permissions: effectivePermissions,
           password: form.password.trim(),
           created_at: new Date().toISOString(),
         };
 
-        if (!createdUserId) {
-          const { error: insertErr } = await supabase.from('profiles').insert({
+        if (createdUserId && Object.keys(effectivePermissions).length > 0) {
+          // Persist granular permissions onto newly created auth profile (safe if column exists)
+          const { error: permErr } = await supabase
+            .from('profiles')
+            .update({ permissions: effectivePermissions })
+            .eq('id', createdUserId);
+          if (permErr && !isMissingColumnError(permErr)) {
+            console.warn('Could not persist initial permissions:', permErr.message);
+          }
+        } else if (!createdUserId) {
+          let insertRes = await supabase.from('profiles').insert({
             id: newRecord.id,
             email: newRecord.email,
             full_name: newRecord.full_name,
             role: newRecord.role,
             assigned_blocks: newRecord.assigned_blocks,
+            permissions: effectivePermissions,
           });
-          if (insertErr) {
-            setFormError(`Không thể lưu tài khoản: ${insertErr.message}`);
+          if (insertRes.error && isMissingColumnError(insertRes.error)) {
+            insertRes = await supabase.from('profiles').insert({
+              id: newRecord.id,
+              email: newRecord.email,
+              full_name: newRecord.full_name,
+              role: newRecord.role,
+              assigned_blocks: newRecord.assigned_blocks,
+            });
+          }
+          if (insertRes.error) {
+            setFormError(`Không thể lưu tài khoản: ${insertRes.error.message}`);
             return;
           }
         }
@@ -1848,6 +1965,100 @@ export default function UserManagementClient() {
                       ✓ Đã gán {(form.assigned_blocks ?? []).length} tổ hợp KTX + Dãy
                     </p>
                   )}
+                </div>
+              )}
+
+              {/* Hybrid RBAC: 1-Click Versatile Presets + 12-Capability Matrix */}
+              {form.role !== 'super_admin' && (
+                <div className="pt-3 border-t border-border space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <ShieldCheck size={14} className="text-primary" />
+                      <span>Ma trận quyền đa năng (12 năng lực chi tiết)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setForm(f => ({ ...f, permissions: {} }))}
+                      className="text-[11px] font-semibold text-lnk hover:underline cursor-pointer"
+                    >
+                      Đặt về mặc định vai trò
+                    </button>
+                  </div>
+
+                  {/* Quick Role Preset Templates */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-muted-foreground">Áp nhanh mẫu tài khoản đa năng:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ROLE_PRESET_TEMPLATES.map(preset => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => applyRolePreset(preset.id)}
+                          title={preset.description}
+                          className="px-2.5 py-1 rounded-lg border border-bdr2 bg-surf hover:bg-act text-[11px] font-semibold text-tx transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 3 Grouped Capability Sections */}
+                  {(() => {
+                    const effective = resolveEffectiveCapabilities(form.role, form.permissions);
+                    const groups: Array<'Nhân sự & Phòng' | 'Vận hành & An ninh' | 'Báo cáo & Quản trị'> = [
+                      'Nhân sự & Phòng',
+                      'Vận hành & An ninh',
+                      'Báo cáo & Quản trị',
+                    ];
+                    return (
+                      <div className="space-y-2.5">
+                        {groups.map(groupName => {
+                          const caps = CAPABILITY_DEFINITIONS.filter(c => c.group === groupName);
+                          return (
+                            <div key={groupName} className="rounded-xl border border-border bg-muted/10 p-2.5 space-y-1.5">
+                              <p className="text-[11px] font-bold text-muted-foreground">{groupName}</p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                {caps.map(cap => {
+                                  const checked = Boolean(effective[cap.key]);
+                                  const locked = Boolean(cap.adminOnlyGrant && !isSuperAdmin && !isAdmin);
+                                  const isCustom =
+                                    typeof form.permissions?.[cap.key] === 'boolean';
+                                  return (
+                                    <label
+                                      key={cap.key}
+                                      title={cap.description}
+                                      className={`flex items-start gap-2 px-2.5 py-1.5 rounded-lg border text-xs transition-colors select-none ${
+                                        locked
+                                          ? 'opacity-50 cursor-not-allowed border-border bg-background'
+                                          : checked
+                                          ? 'border-pri2/50 bg-bdg/45 text-tx cursor-pointer'
+                                          : 'border-border bg-background text-muted-foreground hover:border-bdr2 cursor-pointer'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        disabled={locked}
+                                        checked={checked}
+                                        onChange={() => toggleCapability(cap.key)}
+                                        className="accent-primary w-3.5 h-3.5 mt-0.5 shrink-0 cursor-pointer"
+                                      />
+                                      <span className="min-w-0 leading-snug">
+                                        <span className="font-semibold block">{cap.shortLabel}</span>
+                                        <span className="text-[10.5px] text-muted-foreground line-clamp-1">
+                                          {isCustom ? 'Tùy chỉnh · ' : ''}{cap.label}
+                                        </span>
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

@@ -8,6 +8,7 @@ import { AuthProvider } from '@/context/AuthContext';
 import { AuditProvider } from '@/context/AuditContext';
 import { WorkerProvider } from '@/context/WorkerContext';
 import { OperationsProvider } from '@/context/OperationsContext';
+import { PresenceProvider } from '@/context/PresenceContext';
 import { WorkspaceProvider } from '@/context/WorkspaceContext';
 import { MotionProvider } from '@/components/ui/MotionPrimitives';
 import AppShell from '@/components/AppShell';
@@ -67,9 +68,11 @@ export default function RootLayout({
             <AuditProvider>
               <WorkerProvider>
                 <OperationsProvider>
-                  <WorkspaceProvider>
-                    <AppShell>{children}</AppShell>
-                  </WorkspaceProvider>
+                  <PresenceProvider>
+                    <WorkspaceProvider>
+                      <AppShell>{children}</AppShell>
+                    </WorkspaceProvider>
+                  </PresenceProvider>
                 </OperationsProvider>
               </WorkerProvider>
             </AuditProvider>

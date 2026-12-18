@@ -2310,9 +2310,10 @@ export function WorkerManagementClient() {
   const [showDeleteAll, setShowDeleteAll] = useState(false);
   const [deleteAllLoading, setDeleteAllLoading] = useState(false);
 
-  const { currentUser, canDeleteSingle, canBulkDelete, canDeleteAll, isAdmin, canWriteBlock } = useAuth();
+  const { currentUser, canDeleteSingle, canBulkDelete, canDeleteAll, isAdmin, canWriteBlock, preferences, updatePreferences } = useAuth();
   const { addLog } = useAudit();
   const { policy, selectedKtxScope } = useOperations();
+  const hydratedCloudPrefsUserRef = useRef<string | null>(null);
   const addressNeedsReviewCount = useMemo(() => {
     const scopeLower = (selectedKtxScope || 'all').trim().toLowerCase();
     let count = 0;
@@ -2333,7 +2334,8 @@ export function WorkerManagementClient() {
     try {
       localStorage.setItem('ktx_worker_table_compact_v1', next ? '1' : '0');
     } catch {}
-  }, []);
+    void updatePreferences({ workerTableCompact: next });
+  }, [updatePreferences]);
   const prevGlobalKtxRef = useRef<string | null>(null);
   const [roomCapacities, setRoomCapacities] = useState<RoomCapacityMap>(() => getCachedData<RoomCapacityMap>(CACHE_KEYS.BEDS_CAPACITIES) ?? {});
   const [facilitiesCatalog, setFacilitiesCatalog] = useState<FacilityItem[]>(() => getCachedData<FacilityItem[]>(CACHE_KEYS.BEDS_FACILITIES) ?? []);
@@ -2366,6 +2368,29 @@ export function WorkerManagementClient() {
       active = false;
     };
   }, []);
+
+  // Hydrate cloud-synced table prefs & saved views once per logged-in user
+  useEffect(() => {
+    if (!currentUser?.id || hydratedCloudPrefsUserRef.current === currentUser.id) return;
+    if (!preferences || Object.keys(preferences).length === 0) return;
+    hydratedCloudPrefsUserRef.current = currentUser.id;
+    if (typeof preferences.workerTableCompact === 'boolean') {
+      setCompactTableView(preferences.workerTableCompact);
+    }
+    if (preferences.workerTableDensity || Array.isArray(preferences.workerTableHiddenColumns)) {
+      const mergedPrefs: WorkerTablePrefs = {
+        density: preferences.workerTableDensity || DEFAULT_WORKER_TABLE_PREFS.density,
+        hiddenColumns: (preferences.workerTableHiddenColumns as WorkerTableColumnKey[]) || DEFAULT_WORKER_TABLE_PREFS.hiddenColumns,
+      };
+      setTablePrefs(mergedPrefs);
+      saveWorkerTablePrefs(mergedPrefs);
+    }
+    if (Array.isArray(preferences.savedWorkerViews) && preferences.savedWorkerViews.length > 0) {
+      const hydratedViews = preferences.savedWorkerViews as unknown as SavedWorkerView[];
+      setSavedViews(hydratedViews);
+      saveSavedWorkerViews(hydratedViews);
+    }
+  }, [currentUser?.id, preferences]);
 
   useEffect(() => {
     if (!showColumnPopover) return;
@@ -2609,23 +2634,29 @@ export function WorkerManagementClient() {
         : [...prev.hiddenColumns, col];
       const next: WorkerTablePrefs = { ...prev, hiddenColumns };
       saveWorkerTablePrefs(next);
+      void updatePreferences({ workerTableHiddenColumns: hiddenColumns });
       return next;
     });
-  }, []);
+  }, [updatePreferences]);
 
   const updateTableDensity = useCallback((density: WorkerTableDensity) => {
     setTablePrefs(prev => {
       const next: WorkerTablePrefs = { ...prev, density };
       saveWorkerTablePrefs(next);
+      void updatePreferences({ workerTableDensity: density });
       return next;
     });
-  }, []);
+  }, [updatePreferences]);
 
   const resetTablePrefs = useCallback(() => {
     saveWorkerTablePrefs(DEFAULT_WORKER_TABLE_PREFS);
     setTablePrefs(DEFAULT_WORKER_TABLE_PREFS);
+    void updatePreferences({
+      workerTableDensity: DEFAULT_WORKER_TABLE_PREFS.density,
+      workerTableHiddenColumns: DEFAULT_WORKER_TABLE_PREFS.hiddenColumns,
+    });
     toast.info('Đã khôi phục cấu hình cột & mật độ mặc định');
-  }, []);
+  }, [updatePreferences]);
 
   const handleSaveCurrentView = useCallback(() => {
     const trimmed = newViewName.trim();
@@ -2649,12 +2680,13 @@ export function WorkerManagementClient() {
     setSavedViews(prev => {
       const next = [entry, ...prev.filter(v => v.name.toLowerCase() !== trimmed.toLowerCase())].slice(0, 12);
       saveSavedWorkerViews(next);
+      void updatePreferences({ savedWorkerViews: next as unknown as NonNullable<typeof preferences.savedWorkerViews> });
       return next;
     });
     setNewViewName('');
     setShowSaveViewInput(false);
-    toast.success(`Đã lưu bộ lọc "${trimmed}"`);
-  }, [newViewName, filters, quickChip]);
+    toast.success(`Đã lưu bộ lọc "${trimmed}" (đồng bộ theo tài khoản)`);
+  }, [newViewName, filters, quickChip, updatePreferences]);
 
   const handleApplySavedView = useCallback((view: SavedWorkerView) => {
     setFilters({ ...DEFAULT_FILTERS, ...view.filters });
@@ -2673,9 +2705,10 @@ export function WorkerManagementClient() {
     setSavedViews(prev => {
       const next = prev.filter(v => v.id !== id);
       saveSavedWorkerViews(next);
+      void updatePreferences({ savedWorkerViews: next as unknown as NonNullable<typeof preferences.savedWorkerViews> });
       return next;
     });
-  }, []);
+  }, [updatePreferences]);
 
   const noKtxCount = useMemo(
     () =>
@@ -2831,10 +2864,11 @@ export function WorkerManagementClient() {
     [currentUser, bulkUpdateWorkers, refreshWorkers, addLog]
   );
 
-  const totalPages = Math.ceil(filtered.length / pageSize);
-  const paginated = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const isVirtualAllMode = pageSize === 0;
+  const totalPages = isVirtualAllMode ? 1 : Math.ceil(filtered.length / pageSize);
+  const paginated = isVirtualAllMode ? filtered : filtered.slice((page - 1) * pageSize, page * pageSize);
   // Row offset for sequential STT: first row on current page = (page-1)*pageSize + 1
-  const rowOffset = (page - 1) * pageSize;
+  const rowOffset = isVirtualAllMode ? 0 : (page - 1) * pageSize;
 
   const handleSort = useCallback((key: keyof Worker) => {
     if (sortKey === key) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
@@ -4119,21 +4153,24 @@ export function WorkerManagementClient() {
           <span>Hiển thị</span>
           <select value={pageSize} onChange={e => { setPageSize(Number(e.target.value)); setPage(1); }} className="bg-surf border border-bdr text-tx rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-pri2">
             {[20, 50, 100, 200].map(n => <option key={n} value={n}>{n}</option>)}
+            <option value={0}>Tất cả (Cuộn ảo 60fps)</option>
           </select>
           <span>bản ghi (Tổng: <strong className="text-tx font-tabular">{filtered.length.toLocaleString('vi-VN')}</strong>)</span>
         </div>
-        <div className="flex items-center gap-1">
-          <button onClick={() => setPage(1)} disabled={page === 1} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">«</button>
-          <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">‹</button>
-          {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-            const p = Math.max(1, Math.min(totalPages - 4, page - 2)) + i;
-            return (
-              <button key={p} onClick={() => setPage(p)} className={`min-w-[36px] min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-all ${page === p ? 'bg-primary text-primary-foreground' : 'btn-ghost'}`}>{p}</button>
-            );
-          })}
-          <button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages || totalPages === 0} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">›</button>
-          <button onClick={() => setPage(totalPages)} disabled={page === totalPages || totalPages === 0} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">»</button>
-        </div>
+        {!isVirtualAllMode && (
+          <div className="flex items-center gap-1">
+            <button onClick={() => setPage(1)} disabled={page === 1} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">«</button>
+            <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">‹</button>
+            {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
+              const p = Math.max(1, Math.min(totalPages - 4, page - 2)) + i;
+              return (
+                <button key={p} onClick={() => setPage(p)} className={`min-w-[36px] min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-all ${page === p ? 'bg-primary text-primary-foreground' : 'btn-ghost'}`}>{p}</button>
+              );
+            })}
+            <button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages || totalPages === 0} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">›</button>
+            <button onClick={() => setPage(totalPages)} disabled={page === totalPages || totalPages === 0} className="btn-ghost min-w-[36px] min-h-[36px] px-2 py-1 text-xs disabled:opacity-40">»</button>
+          </div>
+        )}
       </div>
         </>
       )}
