@@ -65,7 +65,7 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useOperations } from '@/context/OperationsContext';
-import { inferFloorNumberFromRoom, useKtxZones } from '@/lib/ktxZones';
+import { inferFloorNumberFromRoom, isVinconsZone, useKtxZones } from '@/lib/ktxZones';
 import {
   fetchMaintenanceTickets,
   getTicketCategoryShortLabel,
@@ -149,6 +149,8 @@ import {
   CAMPUS_BLUEPRINT_CONFIG,
   fetchCampusBlueprintConfig,
   findBuildingBlueprint,
+  mergeZoneBlueprintConfig,
+  resolveZoneBlueprintConfig,
   saveCampusBlueprintConfig,
   type BuildingRoomDirection,
   type CampusBlueprintConfig,
@@ -268,7 +270,7 @@ export default function Ktx3DTestClient() {
   const [roomRowLabelDraft, setRoomRowLabelDraft] = useState('');
   const [buildingRenameOpen, setBuildingRenameOpen] = useState(false);
   const [buildingRenameDraft, setBuildingRenameDraft] = useState('');
-  const [blueprintConfig, setBlueprintConfig] = useState<CampusBlueprintConfig>(
+  const [rootBlueprintConfig, setRootBlueprintConfig] = useState<CampusBlueprintConfig>(
     CAMPUS_BLUEPRINT_CONFIG
   );
   const [metaLoading, setMetaLoading] = useState(true);
@@ -291,6 +293,33 @@ export default function Ktx3DTestClient() {
       setSelectedKtxFilter(selectedKtxScope);
     }
   }, [searchParams, selectedKtxScope]);
+
+  const activeScopeIsVincons = useMemo(() => {
+    if (selectedKtxFilter === 'all') {
+      return ktxZones.length <= 1 && isVinconsZone(ktxZones[0]?.name || '', ktxZones);
+    }
+    return isVinconsZone(selectedKtxFilter, ktxZones);
+  }, [selectedKtxFilter, ktxZones]);
+
+  const blueprintConfig = useMemo(
+    () => resolveZoneBlueprintConfig(rootBlueprintConfig, selectedKtxFilter, activeScopeIsVincons),
+    [rootBlueprintConfig, selectedKtxFilter, activeScopeIsVincons]
+  );
+
+  const setBlueprintConfig = useCallback(
+    (next: CampusBlueprintConfig | ((prev: CampusBlueprintConfig) => CampusBlueprintConfig)) => {
+      setRootBlueprintConfig(prevRoot => {
+        const currentScoped = resolveZoneBlueprintConfig(
+          prevRoot,
+          selectedKtxFilter,
+          activeScopeIsVincons
+        );
+        const resolvedNext = typeof next === 'function' ? next(currentScoped) : next;
+        return mergeZoneBlueprintConfig(prevRoot, selectedKtxFilter, resolvedNext);
+      });
+    },
+    [selectedKtxFilter, activeScopeIsVincons]
+  );
 
   const handleSwitchCampus3D = useCallback(
     (nextKtx: string) => {
@@ -556,7 +585,7 @@ export default function Ktx3DTestClient() {
       if (genderRes.ok) {
         setRoomGenderMap(genderRes.data);
       }
-      setBlueprintConfig(bpCfg);
+      setRootBlueprintConfig(bpCfg);
       setCustomLabels(remoteLabels);
       setRoomOrderMap(remoteOrder);
       setMetaLoading(false);
@@ -1879,9 +1908,19 @@ export default function Ktx3DTestClient() {
     if (!isAdmin || savingBlueprint) return;
     setSavingBlueprint(true);
     try {
-      const res = await saveCampusBlueprintConfig(blueprintConfig);
+      const payloadToSave = mergeZoneBlueprintConfig(
+        rootBlueprintConfig,
+        selectedKtxFilter,
+        blueprintConfig
+      );
+      setRootBlueprintConfig(payloadToSave);
+      const res = await saveCampusBlueprintConfig(payloadToSave);
       if (res.savedRemote) {
-        toast.success('Đã lưu cấu hình mặt bằng 3D và đồng bộ hệ thống');
+        toast.success(
+          selectedKtxFilter === 'all'
+            ? 'Đã lưu cấu hình mặt bằng 3D và đồng bộ hệ thống'
+            : `Đã lưu mặt bằng 3D riêng cho ${selectedKtxFilter}`
+        );
       } else {
         toast.success('Đã lưu mặt bằng 3D trên trình duyệt này (chưa đồng bộ máy chủ)');
       }
@@ -1890,21 +1929,26 @@ export default function Ktx3DTestClient() {
     } finally {
       setSavingBlueprint(false);
     }
-  }, [isAdmin, savingBlueprint, blueprintConfig]);
+  }, [isAdmin, savingBlueprint, rootBlueprintConfig, selectedKtxFilter, blueprintConfig]);
 
   const handleResetBlueprintAuto = useCallback(async () => {
     if (!isAdmin) return;
-    const resetCfg: CampusBlueprintConfig = {
+    const resetZoneCfg: CampusBlueprintConfig = {
       ...blueprintConfig,
       mode: 'vincons',
       buildings: [],
       functionalZones: [],
       landmarks: [],
     };
-    setBlueprintConfig(resetCfg);
-    await saveCampusBlueprintConfig(resetCfg);
-    toast.success('Đã khôi phục bố cục sa bàn 3D theo bản vẽ Vincons');
-  }, [isAdmin, blueprintConfig]);
+    const nextRoot = mergeZoneBlueprintConfig(rootBlueprintConfig, selectedKtxFilter, resetZoneCfg);
+    setRootBlueprintConfig(nextRoot);
+    await saveCampusBlueprintConfig(nextRoot);
+    toast.success(
+      activeScopeIsVincons
+        ? 'Đã khôi phục bố cục sa bàn 3D theo bản vẽ Vincons'
+        : `Đã đặt lại sa bàn 3D tự động cho ${selectedKtxFilter === 'all' ? 'toàn hệ thống' : selectedKtxFilter}`
+    );
+  }, [isAdmin, blueprintConfig, rootBlueprintConfig, selectedKtxFilter, activeScopeIsVincons]);
 
   const getBuildingDirection = useCallback(
     (ktx: string, day: string): BuildingRoomDirection => {
@@ -1944,13 +1988,14 @@ export default function Ktx3DTestClient() {
             useCustomPos: false,
             direction: nextDir,
           };
-      const nextCfg: CampusBlueprintConfig = {
+      const nextZoneCfg: CampusBlueprintConfig = {
         ...blueprintConfig,
         buildings: [...filtered, nextEntry],
       };
-      setBlueprintConfig(nextCfg);
+      const nextRoot = mergeZoneBlueprintConfig(rootBlueprintConfig, selectedKtxFilter, nextZoneCfg);
+      setRootBlueprintConfig(nextRoot);
       try {
-        await saveCampusBlueprintConfig(nextCfg);
+        await saveCampusBlueprintConfig(nextRoot);
         toast.success(
           nextDir === 'west_to_east'
             ? `Đã đảo chiều ${day}: Đầu dãy chuyển sang phía Tây`
@@ -1960,7 +2005,7 @@ export default function Ktx3DTestClient() {
         toast.error('Không thể lưu hướng dãy nhà');
       }
     },
-    [blueprintConfig, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]
+    [blueprintConfig, rootBlueprintConfig, selectedKtxFilter, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]
   );
 
 
@@ -3113,6 +3158,7 @@ export default function Ktx3DTestClient() {
           navMode={navMode}
           blueprintConfig={blueprintConfig}
           ktxNodes={visibleKtxNodes}
+          ktxZones={ktxZones}
           colorMode={colorMode}
           unitXRayFilter={unitXRayFilter}
           assignedOnlyFilter={assignedOnlyFilter}
@@ -3630,7 +3676,7 @@ export default function Ktx3DTestClient() {
                   <BlueprintEditorPanel
                     embedded
                     config={blueprintConfig}
-                    allKtxNodes={allKtxNodes}
+                    allKtxNodes={selectedKtxFilter === 'all' ? allKtxNodes : visibleKtxNodes}
                     isLight={isLight}
                     saving={savingBlueprint}
                     getBuiltBuildingPositions={() => viewportRef.current?.getBuiltBuildingPositions() || {}}
@@ -4555,7 +4601,7 @@ export default function Ktx3DTestClient() {
         {viewLevel === 'campus' && isAdmin && blueprintEditorOpen && (
           <BlueprintEditorPanel
             config={blueprintConfig}
-            allKtxNodes={allKtxNodes}
+            allKtxNodes={selectedKtxFilter === 'all' ? allKtxNodes : visibleKtxNodes}
             isLight={isLight}
             saving={savingBlueprint}
             getBuiltBuildingPositions={() => viewportRef.current?.getBuiltBuildingPositions() || {}}

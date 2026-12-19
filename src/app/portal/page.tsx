@@ -30,6 +30,7 @@ import {
 import { QrCodeImage } from '@/components/QrCodeImage';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
+import { fetchKtxZones, resolveCanonicalKtxName } from '@/lib/ktxZones';
 import { getVNDateString } from '@/lib/vnDate';
 import {
   decodeCCCDFromVideoFrame,
@@ -445,7 +446,15 @@ export default function WorkerPortalPage() {
       const qDay = (params.get('day') || '').trim();
       const qCode = (params.get('code') || '').trim();
 
-      if (qKtx) setPosterKtx(qKtx);
+      if (qKtx) {
+        setPosterKtx(qKtx);
+        void fetchKtxZones(false)
+          .then(zones => {
+            const resolved = resolveCanonicalKtxName(qKtx, zones);
+            if (resolved) setPosterKtx(resolved);
+          })
+          .catch(() => {});
+      }
       if (qDay) setPosterDay(qDay);
 
       const initialCode = qCode || loadSavedPortalCode();
@@ -571,7 +580,7 @@ export default function WorkerPortalPage() {
                 Cổng Công Nhân KTX
               </h1>
               <p className="text-[11px] text-mu leading-tight truncate">
-                Phước Vĩnh Tây{posterDay ? ` · ${formatPortalDayLabel(posterDay)}` : posterKtx ? ` · ${posterKtx}` : ''}
+                {resident?.ktx || posterKtx || 'Hệ thống KTX'}{posterDay ? ` · ${formatPortalDayLabel(posterDay)}` : ''}
               </p>
             </div>
           </div>
@@ -874,7 +883,7 @@ export default function WorkerPortalPage() {
                         {profile.latest_registration?.status === 'pending'
                           ? 'Đơn đăng ký cư trú của bạn đang chờ Ban Quản Lý KTX duyệt và xếp giường. Khi được duyệt, Thẻ Cư Trú Điện Tử sẽ tự động hiển thị tại đây.'
                           : profile.latest_checkout?.status === 'approved'
-                          ? 'Bạn đã hoàn tất thủ tục Check-out khỏi KTX Phước Vĩnh Tây. Nếu quay lại lưu trú, bạn có thể đăng ký mới ngay bên dưới.'
+                          ? `Bạn đã hoàn tất thủ tục Check-out khỏi ${profile.latest_checkout?.ktx || posterKtx || 'KTX'}. Nếu quay lại lưu trú, bạn có thể đăng ký mới ngay bên dưới.`
                           : 'Hiện bạn chưa có tên trong danh sách đang lưu trú tại KTX.'}
                       </p>
                     </div>

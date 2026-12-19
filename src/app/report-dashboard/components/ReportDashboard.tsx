@@ -521,6 +521,8 @@ export default function ReportDashboard() {
 
     const totalTang = filteredDailyData.reduce((sum, r) => sum + r.so_tang, 0);
     const totalGiam = filteredDailyData.reduce((sum, r) => sum + r.so_giam, 0);
+    const totalChuyenVao = filteredDailyData.reduce((sum, r) => sum + (r.chuyen_vao || 0), 0);
+    const totalChuyenRa = filteredDailyData.reduce((sum, r) => sum + (r.chuyen_ra || 0), 0);
     const totalRong = totalTang - totalGiam;
 
     const summaryRows: Record<string, any>[] = filteredDailyData.map((row, idx) => ({
@@ -529,6 +531,8 @@ export default function ReportDashboard() {
       'Vào ở (+)': row.so_tang,
       'Rời khỏi (-)': row.so_giam,
       'Biến động ròng': row.bien_dong_rong,
+      'Chuyển đến nội bộ': row.chuyen_vao || 0,
+      'Chuyển đi nội bộ': row.chuyen_ra || 0,
       'Khu vực lọc': flFilter.ktx || 'Tất cả KTX',
       'Dãy lọc': flFilter.day || 'Tất cả dãy',
       'Chế độ chốt': flFilter.cutoffMode === '14h' ? 'Chốt 14:00' : 'Thời gian thực',
@@ -540,6 +544,8 @@ export default function ReportDashboard() {
       'Vào ở (+)': totalTang,
       'Rời khỏi (-)': totalGiam,
       'Biến động ròng': totalRong,
+      'Chuyển đến nội bộ': totalChuyenVao,
+      'Chuyển đi nội bộ': totalChuyenRa,
       'Khu vực lọc': flFilter.ktx || 'Tất cả KTX',
       'Dãy lọc': flFilter.day || 'Tất cả dãy',
       'Chế độ chốt': flFilter.cutoffMode === '14h' ? 'Chốt 14:00' : 'Thời gian thực',
@@ -573,6 +579,32 @@ export default function ReportDashboard() {
           'Dãy': p.day || '—',
         });
       });
+      (row.transfers_in || []).forEach(t => {
+        detailRows.push({
+          'STT': detailIdx++,
+          'Ngày': dateVN,
+          'Giờ (VN)': t.time_vn || '',
+          'Loại biến động': flFilter.ktx ? 'Điều chuyển đến (Nội bộ)' : 'Điều chuyển liên KTX (Nội bộ)',
+          'Họ và tên': t.ho_va_ten || '—',
+          'Mã NV': t.ma_nv || '—',
+          'KTX': `${t.from_ktx} → ${t.to_ktx}`,
+          'Dãy': '—',
+        });
+      });
+      if (flFilter.ktx) {
+        (row.transfers_out || []).forEach(t => {
+          detailRows.push({
+            'STT': detailIdx++,
+            'Ngày': dateVN,
+            'Giờ (VN)': t.time_vn || '',
+            'Loại biến động': 'Điều chuyển đi (Nội bộ)',
+            'Họ và tên': t.ho_va_ten || '—',
+            'Mã NV': t.ma_nv || '—',
+            'KTX': `${t.from_ktx} → ${t.to_ktx}`,
+            'Dãy': '—',
+          });
+        });
+      }
     });
 
     const fileName = `BienDong_KTX_${flFilter.dateFrom}_den_${flFilter.dateTo}.xlsx`;
@@ -588,7 +620,7 @@ export default function ReportDashboard() {
       fileName
     );
     if (ok) {
-      toast.success(`Đã xuất báo cáo biến động (${filteredDailyData.length} ngày, ${detailRows.length} lượt vào/ra).`);
+      toast.success(`Đã xuất báo cáo biến động (${filteredDailyData.length} ngày, ${detailRows.length} lượt biến động).`);
     } else {
       toast.error('Không thể xuất file Excel. Vui lòng thử lại.');
     }
@@ -983,7 +1015,7 @@ export default function ReportDashboard() {
       'Chưa ĐK tạm trú': stats.tamTruUnregistered,
     });
 
-    const detailRows = filtered.map((w, idx) => ({
+    const mapWorkerToRow = (w: Worker, idx: number) => ({
       'STT': idx + 1,
       'Họ và tên': w.hoVaTen || '—',
       'Mã NV': w.maNV || '—',
@@ -997,23 +1029,70 @@ export default function ReportDashboard() {
       'CCCD': w.cccd || '—',
       'Ngày vào KTX': w.ngayVaoKTX || '—',
       'Tạm trú': w.tamTruStatus === 'registered' ? 'Đã đăng ký' : 'Chưa đăng ký',
-    }));
+    });
+
+    const detailHeaders = [
+      'STT',
+      'Họ và tên',
+      'Mã NV',
+      'Giới tính',
+      'Đơn vị / Nhà thầu',
+      'KTX',
+      'Dãy',
+      'Phòng',
+      'Giường',
+      'SĐT',
+      'CCCD',
+      'Ngày vào KTX',
+      'Tạm trú',
+    ];
+    const detailRows = filtered.map(mapWorkerToRow);
 
     const today = getVNDateString();
-    const scopeTag = filters.ktx !== 'all' ? filters.ktx.replace(/\s+/g, '_') : 'TatCa';
+    const isConsolidatedMultiKtx = filters.ktx === 'all' && activeKtxList.length >= 2;
+    const scopeTag = filters.ktx !== 'all' ? filters.ktx.replace(/\s+/g, '_') : 'HopNhat_DaKhu';
+
+    const sheets: Array<{ name: string; data: Record<string, any>[]; emptyHeaders?: string[] }> = [
+      {
+        name: isConsolidatedMultiKtx ? 'Tổng hợp đa khu' : 'Tổng hợp theo KTX',
+        data: ktxSummaryRows,
+      },
+    ];
+
+    if (isConsolidatedMultiKtx) {
+      const usedSheetNames = new Set<string>(['tổng hợp đa khu']);
+      activeKtxList.forEach((ktxName, idx) => {
+        const campusWorkers = filtered.filter(w => (w.ktx ?? '').trim() === ktxName);
+        const rawSheet = ktxName.replace(/[\\/?*[\]:]/g, ' ').trim() || `KTX_${idx + 1}`;
+        let sheetName = rawSheet.slice(0, 31);
+        if (usedSheetNames.has(sheetName.toLowerCase())) {
+          sheetName = `${rawSheet.slice(0, 27)}_${idx + 1}`;
+        }
+        usedSheetNames.add(sheetName.toLowerCase());
+        sheets.push({
+          name: sheetName,
+          data: campusWorkers.map(mapWorkerToRow),
+          emptyHeaders: detailHeaders,
+        });
+      });
+    } else {
+      sheets.push({
+        name: 'Chi tiết công nhân',
+        data: detailRows,
+        emptyHeaders: detailHeaders,
+      });
+    }
+
     const ok = exportMultiSheetExcel(
-      [
-        { name: 'Tổng hợp theo KTX', data: ktxSummaryRows },
-        {
-          name: 'Chi tiết công nhân',
-          data: detailRows,
-          emptyHeaders: ['STT', 'Họ và tên', 'Mã NV', 'Giới tính', 'Đơn vị / Nhà thầu', 'KTX', 'Dãy', 'Phòng', 'Giường', 'SĐT', 'CCCD', 'Ngày vào KTX', 'Tạm trú'],
-        },
-      ],
+      sheets,
       `BaoCao_TongQuan_KTX_${scopeTag}_${today}.xlsx`
     );
     if (ok) {
-      toast.success(`Đã xuất báo cáo tổng quan (${detailRows.length.toLocaleString('vi-VN')} công nhân).`);
+      toast.success(
+        isConsolidatedMultiKtx
+          ? `Đã xuất báo cáo đa khu (${activeKtxList.length} sheet riêng từng KTX + 1 sheet Tổng hợp, ${detailRows.length.toLocaleString('vi-VN')} CN).`
+          : `Đã xuất báo cáo tổng quan (${detailRows.length.toLocaleString('vi-VN')} công nhân).`
+      );
     } else {
       toast.error('Không thể xuất file Excel.');
     }
@@ -1885,6 +1964,34 @@ export default function ReportDashboard() {
                 <p className="text-xs text-mu mt-1">ngày ghi nhận biến động</p>
               </div>
             </div>
+
+            {/* ── Internal Cross-KTX Transfers Strip (separated from real joiners/leavers) ── */}
+            {!flLoading && ((summary?.tong_chuyen_noi_bo ?? 0) > 0 || (summary?.tong_chuyen_vao ?? 0) > 0 || (summary?.tong_chuyen_ra ?? 0) > 0) && (
+              <div className="rounded-xl border border-bdr bg-surf px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ArrowRightLeft size={14} className="text-lnk shrink-0" />
+                  <span className="font-bold text-tx">Điều chuyển liên KTX nội bộ:</span>
+                  {flFilter.ktx ? (
+                    <span className="text-mu font-tabular">
+                      Chuyển đến{' '}
+                      <strong className="text-ok font-mono">+{summary?.tong_chuyen_vao ?? 0}</strong>
+                      {' · '}
+                      Chuyển đi{' '}
+                      <strong className="text-wn font-mono">-{summary?.tong_chuyen_ra ?? 0}</strong>
+                    </span>
+                  ) : (
+                    <span className="text-mu font-tabular">
+                      <strong className="text-tx font-mono">{summary?.tong_chuyen_noi_bo ?? 0}</strong> lượt luân chuyển giữa các khu KTX
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] text-mu">
+                  {flFilter.ktx
+                    ? 'Tách riêng khỏi Tăng mới / Nghỉ việc thực tế'
+                    : 'Biến động ròng toàn hệ thống = 0 (không tính trùng vào Tăng/Giảm thực tế)'}
+                </span>
+              </div>
+            )}
 
             {/* ── Charts: Green (Tăng) vs Orange (Giảm) ── */}
             {flLoading ? (

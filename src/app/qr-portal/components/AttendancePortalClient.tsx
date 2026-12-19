@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
+import { useOperations } from '@/context/OperationsContext';
 import { getVNDateString } from '@/lib/vnDate';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { fetchFacilitiesList, FacilityItem, extractRoomNumber } from '@/lib/facilityCapacity';
@@ -204,8 +205,12 @@ export default function AttendancePortalClient() {
   const [deletingSession, setDeletingSession] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
+  const { selectedKtxScope } = useOperations();
+
   // Free-text zone fields (feature 2)
-  const [zoneKtx, setZoneKtx] = useState('');
+  const [zoneKtx, setZoneKtx] = useState(() =>
+    selectedKtxScope && selectedKtxScope !== 'all' ? selectedKtxScope : ''
+  );
   const [zoneDay, setZoneDay] = useState('');
   const [zonePhong, setZonePhong] = useState('');
 
@@ -221,13 +226,29 @@ export default function AttendancePortalClient() {
   const [absenceAlerts, setAbsenceAlerts] = useState<AbsenceAlert[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
   const [absenceThreshold, setAbsenceThreshold] = useState(3);
-  const [alertKtxFilter, setAlertKtxFilter] = useState('');
+  const [alertKtxFilter, setAlertKtxFilter] = useState(() =>
+    selectedKtxScope && selectedKtxScope !== 'all' ? selectedKtxScope : ''
+  );
 
   const [filterStatus, setFilterStatus] = useState<'all' | 'present' | 'absent' | 'excused'>('all');
-  const [filterKtx, setFilterKtx] = useState<string>('all');
+  const [filterKtx, setFilterKtx] = useState<string>(() =>
+    selectedKtxScope && selectedKtxScope !== 'all' ? selectedKtxScope : 'all'
+  );
   const [filterDay, setFilterDay] = useState<string>('all');
   const [filterPhong, setFilterPhong] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Sync QR attendance portal filters & zone selector with GlobalTopBar KTX scope
+  useEffect(() => {
+    const isSingle = Boolean(selectedKtxScope && selectedKtxScope !== 'all');
+    setZoneKtx(isSingle ? selectedKtxScope : '');
+    setZoneDay('');
+    setZonePhong('');
+    setFilterKtx(isSingle ? selectedKtxScope : 'all');
+    setFilterDay('all');
+    setFilterPhong('all');
+    setAlertKtxFilter(isSingle ? selectedKtxScope : '');
+  }, [selectedKtxScope]);
 
   // Edit record status/note
   const [editingId, setEditingId] = useState<string | null>(null);

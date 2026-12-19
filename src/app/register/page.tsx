@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useKtxStructure, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
+import { fetchKtxZones, resolveCanonicalKtxName } from '@/lib/ktxZones';
 import {
   fetchWorkerHierarchy,
   fetchRoomBedAvailability,
@@ -185,6 +186,14 @@ export default function RegisterPage() {
       }
     }
     let active = true;
+    fetchKtxZones(false).then(zones => {
+      if (!active) return;
+      setForm(prev => {
+        if (!prev.ktx) return prev;
+        const resolved = resolveCanonicalKtxName(prev.ktx, zones);
+        return resolved && resolved !== prev.ktx ? { ...prev, ktx: resolved } : prev;
+      });
+    }).catch(() => {});
     fetchWorkerHierarchy(true).then(data => {
       if (!active) return;
       if (data) {
@@ -531,7 +540,7 @@ export default function RegisterPage() {
         tieu_doan: form.tieu_doan.trim(),
         to_truong: form.to_truong.trim(),
         sdt_to_truong: form.sdt_to_truong.trim(),
-        ktx: form.ktx.trim(),
+        ktx: resolveCanonicalKtxName(form.ktx.trim()) || form.ktx.trim(),
         day: form.day.trim(),
         phong_so: form.phong_so.trim(),
         giuong: form.giuong.trim(),

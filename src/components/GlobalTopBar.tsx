@@ -31,7 +31,7 @@ import { useWorkspace } from '@/context/WorkspaceContext';
 import { getUniqueKTX, compareKtxNames } from '@/data/workers';
 import { getAccessibleKtxNames, normKtxText } from '@/lib/blockScope';
 import { useKtxStructure } from '@/lib/ktxStructure';
-import { resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
+import { getKtxAccentToken, resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
 import NotificationCenter from '@/components/NotificationCenter';
 
@@ -169,6 +169,25 @@ export default function GlobalTopBar() {
         ? 'all'
         : selectedKtxScope;
 
+  const activeZoneMeta = useMemo(
+    () => (effectiveScope !== 'all' ? resolveKtxZoneMeta(effectiveScope, ktxZones) : null),
+    [effectiveScope, ktxZones]
+  );
+  const activeZoneAccent = activeZoneMeta ? getKtxAccentToken(activeZoneMeta.accent_color) : null;
+
+  // Keep browser tab title synchronized with active campus scope & route
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (activeZoneMeta) {
+      document.title = `[${activeZoneMeta.code}] ${activeZoneMeta.name} — ${routeMeta.title}`;
+    } else if (ktxOptions.length > 1) {
+      document.title = `Hợp nhất (${ktxOptions.length} KTX) — ${routeMeta.title}`;
+    } else {
+      const primary = ktxOptions[0] || 'Hệ Thống Ký Túc Xá';
+      document.title = `${primary} — ${routeMeta.title}`;
+    }
+  }, [activeZoneMeta, ktxOptions, routeMeta.title]);
+
   if (!currentUser) return null;
 
   const inlinePins = pinnedItems.slice(0, 2);
@@ -187,37 +206,55 @@ export default function GlobalTopBar() {
         </nav>
 
         {!isTechnician && ktxOptions.length > 0 && (
-          <div className="relative flex items-center shrink-0 pl-3 border-l border-bdr">
-            <Building2 size={13} className="text-lnk absolute left-5 pointer-events-none" />
-            {isSingleCampusLocked ? (
-              <span
-                title={`Tài khoản được phân quyền chuyên trách tại ${ktxOptions[0]}`}
-                className="pl-7 pr-3 py-1 rounded-lg bg-surf border border-bdr2 text-xs font-semibold text-tx max-w-[230px] truncate"
-              >
-                [{resolveKtxZoneMeta(ktxOptions[0], ktxZones).code}] {ktxOptions[0]}
-              </span>
-            ) : (
-              <>
-                <select
-                  value={effectiveScope}
-                  onChange={e => setSelectedKtxScope(e.target.value)}
-                  aria-label="Phạm vi KTX toàn hệ thống"
-                  className="pl-7 pr-7 py-1 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx appearance-none cursor-pointer focus:outline-none focus:border-pri2 transition-colors max-w-[235px] truncate"
+          <div className="relative flex items-center gap-2 shrink-0 pl-3 border-l border-bdr">
+            <div className="relative flex items-center">
+              {activeZoneAccent ? (
+                <span
+                  aria-hidden="true"
+                  className={`w-2 h-2 rounded-full absolute left-2.5 pointer-events-none ${activeZoneAccent.dotClass}`}
+                />
+              ) : (
+                <Building2 size={13} className="text-lnk absolute left-2.5 pointer-events-none" />
+              )}
+              {isSingleCampusLocked ? (
+                <span
+                  title={`Tài khoản được phân quyền chuyên trách tại ${ktxOptions[0]}`}
+                  className={`pl-6 pr-3 py-1 rounded-lg bg-surf border text-xs font-semibold text-tx max-w-[230px] truncate ${
+                    activeZoneAccent ? activeZoneAccent.borderClass : 'border-bdr2'
+                  }`}
                 >
-                  {ktxOptions.length > 1 && (
-                    <option value="all">Tất cả KTX ({ktxOptions.length} khu)</option>
-                  )}
-                  {ktxOptions.map(k => {
-                    const meta = resolveKtxZoneMeta(k, ktxZones);
-                    return (
-                      <option key={k} value={k}>
-                        [{meta.code}] {k}
-                      </option>
-                    );
-                  })}
-                </select>
-                <ChevronDown size={13} className="text-mu absolute right-2 pointer-events-none" />
-              </>
+                  [{resolveKtxZoneMeta(ktxOptions[0], ktxZones).code}] {ktxOptions[0]}
+                </span>
+              ) : (
+                <>
+                  <select
+                    value={effectiveScope}
+                    onChange={e => setSelectedKtxScope(e.target.value)}
+                    aria-label="Phạm vi KTX toàn hệ thống"
+                    className={`pl-6 pr-7 py-1 rounded-lg bg-surf hover:bg-act border text-xs font-semibold text-tx appearance-none cursor-pointer focus:outline-none focus:border-pri2 transition-colors max-w-[235px] truncate ${
+                      activeZoneAccent ? activeZoneAccent.borderClass : 'border-bdr2'
+                    }`}
+                  >
+                    {ktxOptions.length > 1 && (
+                      <option value="all">Tất cả KTX ({ktxOptions.length} khu)</option>
+                    )}
+                    {ktxOptions.map(k => {
+                      const meta = resolveKtxZoneMeta(k, ktxZones);
+                      return (
+                        <option key={k} value={k}>
+                          [{meta.code}] {k}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <ChevronDown size={13} className="text-mu absolute right-2 pointer-events-none" />
+                </>
+              )}
+            </div>
+            {effectiveScope === 'all' && ktxOptions.length > 1 && (
+              <span className="hidden xl:inline text-[11px] font-medium text-mu whitespace-nowrap">
+                Hợp nhất · <strong className="font-mono tabular-nums text-tx">{ktxOptions.length}</strong> khu
+              </span>
             )}
           </div>
         )}

@@ -70,7 +70,7 @@ export interface CampusLandmarkConfig {
   rotationDeg?: number;
 }
 
-export interface CampusBlueprintConfig {
+export interface CampusBlueprintBase {
   mode: 'vincons' | 'blueprint';
   /** KTX lán trại 1 tầng cố định */
   defaultFloors: 1;
@@ -84,6 +84,11 @@ export interface CampusBlueprintConfig {
   landmarks: CampusLandmarkConfig[];
 }
 
+export interface CampusBlueprintConfig extends CampusBlueprintBase {
+  /** Cấu hình sa bàn 3D tách biệt theo từng Khu KTX (không ghi đè chéo giữa các khu) */
+  blueprintsByZone?: Record<string, CampusBlueprintBase>;
+}
+
 export const CAMPUS_BLUEPRINT_CONFIG: CampusBlueprintConfig = {
   mode: 'vincons',
   defaultFloors: 1,
@@ -91,6 +96,7 @@ export const CAMPUS_BLUEPRINT_CONFIG: CampusBlueprintConfig = {
   buildings: [],
   functionalZones: [],
   landmarks: [],
+  blueprintsByZone: {},
 };
 
 const LOCAL_STORAGE_KEY = 'ktx_3d_blueprint_config_v2';
@@ -100,9 +106,18 @@ const REMOTE_SENTINEL = {
   phong_so: 'config_v2',
 };
 
-export function sanitizeBlueprintConfig(raw: unknown): CampusBlueprintConfig {
-  if (!raw || typeof raw !== 'object') return { ...CAMPUS_BLUEPRINT_CONFIG };
-  const obj = raw as Partial<CampusBlueprintConfig>;
+function sanitizeBaseBlueprint(raw: unknown): CampusBlueprintBase {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      mode: 'vincons',
+      defaultFloors: 1,
+      ktxZones: [],
+      buildings: [],
+      functionalZones: [],
+      landmarks: [],
+    };
+  }
+  const obj = raw as Partial<CampusBlueprintBase>;
   const mode: 'vincons' | 'blueprint' = obj.mode === 'blueprint' ? 'blueprint' : 'vincons';
   const defaultFloors: 1 = 1;
   const buildings: BuildingBlueprintOverride[] = Array.isArray(obj.buildings)
@@ -168,6 +183,112 @@ export function sanitizeBlueprintConfig(raw: unknown): CampusBlueprintConfig {
     : [];
 
   return { mode, defaultFloors, ktxZones, buildings, functionalZones, landmarks };
+}
+
+export function sanitizeBlueprintConfig(raw: unknown): CampusBlueprintConfig {
+  if (!raw || typeof raw !== 'object') return { ...CAMPUS_BLUEPRINT_CONFIG, blueprintsByZone: {} };
+  const base = sanitizeBaseBlueprint(raw);
+  const rawByZone = (raw as Partial<CampusBlueprintConfig>).blueprintsByZone;
+  const blueprintsByZone: Record<string, CampusBlueprintBase> = {};
+  if (rawByZone && typeof rawByZone === 'object' && !Array.isArray(rawByZone)) {
+    for (const [zoneKey, zoneVal] of Object.entries(rawByZone)) {
+      const trimmedKey = zoneKey.trim();
+      if (!trimmedKey || !zoneVal || typeof zoneVal !== 'object') continue;
+      blueprintsByZone[trimmedKey] = sanitizeBaseBlueprint(zoneVal);
+    }
+  }
+  return { ...base, blueprintsByZone };
+}
+
+/**
+ * Resolves the active 3D blueprint config for a specific KTX scope.
+ * - Consolidated ('all'): returns the root blueprint config.
+ * - Single KTX zone: returns its isolated entry in `blueprintsByZone[ktxScope]` if present,
+ *   otherwise falls back cleanly to legacy root customizations (for Vincons) or an empty
+ *   isolated parametric blueprint (for new campuses so landmarks/zones never leak across campuses).
+ */
+export function resolveZoneBlueprintConfig(
+  rootConfig: CampusBlueprintConfig,
+  ktxScope: string,
+  isVinconsDefault = false
+): CampusBlueprintConfig {
+  const scope = (ktxScope || 'all').trim();
+  if (!scope || scope.toLowerCase() === 'all') {
+    return rootConfig;
+  }
+
+  const byZone = rootConfig.blueprintsByZone || {};
+  const exactEntry = byZone[scope];
+  if (exactEntry) {
+    return { ...exactEntry };
+  }
+  const scopeLower = scope.toLowerCase();
+  const ciMatchKey = Object.keys(byZone).find(k => k.trim().toLowerCase() === scopeLower);
+  if (ciMatchKey && byZone[ciMatchKey]) {
+    return { ...byZone[ciMatchKey] };
+  }
+
+  const scopedBuildings = (rootConfig.buildings || []).filter(
+    b => b.ktx.trim().toLowerCase() === scopeLower
+  );
+  const scopedKtxZones = (rootConfig.ktxZones || []).filter(
+    z => z.ktx.trim().toLowerCase() === scopeLower
+  );
+
+  if (isVinconsDefault) {
+    return {
+      mode: rootConfig.mode,
+      defaultFloors: 1,
+      ktxZones: scopedKtxZones,
+      buildings: scopedBuildings,
+      functionalZones: rootConfig.functionalZones || [],
+      landmarks: rootConfig.landmarks || [],
+    };
+  }
+
+  return {
+    mode: scopedBuildings.some(b => b.useCustomPos) ? 'blueprint' : 'vincons',
+    defaultFloors: 1,
+    ktxZones: scopedKtxZones,
+    buildings: scopedBuildings,
+    functionalZones: [],
+    landmarks: [],
+  };
+}
+
+/**
+ * Merges edits for a single KTX zone back into the root persisted blueprint payload
+ * without overwriting or mutating any other KTX campus's 3D layout.
+ */
+export function mergeZoneBlueprintConfig(
+  rootConfig: CampusBlueprintConfig,
+  ktxScope: string,
+  nextZoneConfig: CampusBlueprintConfig
+): CampusBlueprintConfig {
+  const scope = (ktxScope || 'all').trim();
+  const cleanZone = sanitizeBaseBlueprint(nextZoneConfig);
+  const existingByZone = { ...(rootConfig.blueprintsByZone || {}) };
+
+  if (!scope || scope.toLowerCase() === 'all') {
+    return {
+      ...cleanZone,
+      blueprintsByZone: existingByZone,
+    };
+  }
+
+  // Remove any case-variant duplicate key before writing canonical scope key
+  const scopeLower = scope.toLowerCase();
+  for (const key of Object.keys(existingByZone)) {
+    if (key.trim().toLowerCase() === scopeLower && key !== scope) {
+      delete existingByZone[key];
+    }
+  }
+  existingByZone[scope] = cleanZone;
+
+  return {
+    ...rootConfig,
+    blueprintsByZone: existingByZone,
+  };
 }
 
 export function loadLocalBlueprintConfig(): CampusBlueprintConfig {

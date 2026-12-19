@@ -15,6 +15,17 @@ export interface FluctuationPerson {
   direction: 'in' | 'out';
 }
 
+export interface FluctuationTransferEvent {
+  id: string;
+  ho_va_ten: string;
+  ma_nv: string;
+  from_ktx: string;
+  to_ktx: string;
+  timestamp: string;
+  time_vn: string;
+  ngay: string;
+}
+
 export interface DailyFluctuation {
   ngay: string; // YYYY-MM-DD (Asia/Ho_Chi_Minh)
   so_tang: number;
@@ -22,6 +33,11 @@ export interface DailyFluctuation {
   bien_dong_rong: number;
   entries: FluctuationPerson[];
   exits: FluctuationPerson[];
+  /** Điều chuyển nội bộ liên KTX (tách riêng, không gộp vào Tăng mới / Giảm nghỉ việc) */
+  chuyen_vao?: number;
+  chuyen_ra?: number;
+  transfers_in?: FluctuationTransferEvent[];
+  transfers_out?: FluctuationTransferEvent[];
 }
 
 export interface FluctuationSummary {
@@ -29,6 +45,9 @@ export interface FluctuationSummary {
   tong_giam: number;
   bien_dong_rong: number;
   so_ngay_co_bien_dong: number;
+  tong_chuyen_vao?: number;
+  tong_chuyen_ra?: number;
+  tong_chuyen_noi_bo?: number;
 }
 
 export interface FluctuationFilterParams {
@@ -478,12 +497,78 @@ export interface RawEntryLogRow {
   entered_at?: string | null;
 }
 
+export interface RawCrossKtxTransferRow {
+  id: string;
+  timestamp?: string | null;
+  details?: string | null;
+}
+
+function parseCrossKtxTransferAuditRow(row: RawCrossKtxTransferRow): FluctuationTransferEvent | null {
+  const ts = (row.timestamp || '').trim();
+  const details = (row.details || '').trim();
+  if (!ts || !details) return null;
+  const ngay = getVNDateString(ts);
+  if (!ngay) return null;
+
+  // Format 1: JSON payload from BedTransferModal
+  if (details.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(details) as {
+        ma_nv?: string;
+        ho_va_ten?: string;
+        from?: { ktx?: string };
+        to?: { ktx?: string };
+        at?: string;
+      };
+      const fromKtx = (parsed.from?.ktx || '').trim();
+      const toKtx = (parsed.to?.ktx || '').trim();
+      if (!fromKtx || !toKtx || fromKtx.toLowerCase() === toKtx.toLowerCase()) return null;
+      const effectiveTs = parsed.at || ts;
+      return {
+        id: row.id,
+        ho_va_ten: (parsed.ho_va_ten || '').trim() || 'Chưa rõ tên',
+        ma_nv: (parsed.ma_nv || '').trim() || '—',
+        from_ktx: fromKtx,
+        to_ktx: toKtx,
+        timestamp: effectiveTs,
+        time_vn: getVNTimeString(effectiveTs),
+        ngay: getVNDateString(effectiveTs) || ngay,
+      };
+    } catch {
+      // fall through to text parser
+    }
+  }
+
+  // Format 2: Text payload from GlobalInspectorDrawer
+  // Example: "Ngăn kéo 360° (Liên KTX): Nguyễn Văn A (KTX PVT · Dãy 1 · P.101 → KTX Hóc Môn · Dãy 2 · P.201)"
+  const textMatch = details.match(/:\s*([^(]+?)\s*\(([^→]+?)\s*→\s*([^)]+)\)/);
+  if (textMatch) {
+    const hoVaTen = textMatch[1].trim();
+    const fromKtx = textMatch[2].split('·')[0].trim();
+    const toKtx = textMatch[3].split('·')[0].trim();
+    if (fromKtx && toKtx && fromKtx !== 'Chưa xếp' && fromKtx.toLowerCase() !== toKtx.toLowerCase()) {
+      return {
+        id: row.id,
+        ho_va_ten: hoVaTen || 'Chưa rõ tên',
+        ma_nv: '—',
+        from_ktx: fromKtx,
+        to_ktx: toKtx,
+        timestamp: ts,
+        time_vn: getVNTimeString(ts),
+        ngay,
+      };
+    }
+  }
+  return null;
+}
+
 export function aggregateWorkerFluctuation(
   workerRows: RawWorkerRow[],
   deletionLogRows: RawDeletionLogRow[],
   preservedEntries: PreservedWorkerEntry[],
   filters: FluctuationFilterParams,
-  entryLogRows: RawEntryLogRow[] = []
+  entryLogRows: RawEntryLogRow[] = [],
+  transferAuditRows: RawCrossKtxTransferRow[] = []
 ): FluctuationReportResult {
   const filterKtx = (filters.ktx || '').trim();
   const filterDay = (filters.day || '').trim();
@@ -544,6 +629,10 @@ export function aggregateWorkerFluctuation(
         bien_dong_rong: 0,
         entries: [],
         exits: [],
+        chuyen_vao: 0,
+        chuyen_ra: 0,
+        transfers_in: [],
+        transfers_out: [],
       };
       dayMap.set(ngay, bucket);
     }
@@ -557,6 +646,10 @@ export function aggregateWorkerFluctuation(
     bien_dong_rong: 0,
     entries: [],
     exits: [],
+    chuyen_vao: 0,
+    chuyen_ra: 0,
+    transfers_in: [],
+    transfers_out: [],
   };
 
   const seenEntryWorkerIds = new Set<string>();
@@ -692,6 +785,55 @@ export function aggregateWorkerFluctuation(
     );
   }
 
+  // 5. Internal Cross-KTX Transfers (kept separate from real joiners/leavers; net 0 system-wide)
+  let tong_chuyen_noi_bo = 0;
+  const seenTransferIds = new Set<string>();
+  const filterKtxLower = filterKtx.toLowerCase();
+  for (const rawTransfer of transferAuditRows) {
+    if (!rawTransfer?.id || seenTransferIds.has(rawTransfer.id)) continue;
+    seenTransferIds.add(rawTransfer.id);
+    const evt = parseCrossKtxTransferAuditRow(rawTransfer);
+    if (!evt) continue;
+    collectMeta(evt.from_ktx, '');
+    collectMeta(evt.to_ktx, '');
+    if (!passesBaseline(evt.ngay) || !passesCutoff(evt.timestamp)) continue;
+
+    const isIn = !filterKtx || evt.to_ktx.trim().toLowerCase() === filterKtxLower;
+    const isOut = !filterKtx || evt.from_ktx.trim().toLowerCase() === filterKtxLower;
+
+    if (evt.ngay === todayVN) {
+      if (filterKtx) {
+        if (isIn) {
+          todayBucket.chuyen_vao = (todayBucket.chuyen_vao || 0) + 1;
+          todayBucket.transfers_in?.push(evt);
+        }
+        if (isOut) {
+          todayBucket.chuyen_ra = (todayBucket.chuyen_ra || 0) + 1;
+          todayBucket.transfers_out?.push(evt);
+        }
+      }
+    }
+
+    if (inDateRange(evt.ngay)) {
+      if (!filterKtx) {
+        tong_chuyen_noi_bo += 1;
+        const bucket = ensureDay(evt.ngay);
+        bucket.transfers_in?.push(evt);
+      } else {
+        if (isIn) {
+          const bucket = ensureDay(evt.ngay);
+          bucket.chuyen_vao = (bucket.chuyen_vao || 0) + 1;
+          bucket.transfers_in?.push(evt);
+        }
+        if (isOut) {
+          const bucket = ensureDay(evt.ngay);
+          bucket.chuyen_ra = (bucket.chuyen_ra || 0) + 1;
+          bucket.transfers_out?.push(evt);
+        }
+      }
+    }
+  }
+
   // Finalize net calculations & sorting
   todayBucket.bien_dong_rong = todayBucket.so_tang - todayBucket.so_giam;
   todayBucket.entries.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
@@ -710,11 +852,15 @@ export function aggregateWorkerFluctuation(
 
   let tong_tang = 0;
   let tong_giam = 0;
+  let tong_chuyen_vao = 0;
+  let tong_chuyen_ra = 0;
   let so_ngay_co_bien_dong = 0;
   for (const d of daily) {
     tong_tang += d.so_tang;
     tong_giam += d.so_giam;
-    if (d.so_tang > 0 || d.so_giam > 0) {
+    tong_chuyen_vao += d.chuyen_vao || 0;
+    tong_chuyen_ra += d.chuyen_ra || 0;
+    if (d.so_tang > 0 || d.so_giam > 0 || (d.chuyen_vao || 0) > 0 || (d.chuyen_ra || 0) > 0) {
       so_ngay_co_bien_dong += 1;
     }
   }
@@ -726,6 +872,9 @@ export function aggregateWorkerFluctuation(
       tong_giam,
       bien_dong_rong: tong_tang - tong_giam,
       so_ngay_co_bien_dong,
+      tong_chuyen_vao,
+      tong_chuyen_ra,
+      tong_chuyen_noi_bo: filterKtx ? tong_chuyen_vao + tong_chuyen_ra : tong_chuyen_noi_bo,
     },
     today: todayBucket,
     availableKtx: Array.from(ktxSet).sort(compareKtxNames),
@@ -842,6 +991,38 @@ async function fetchEntryLogsInRange(
   }
 }
 
+async function fetchCrossKtxTransferLogsInRange(
+  dateFrom?: string,
+  dateTo?: string
+): Promise<RawCrossKtxTransferRow[]> {
+  try {
+    const supabase = createClient();
+    const todayVN = getVNDateString();
+    const effectiveFrom = dateFrom && dateFrom > todayVN ? todayVN : dateFrom;
+    const effectiveTo = dateTo && dateTo < todayVN ? todayVN : dateTo;
+
+    let query = supabase
+      .from('audit_logs')
+      .select('id, timestamp, details')
+      .eq('action', 'CROSS_KTX_TRANSFER')
+      .order('timestamp', { ascending: false })
+      .limit(2000);
+
+    if (effectiveFrom) {
+      query = query.gte('timestamp', vnDateStartToUTCISO(effectiveFrom));
+    }
+    if (effectiveTo) {
+      query = query.lte('timestamp', vnDateEndToUTCISO(effectiveTo));
+    }
+
+    const { data, error } = await query;
+    if (error || !Array.isArray(data)) return [];
+    return data as RawCrossKtxTransferRow[];
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchWorkerFluctuationReport(
   filters: FluctuationFilterParams
 ): Promise<FluctuationReportResult> {
@@ -856,12 +1037,13 @@ export async function fetchWorkerFluctuationReport(
       ? resolvedBaseline
       : filters.dateFrom;
 
-  const [workerRows, deletionLogRows, entryLogRows] = await Promise.all([
+  const [workerRows, deletionLogRows, entryLogRows, transferAuditRows] = await Promise.all([
     filters.preloadedWorkerRows
       ? Promise.resolve(filters.preloadedWorkerRows)
       : fetchAllWorkerEntries(),
     fetchDeletionLogsInRange(queryFrom, filters.dateTo),
     fetchEntryLogsInRange(queryFrom, filters.dateTo),
+    fetchCrossKtxTransferLogsInRange(queryFrom, filters.dateTo),
   ]);
 
   const preservedEntries = loadPreservedWorkerEntries();
@@ -873,6 +1055,7 @@ export async function fetchWorkerFluctuationReport(
       ...filters,
       baselineDate: resolvedBaseline,
     },
-    entryLogRows
+    entryLogRows,
+    transferAuditRows
   );
 }

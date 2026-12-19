@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { useKtxStructure, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
+import { fetchKtxZones, resolveCanonicalKtxName } from '@/lib/ktxZones';
 import { fetchWorkerHierarchy, naturalCompare } from '@/lib/workerHierarchy';
 import { getVNDateString } from '@/lib/vnDate';
 import { extractRoomNumber, formatRoomDisplay } from '@/lib/facilityCapacity';
@@ -191,6 +192,15 @@ export default function CheckoutPage() {
     let active = true;
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     checkoutLog('info', 'initHierarchy:start', { ktxNamesFromHook: ktxNames.length });
+
+    fetchKtxZones(false).then(zones => {
+      if (!active) return;
+      setForm(prev => {
+        if (!prev.ktx) return prev;
+        const resolved = resolveCanonicalKtxName(prev.ktx, zones);
+        return resolved && resolved !== prev.ktx ? { ...prev, ktx: resolved } : prev;
+      });
+    }).catch(() => {});
 
     fetchWorkerHierarchy(false).then(data => {
       const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
@@ -734,7 +744,7 @@ export default function CheckoutPage() {
     const tSubmit = typeof performance !== 'undefined' ? performance.now() : Date.now();
     setSubmitting(true);
     try {
-      const normKtx = normalizeKtxLabel(form.ktx.trim());
+      const normKtx = resolveCanonicalKtxName(normalizeKtxLabel(form.ktx.trim())) || normalizeKtxLabel(form.ktx.trim());
       const normDay = normalizeDayLabel(form.day.trim());
       const codeOrCccd = form.ma_nv_or_cccd.trim();
       const isDigitsOnly = /^\d{9,12}$/.test(codeOrCccd);

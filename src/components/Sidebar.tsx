@@ -14,7 +14,7 @@ import { useWorkspace } from '@/context/WorkspaceContext';
 import { getUniqueKTX, compareKtxNames } from '@/data/workers';
 import { getAccessibleKtxNames, normKtxText } from '@/lib/blockScope';
 import { useKtxStructure } from '@/lib/ktxStructure';
-import { resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
+import { getKtxAccentToken, resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
 import { isActiveResident, isAllKtxScope, matchesKtxScope } from '@/lib/operationalTruth';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
@@ -289,14 +289,20 @@ export default function Sidebar() {
         ? 'all'
         : selectedKtxScope;
 
+  const activeZoneMeta = React.useMemo(
+    () => (!isAllKtxScope(effectiveKtxScope) ? resolveKtxZoneMeta(effectiveKtxScope, ktxZones) : null),
+    [effectiveKtxScope, ktxZones]
+  );
+  const activeZoneAccent = activeZoneMeta ? getKtxAccentToken(activeZoneMeta.accent_color) : null;
+
   const brandSubtitle = React.useMemo(() => {
     if (!isAllKtxScope(effectiveKtxScope)) {
       return effectiveKtxScope.replace(/^ktx\s*/i, '').toUpperCase();
     }
     if (ktxOptions.length > 1) {
-      return `MULTI-KTX · ${ktxOptions.length} KHU`;
+      return `HỢP NHẤT · ${ktxOptions.length} KHU`;
     }
-    return (ktxOptions[0] || 'PHƯỚC VĨNH TÂY').replace(/^ktx\s*/i, '').toUpperCase();
+    return (ktxOptions[0] || 'HỆ THỐNG KTX').replace(/^ktx\s*/i, '').toUpperCase();
   }, [effectiveKtxScope, ktxOptions]);
 
   // Single Source of Truth: always use KTX-scoped counts on sidebar badges
@@ -382,7 +388,14 @@ export default function Sidebar() {
           {!collapsed && (
             <div className="min-w-0">
               <span className="font-extrabold text-sm text-tx tracking-tight block leading-tight">KÝ TÚC XÁ</span>
-              <span className="text-[11px] text-lnk font-semibold tracking-wider truncate block">{brandSubtitle}</span>
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider truncate mt-0.5">
+                {activeZoneAccent && (
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeZoneAccent.dotClass}`} aria-hidden="true" />
+                )}
+                <span className={activeZoneAccent ? activeZoneAccent.textClass : 'text-lnk'}>
+                  {brandSubtitle}
+                </span>
+              </span>
             </div>
           )}
         </div>
@@ -513,12 +526,18 @@ export default function Sidebar() {
               <button
                 type="button"
                 onClick={() => setMobileKtxOpen(true)}
-                className="flex items-center gap-1.5 min-h-[40px] max-w-[185px] px-2.5 rounded-xl bg-surf border border-bdr2 hover:bg-act active:scale-[0.98] transition-all min-w-0 cursor-pointer"
+                className={`flex items-center gap-1.5 min-h-[40px] max-w-[185px] px-2.5 rounded-xl bg-surf border hover:bg-act active:scale-[0.98] transition-all min-w-0 cursor-pointer ${
+                  activeZoneAccent ? activeZoneAccent.borderClass : 'border-bdr2'
+                }`}
                 aria-label="Chọn phạm vi KTX toàn cục"
               >
-                <Building2 size={15} className="text-lnk shrink-0" />
+                {activeZoneAccent ? (
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${activeZoneAccent.dotClass}`} aria-hidden="true" />
+                ) : (
+                  <Building2 size={15} className="text-lnk shrink-0" />
+                )}
                 <span className="text-xs font-bold text-tx truncate">
-                  {effectiveKtxScope === 'all' ? 'Tất cả KTX' : effectiveKtxScope}
+                  {effectiveKtxScope === 'all' ? `Hợp nhất (${ktxOptions.length})` : effectiveKtxScope}
                 </span>
                 <ChevronDown size={13} className="text-mu shrink-0" />
               </button>
@@ -526,7 +545,7 @@ export default function Sidebar() {
               <div className="flex items-center gap-2 min-w-0 pl-0.5">
                 <CraftIconBadge icon={Building2} tone="blue" size="xs" interactive={false} />
                 <span className="font-extrabold text-xs text-tx tracking-tight truncate">
-                  KTX PVT
+                  {activeZoneMeta ? activeZoneMeta.code : 'KTX'}
                 </span>
               </div>
             )}
@@ -666,16 +685,15 @@ export default function Sidebar() {
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center shrink-0 text-[10px] font-extrabold font-mono text-lnk">
+                      <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center gap-1 shrink-0 text-[10px] font-extrabold font-mono text-tx">
+                        <span className={`w-1.5 h-1.5 rounded-full ${getKtxAccentToken(zoneMeta.accent_color).dotClass}`} />
                         {zoneMeta.code}
                       </span>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <p className="text-sm font-bold text-tx truncate">{ktx}</p>
                           {zoneMeta.status === 'onboarding' && (
-                            <span className="px-1.5 py-0.5 rounded bg-wn/15 text-wn text-[9px] font-bold">
-                              Setup
-                            </span>
+                            <span className="text-wn text-[10px] font-bold">· Setup</span>
                           )}
                         </div>
                         <p className="text-[11px] text-mu font-tabular">

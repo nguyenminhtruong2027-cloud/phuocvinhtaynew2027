@@ -37,6 +37,14 @@ import {
   type BedConsistencyScanResult,
 } from '@/lib/operationalTruth';
 import { daysSinceVN } from '@/lib/vnDate';
+import {
+  generateZoneCode,
+  mergeKtxZonesAtomic,
+  pickDefaultAccentForIndex,
+  upsertKtxZone,
+  useKtxZones,
+} from '@/lib/ktxZones';
+import type { FacilityItem } from '@/lib/facilityCapacity';
 
 export default function SystemIntegrityModal() {
   const router = useRouter();
@@ -53,12 +61,21 @@ export default function SystemIntegrityModal() {
   } = useOperations();
   const { openWorker360, openRoom360 } = useWorkspace();
 
+  const { zones: ktxZones, refresh: refreshKtxZones } = useKtxZones();
+
   const [capacities, setCapacities] = useState<RoomCapacityMap>({});
+  const [allFacilities, setAllFacilities] = useState<FacilityItem[]>([]);
   const [bedScan, setBedScan] = useState<BedConsistencyScanResult | null>(null);
+  const [staleProfileBlocks, setStaleProfileBlocks] = useState<
+    Array<{ id: string; name: string; email: string; invalidKtxNames: string[] }>
+  >([]);
   const [scanning, setScanning] = useState(false);
   const [fixingAll, setFixingAll] = useState(false);
   const [fixingBeds, setFixingBeds] = useState(false);
   const [fixingAddresses, setFixingAddresses] = useState(false);
+  const [fixingLookupKeys, setFixingLookupKeys] = useState(false);
+  const [actingOrphanKtx, setActingOrphanKtx] = useState<string | null>(null);
+  const [mergeTargetByOrphan, setMergeTargetByOrphan] = useState<Record<string, string>>({});
   const [markingTamTruId, setMarkingTamTruId] = useState<string | null>(null);
   const [lastFixSummary, setLastFixSummary] = useState<string | null>(null);
 
@@ -77,24 +94,162 @@ export default function SystemIntegrityModal() {
     [workers, selectedKtxScope, policy, capacities, isAdmin, canWriteBlock]
   );
 
+  // ── Multi-KTX Integrity Analysis (always evaluates cross-campus consistency) ──
+  const multiKtxAudit = useMemo(() => {
+    const activeAll = workers.filter(w => {
+      if (w.ngayRaKTX && w.ngayRaKTX.trim() !== '') return false;
+      if (w.ghiChu?.includes('[Đã Check-out') || w.ghiChu?.includes('[CHECKOUT]')) return false;
+      return true;
+    });
+
+    // 1. Active workers with same CCCD or MaNV across 2+ distinct KTX campuses
+    const byCccd = new Map<string, typeof activeAll>();
+    const byMaNv = new Map<string, typeof activeAll>();
+    for (const w of activeAll) {
+      const cccd = (w.cccd || '').replace(/\D+/g, '');
+      if (cccd.length >= 9) {
+        const list = byCccd.get(cccd) || [];
+        list.push(w);
+        byCccd.set(cccd, list);
+      }
+      const ma = (w.maNV || '').trim().toUpperCase();
+      if (ma && !ma.startsWith('CHỜ')) {
+        const list = byMaNv.get(ma) || [];
+        list.push(w);
+        byMaNv.set(ma, list);
+      }
+    }
+    const crossCampusDupes: Array<{
+      id: string;
+      kind: 'CCCD' | 'Mã NV';
+      key: string;
+      campuses: string[];
+      workers: typeof activeAll;
+    }> = [];
+    const seenCrossIds = new Set<string>();
+    byCccd.forEach((list, key) => {
+      const campuses = Array.from(new Set(list.map(w => (w.ktx || '').trim()).filter(Boolean)));
+      if (campuses.length >= 2) {
+        const sig = list.map(w => w.id).sort().join('|');
+        seenCrossIds.add(sig);
+        crossCampusDupes.push({ id: `cccd:${key}`, kind: 'CCCD', key, campuses, workers: list });
+      }
+    });
+    byMaNv.forEach((list, key) => {
+      const campuses = Array.from(new Set(list.map(w => (w.ktx || '').trim()).filter(Boolean)));
+      if (campuses.length >= 2) {
+        const sig = list.map(w => w.id).sort().join('|');
+        if (!seenCrossIds.has(sig)) {
+          crossCampusDupes.push({ id: `manv:${key}`, kind: 'Mã NV', key, campuses, workers: list });
+        }
+      }
+    });
+
+    // 2. Unregistered / Orphan KTX names in workers or facilities (not present in ktx_zones)
+    const knownZoneLower = new Set<string>();
+    ktxZones.forEach(z => {
+      if (z.name?.trim()) knownZoneLower.add(z.name.trim().toLowerCase());
+    });
+    const orphanMap = new Map<string, { name: string; workers: number; rooms: number }>();
+    for (const w of activeAll) {
+      const k = (w.ktx || '').trim();
+      if (!k || knownZoneLower.has(k.toLowerCase())) continue;
+      const existing = orphanMap.get(k.toLowerCase()) || { name: k, workers: 0, rooms: 0 };
+      existing.workers += 1;
+      orphanMap.set(k.toLowerCase(), existing);
+    }
+    for (const f of allFacilities) {
+      const k = (f.ktx || '').trim();
+      if (!k || k.toLowerCase().includes('tổng') || knownZoneLower.has(k.toLowerCase())) continue;
+      const existing = orphanMap.get(k.toLowerCase()) || { name: k, workers: 0, rooms: 0 };
+      existing.rooms += 1;
+      orphanMap.set(k.toLowerCase(), existing);
+    }
+    const unregisteredKtxList = Array.from(orphanMap.values()).sort(
+      (a, b) => b.workers + b.rooms - (a.workers + a.rooms)
+    );
+
+    // 3. Workers whose khoa_tra_cuu drifted from `${ktx}|${day}|${phongSo}`
+    const driftedLookupWorkers = activeAll.filter(w => {
+      const k = (w.ktx || '').trim();
+      const d = (w.day || '').trim();
+      const p = (w.phongSo || '').trim();
+      if (!k || !d || !p) return false;
+      const expected = `${k}|${d}|${p}`;
+      return (w.khoaTraCuu || '').trim() !== expected;
+    });
+
+    return {
+      crossCampusDupes,
+      unregisteredKtxList,
+      driftedLookupWorkers,
+    };
+  }, [workers, ktxZones, allFacilities]);
+
   const runFullScan = useCallback(async () => {
     setScanning(true);
     try {
-      const [facs, bedResult] = await Promise.all([
-        fetchFacilitiesList(false).catch(() => []),
+      const [facs, bedResult, profilesRes] = await Promise.all([
+        fetchFacilitiesList(false).catch(() => [] as FacilityItem[]),
         scanBedsConsistency(supabase, workers, selectedKtxScope).catch(err => {
           console.warn('[SystemIntegrityModal] scanBedsConsistency warning:', err);
           return null;
         }),
+        isAdmin
+          ? (async () => {
+              try {
+                const r = await supabase.rpc('get_all_profiles');
+                return r.error ? [] : ((r.data as any[]) || []);
+              } catch {
+                return [] as any[];
+              }
+            })()
+          : Promise.resolve([] as any[]),
       ]);
-      if (Array.isArray(facs) && facs.length > 0) {
-        setCapacities(buildRoomCapacityMapFromFacilities(facs));
+      if (Array.isArray(facs)) {
+        setAllFacilities(facs);
+        if (facs.length > 0) {
+          setCapacities(buildRoomCapacityMapFromFacilities(facs));
+        }
       }
       setBedScan(bedResult);
+
+      // 4. Stale profiles.assigned_blocks referencing unknown KTX names
+      const validKtxLower = new Set<string>();
+      ktxZones.forEach(z => {
+        if (z.name?.trim()) validKtxLower.add(z.name.trim().toLowerCase());
+      });
+      workers.forEach(w => {
+        if (w.ktx?.trim()) validKtxLower.add(w.ktx.trim().toLowerCase());
+      });
+      (facs || []).forEach((f: FacilityItem) => {
+        if (f.ktx?.trim()) validKtxLower.add(f.ktx.trim().toLowerCase());
+      });
+      const staleList: Array<{ id: string; name: string; email: string; invalidKtxNames: string[] }> = [];
+      for (const prof of profilesRes || []) {
+        const blocks: string[] = Array.isArray(prof?.assigned_blocks) ? prof.assigned_blocks : [];
+        const invalid = new Set<string>();
+        for (const entry of blocks) {
+          if (typeof entry !== 'string' || !entry.includes('::')) continue;
+          const prefix = entry.split('::')[0].trim();
+          if (prefix && !validKtxLower.has(prefix.toLowerCase())) {
+            invalid.add(prefix);
+          }
+        }
+        if (invalid.size > 0) {
+          staleList.push({
+            id: String(prof.id || ''),
+            name: String(prof.full_name || prof.email || 'Tài khoản'),
+            email: String(prof.email || ''),
+            invalidKtxNames: Array.from(invalid),
+          });
+        }
+      }
+      setStaleProfileBlocks(staleList);
     } finally {
       setScanning(false);
     }
-  }, [supabase, workers, selectedKtxScope]);
+  }, [supabase, workers, selectedKtxScope, isAdmin, ktxZones]);
 
   useEffect(() => {
     if (!integrityModalOpen) return;
@@ -127,8 +282,13 @@ export default function SystemIntegrityModal() {
     truth.duplicateCccdGroups.length + truth.duplicateMaNvGroups.length;
   const roomConflictCount =
     truth.overloadedRooms.length + truth.mixedGenderRooms.length;
+  const multiKtxIssueCount =
+    multiKtxAudit.crossCampusDupes.length +
+    multiKtxAudit.unregisteredKtxList.length +
+    multiKtxAudit.driftedLookupWorkers.length +
+    staleProfileBlocks.length;
   const totalIssues =
-    safeAutoFixCount + duplicateConflictCount + roomConflictCount;
+    safeAutoFixCount + duplicateConflictCount + roomConflictCount + multiKtxIssueCount;
 
   const handleFixBedsOnly = async () => {
     if (fixingBeds || fixingAll) return;
@@ -261,6 +421,85 @@ export default function SystemIntegrityModal() {
       toast.error(err instanceof Error ? err.message : 'Lỗi cập nhật tạm trú');
     } finally {
       setMarkingTamTruId(null);
+    }
+  };
+
+  const handleSyncDriftedLookupKeys = async () => {
+    if (fixingLookupKeys || multiKtxAudit.driftedLookupWorkers.length === 0) return;
+    setFixingLookupKeys(true);
+    try {
+      const list = multiKtxAudit.driftedLookupWorkers;
+      let updated = 0;
+      for (const w of list) {
+        const expected = `${(w.ktx || '').trim()}|${(w.day || '').trim()}|${(w.phongSo || '').trim()}`;
+        const { error } = await supabase
+          .from('workers')
+          .update({ khoa_tra_cuu: expected })
+          .eq('id', w.id);
+        if (!error) updated += 1;
+      }
+      addLog(
+        currentUser.email || 'system',
+        'UPDATE',
+        `Đồng bộ lại khóa tra cứu (khoa_tra_cuu) cho ${updated}/${list.length} công nhân`
+      );
+      toast.success(`Đã đồng bộ lại khóa tra cứu cho ${updated} hồ sơ công nhân.`);
+      await Promise.all([refreshWorkers(), refreshOperations()]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể đồng bộ khóa tra cứu.');
+    } finally {
+      setFixingLookupKeys(false);
+    }
+  };
+
+  const handleRegisterOrphanKtx = async (orphanName: string) => {
+    if (!isAdmin || actingOrphanKtx) return;
+    setActingOrphanKtx(orphanName);
+    try {
+      await upsertKtxZone({
+        name: orphanName,
+        code: generateZoneCode(orphanName),
+        status: 'active',
+        render_profile: 'parametric_auto',
+        accent_color: pickDefaultAccentForIndex(ktxZones.length),
+      });
+      addLog(
+        currentUser.email || 'system',
+        'UPDATE',
+        `Đăng ký khu KTX mồ côi "${orphanName}" vào danh mục chuẩn Multi-KTX Hub`
+      );
+      toast.success(`Đã đăng ký "${orphanName}" vào danh mục Khu KTX.`);
+      await refreshKtxZones();
+      await runFullScan();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể đăng ký khu KTX.');
+    } finally {
+      setActingOrphanKtx(null);
+    }
+  };
+
+  const handleMergeOrphanKtx = async (orphanName: string) => {
+    if (!isAdmin || actingOrphanKtx) return;
+    const targetName = mergeTargetByOrphan[orphanName] || ktxZones[0]?.name || '';
+    if (!targetName || targetName.toLowerCase() === orphanName.toLowerCase()) {
+      toast.error('Vui lòng chọn khu KTX đích hợp lệ để gộp.');
+      return;
+    }
+    setActingOrphanKtx(orphanName);
+    try {
+      const res = await mergeKtxZonesAtomic({ sourceName: orphanName, targetName });
+      addLog(
+        currentUser.email || 'system',
+        'UPDATE',
+        `Gộp khu KTX "${orphanName}" → "${targetName}" (${res.totalUpdated} bản ghi, qua ${res.usedRpc ? 'RPC' : 'Client'})`
+      );
+      toast.success(`Đã gộp "${orphanName}" về "${targetName}" (${res.totalUpdated} bản ghi).`);
+      await Promise.all([refreshKtxZones(), refreshWorkers(), refreshOperations()]);
+      await runFullScan();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể gộp khu KTX.');
+    } finally {
+      setActingOrphanKtx(null);
     }
   };
 
@@ -805,6 +1044,172 @@ export default function SystemIntegrityModal() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </section>
+          {/* 7. Multi-KTX Cross-Campus Integrity & Consistency */}
+          <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
+            <div className="px-4 py-3 border-b border-bdr flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <MapPin
+                  size={15}
+                  className={multiKtxIssueCount > 0 ? 'text-wn shrink-0' : 'text-ok shrink-0'}
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-tx">
+                    7. Đồng nhất Đa Khu KTX (Multi-KTX Integrity)
+                  </p>
+                  <p className="text-[11px] text-mu font-tabular">
+                    Ở trùng 2 khu: {multiKtxAudit.crossCampusDupes.length} · KTX ngoài danh mục:{' '}
+                    {multiKtxAudit.unregisteredKtxList.length} · Lệch khóa tra cứu:{' '}
+                    {multiKtxAudit.driftedLookupWorkers.length} · Phân quyền cũ:{' '}
+                    {staleProfileBlocks.length}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`text-sm font-extrabold font-mono tabular-nums ${
+                  multiKtxIssueCount > 0 ? 'text-wn' : 'text-ok'
+                }`}
+              >
+                {multiKtxIssueCount}
+              </span>
+            </div>
+
+            {multiKtxIssueCount > 0 && (
+              <div className="divide-y divide-bdr">
+                {/* 7a. Cross-campus active duplicates */}
+                {multiKtxAudit.crossCampusDupes.map(dup => (
+                  <div key={dup.id} className="px-4 py-2.5 space-y-1">
+                    <p className="text-[11px] font-bold text-dgr font-mono">
+                      Đang ở đồng thời {dup.campuses.length} KTX ({dup.kind}: {dup.key})
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {dup.workers.map(w => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() => {
+                            closeIntegrityCenter();
+                            openWorker360(w.id, { label: w.hoVaTen });
+                          }}
+                          className="text-[11px] font-semibold text-lnk hover:underline cursor-pointer"
+                        >
+                          {w.hoVaTen} · {w.ktx} {w.phongSo ? `(P.${w.phongSo})` : ''}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                {/* 7b. Unregistered / Orphan KTX names */}
+                {multiKtxAudit.unregisteredKtxList.map(item => (
+                  <div
+                    key={`orphan-${item.name}`}
+                    className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-tx truncate">
+                        Tên KTX chưa chuẩn hóa: <span className="font-mono text-wn">{item.name}</span>
+                      </p>
+                      <p className="text-[11px] text-mu font-tabular">
+                        {item.workers} công nhân · {item.rooms} phòng CSVC chưa có trong danh mục Khu KTX
+                      </p>
+                    </div>
+                    {isAdmin && (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={actingOrphanKtx === item.name}
+                          onClick={() => void handleRegisterOrphanKtx(item.name)}
+                          className="min-h-[30px] px-2.5 py-1 rounded-lg border border-bdr2 bg-act hover:bg-bdg text-[11px] font-bold text-tx cursor-pointer disabled:opacity-50"
+                        >
+                          Đăng ký khu
+                        </button>
+                        {ktxZones.length > 0 && (
+                          <>
+                            <select
+                              value={mergeTargetByOrphan[item.name] || ktxZones[0]?.name || ''}
+                              onChange={e =>
+                                setMergeTargetByOrphan(prev => ({
+                                  ...prev,
+                                  [item.name]: e.target.value,
+                                }))
+                              }
+                              aria-label={`Chọn khu đích để gộp ${item.name}`}
+                              className="h-[30px] px-2 rounded-lg border border-bdr2 bg-surf text-[11px] text-tx max-w-[150px]"
+                            >
+                              {ktxZones.map(z => (
+                                <option key={z.id} value={z.name}>
+                                  {z.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={actingOrphanKtx === item.name}
+                              onClick={() => void handleMergeOrphanKtx(item.name)}
+                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-pri text-white text-[11px] font-bold hover:opacity-95 cursor-pointer disabled:opacity-50"
+                            >
+                              {actingOrphanKtx === item.name ? 'Đang gộp...' : 'Gộp về khu'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {/* 7c. Drifted khoa_tra_cuu */}
+                {multiKtxAudit.driftedLookupWorkers.length > 0 && (
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-tx">
+                        {multiKtxAudit.driftedLookupWorkers.length} hồ sơ công nhân lệch khóa tra cứu
+                      </p>
+                      <p className="text-[11px] text-mu">
+                        Trường <span className="font-mono">khoa_tra_cuu</span> không khớp KTX | Dãy | Phòng hiện tại.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={fixingLookupKeys}
+                      onClick={() => void handleSyncDriftedLookupKeys()}
+                      className="min-h-[32px] px-3 py-1 rounded-lg bg-pri text-white text-[11px] font-bold hover:opacity-95 inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {fixingLookupKeys && <Loader2 size={12} className="animate-spin" />}
+                      <span>Đồng bộ lại khóa</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* 7d. Stale assigned_blocks in profiles */}
+                {staleProfileBlocks.map(prof => (
+                  <div
+                    key={`stale-prof-${prof.id}`}
+                    className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-tx truncate">
+                        Phân quyền cũ: {prof.name}
+                      </p>
+                      <p className="text-[11px] text-wn truncate">
+                        Đang trỏ tới khu không tồn tại: {prof.invalidKtxNames.join(', ')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeIntegrityCenter();
+                        router.push('/user-management');
+                      }}
+                      className="min-h-[30px] px-2.5 py-1 rounded-lg border border-bdr2 bg-act hover:bg-bdg text-[11px] font-bold text-tx shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Mở phân quyền</span>
+                      <ArrowUpRight size={12} />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
           </section>

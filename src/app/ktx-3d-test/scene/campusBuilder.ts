@@ -23,7 +23,7 @@ import {
   createRoofInfoBoardTexture,
 } from './materials';
 import { buildVinconsCampusScene } from './vinconsCampusBuilder';
-import { inferFloorNumberFromRoom, isOfficialVinconsCampus } from '@/lib/ktxZones';
+import { inferFloorNumberFromRoom, isVinconsZone, type KtxZoneRecord } from '@/lib/ktxZones';
 
 function groupBuildingRoomsByFloor(rooms: CampusRoomNode[]): {
   floorNumbers: number[];
@@ -612,12 +612,13 @@ export function buildCampusScene(
   showFunctionalRooms = true,
   showHiddenRooms = true,
   hiddenBuildingKeys?: ReadonlySet<string>,
-  activeFloorFilter?: number | null
+  activeFloorFilter?: number | null,
+  ktxZones?: KtxZoneRecord[]
 ): CampusBuildResult {
   const canUseBespokeVincons =
     blueprint.mode === 'vincons' &&
     ktxNodes.length > 0 &&
-    ktxNodes.every(n => isOfficialVinconsCampus(n.ktx));
+    ktxNodes.every(n => isVinconsZone(n.ktx, ktxZones));
 
   if (canUseBespokeVincons) {
     return buildVinconsCampusScene(

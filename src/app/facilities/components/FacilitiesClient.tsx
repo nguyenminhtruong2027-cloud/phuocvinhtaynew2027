@@ -36,6 +36,7 @@ import {
   normalizeKtxLabel,
   normalizeDayLabel,
 } from '@/lib/ktxStructure';
+import { resolveCanonicalKtxName } from '@/lib/ktxZones';
 import { compareKtxNames, DEFAULT_ROOM_CAPACITY, naturalSortCompare } from '@/data/workers';
 import { getVNDateString } from '@/lib/vnDate';
 import { syncBedsForFacilityRoom } from '@/lib/bedSync';
@@ -487,8 +488,9 @@ function BulkDeleteModal({
 function normalizeAddKtxName(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return '';
-  if (/^\d+$/.test(trimmed)) return `KTX ${trimmed}`;
-  return normalizeKtxLabel(trimmed);
+  if (/^\d+$/.test(trimmed)) return resolveCanonicalKtxName(`KTX ${trimmed}`) || `KTX ${trimmed}`;
+  const norm = normalizeKtxLabel(trimmed);
+  return resolveCanonicalKtxName(norm) || norm;
 }
 
 // ─── Add Room Modal ───────────────────────────────────────────────────────────
@@ -839,9 +841,9 @@ export default function FacilitiesClient() {
   useEffect(() => {
     if (prevGlobalKtxRef.current === selectedKtxScope) return;
     prevGlobalKtxRef.current = selectedKtxScope;
+    setFilterDay('');
     if (selectedKtxScope !== 'all') {
       setActiveKtx(selectedKtxScope);
-      setFilterDay('');
     }
   }, [selectedKtxScope]);
 

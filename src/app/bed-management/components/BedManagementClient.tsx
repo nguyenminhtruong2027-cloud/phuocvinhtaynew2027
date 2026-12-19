@@ -343,6 +343,7 @@ export default function BedManagementClient() {
     setFilterKtx(selectedKtxScope === 'all' ? '' : selectedKtxScope);
     setFilterDay('');
     setFilterRoom('');
+    setGridSelectedDay('');
   }, [selectedKtxScope, searchParams]);
   const [roomLocks, setRoomLocks] = useState<RoomLockMap>(() => loadLocalRoomLocks());
   const [showUnassignedDock, setShowUnassignedDock] = useState<boolean>(false);

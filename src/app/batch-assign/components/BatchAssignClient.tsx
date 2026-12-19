@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
+import { useOperations } from '@/context/OperationsContext';
 import { compareKtxNames, naturalSortCompare, removeAccents, Worker } from '@/data/workers';
 import {
   FacilityItem,
@@ -116,6 +117,7 @@ export default function BatchAssignClient({
   const { workers, loading: workersLoading, refreshWorkers, importWorkers } = useWorkers();
   const { currentUser, isAdmin, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
+  const { selectedKtxScope } = useOperations();
 
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>(
@@ -141,7 +143,9 @@ export default function BatchAssignClient({
 
   // Step 2: Simplified 2-Mode Target Selection (Auto Smart vs Direct Target Rooms)
   const [targetMode, setTargetMode] = useState<TargetMode>('auto');
-  const [targetKtx, setTargetKtx] = useState<string>('all');
+  const [targetKtx, setTargetKtx] = useState<string>(() =>
+    selectedKtxScope && selectedKtxScope !== 'all' ? selectedKtxScope : 'all'
+  );
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [packingStrategy, setPackingStrategy] = useState<PackingStrategy>('cohesion');
   const [strictAvoidIssues, setStrictAvoidIssues] = useState<boolean>(true);
@@ -149,6 +153,15 @@ export default function BatchAssignClient({
   const [directRooms, setDirectRooms] = useState<DirectRoomSelection[]>([]);
   const [directDayFilter, setDirectDayFilter] = useState<string>('ALL');
   const [previewMode, setPreviewMode] = useState<'rooms' | 'table'>('rooms');
+
+  // Sync with GlobalTopBar KTX scope and clear stale day/room picks on campus switch
+  useEffect(() => {
+    const nextKtx = selectedKtxScope && selectedKtxScope !== 'all' ? selectedKtxScope : 'all';
+    setTargetKtx(nextKtx);
+    setSelectedDays([]);
+    setDirectRooms([]);
+    setDirectDayFilter('ALL');
+  }, [selectedKtxScope]);
 
   // Step 3: Manual per-worker overrides, commit & 1-click Undo state
   const [manualOverrides, setManualOverrides] = useState<
@@ -214,14 +227,19 @@ export default function BatchAssignClient({
     return Array.from(set).sort(naturalSortCompare);
   }, [writableFacilities, targetKtx]);
 
-  // Active workers in writable scope
+  // Active workers in writable scope (when isolated to 1 KTX, keep workers in that KTX + unassigned newcomers with empty KTX)
   const activeWritableWorkers = useMemo(() => {
+    const scopeLower = (selectedKtxScope || 'all').trim().toLowerCase();
     return workers.filter(w => {
       if (!isWorkerActive(w)) return false;
       if (!isAdmin && w.day && !canWriteBlock(w.day, w.ktx)) return false;
+      if (scopeLower !== 'all' && scopeLower !== '') {
+        const wKtx = (w.ktx || '').trim().toLowerCase();
+        if (wKtx && wKtx !== scopeLower) return false;
+      }
       return true;
     });
-  }, [workers, isAdmin, canWriteBlock]);
+  }, [workers, isAdmin, canWriteBlock, selectedKtxScope]);
 
   // Auto-select unbedded workers on first load
   useEffect(() => {

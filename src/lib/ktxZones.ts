@@ -10,9 +10,93 @@ import {
 import { syncBedsForFacilityRoom } from '@/lib/bedSync';
 import { invalidateKtxStructureCache, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
+import {
+  fetchAllSystemSettings,
+  invalidateSystemSettingsCache,
+  saveSystemSetting,
+} from '@/lib/systemSettings';
+import { invalidateRoomOrderCache } from '@/lib/roomOrder';
 
 export type KtxZoneStatus = 'active' | 'onboarding' | 'archived';
 export type KtxLayoutStyle = 'rows' | 'multistory' | 'mixed';
+export type KtxRenderProfile = 'vincons_bespoke' | 'parametric_auto';
+export type KtxAccentColor = 'emerald' | 'cobalt' | 'amber' | 'indigo' | 'cyan' | 'rose';
+
+export interface KtxAccentToken {
+  key: KtxAccentColor;
+  label: string;
+  dotHex: string;
+  dotClass: string;
+  textClass: string;
+  borderClass: string;
+  softBgClass: string;
+}
+
+export const KTX_ACCENT_PALETTE: Record<KtxAccentColor, KtxAccentToken> = {
+  emerald: {
+    key: 'emerald',
+    label: 'Ngọc lục bảo',
+    dotHex: '#10b981',
+    dotClass: 'bg-emerald-500',
+    textClass: 'text-emerald-600 dark:text-emerald-400',
+    borderClass: 'border-emerald-500/40',
+    softBgClass: 'bg-emerald-500/10',
+  },
+  cobalt: {
+    key: 'cobalt',
+    label: 'Xanh dương',
+    dotHex: '#3b82f6',
+    dotClass: 'bg-blue-500',
+    textClass: 'text-blue-600 dark:text-blue-400',
+    borderClass: 'border-blue-500/40',
+    softBgClass: 'bg-blue-500/10',
+  },
+  amber: {
+    key: 'amber',
+    label: 'Hổ phách',
+    dotHex: '#f59e0b',
+    dotClass: 'bg-amber-500',
+    textClass: 'text-amber-600 dark:text-amber-400',
+    borderClass: 'border-amber-500/40',
+    softBgClass: 'bg-amber-500/10',
+  },
+  indigo: {
+    key: 'indigo',
+    label: 'Tím chàm',
+    dotHex: '#6366f1',
+    dotClass: 'bg-indigo-500',
+    textClass: 'text-indigo-600 dark:text-indigo-400',
+    borderClass: 'border-indigo-500/40',
+    softBgClass: 'bg-indigo-500/10',
+  },
+  cyan: {
+    key: 'cyan',
+    label: 'Lam băng',
+    dotHex: '#06b6d4',
+    dotClass: 'bg-cyan-500',
+    textClass: 'text-cyan-600 dark:text-cyan-400',
+    borderClass: 'border-cyan-500/40',
+    softBgClass: 'bg-cyan-500/10',
+  },
+  rose: {
+    key: 'rose',
+    label: 'San hô',
+    dotHex: '#f43f5e',
+    dotClass: 'bg-rose-500',
+    textClass: 'text-rose-600 dark:text-rose-400',
+    borderClass: 'border-rose-500/40',
+    softBgClass: 'bg-rose-500/10',
+  },
+};
+
+export const KTX_ACCENT_KEYS: KtxAccentColor[] = [
+  'emerald',
+  'cobalt',
+  'amber',
+  'indigo',
+  'cyan',
+  'rose',
+];
 
 export interface KtxZoneRecord {
   id: string;
@@ -21,10 +105,32 @@ export interface KtxZoneRecord {
   address: string;
   status: KtxZoneStatus;
   layout_style: KtxLayoutStyle;
+  render_profile: KtxRenderProfile;
+  accent_color: KtxAccentColor;
+  aliases: string[];
   manager_note: string;
   sort_order: number;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface KtxRenameImpactPreview {
+  workers: number;
+  facilities: number;
+  beds: number;
+  tickets: number;
+  registrations: number;
+  profiles: number;
+  totalEstimated: number;
+}
+
+export interface KtxRenameResult {
+  oldName: string;
+  newName: string;
+  usedRpc: boolean;
+  totalUpdated: number;
+  counts: Record<string, number>;
+  settingsUpdated: string[];
 }
 
 export interface OnboardingBlockDraft {
@@ -85,6 +191,9 @@ export const DEFAULT_PRIMARY_ZONE: KtxZoneRecord = {
   address: 'Khu dự án Phước Vĩnh Tây, Cần Giuộc, Tây Ninh (Long An cũ)',
   status: 'active',
   layout_style: 'rows',
+  render_profile: 'vincons_bespoke',
+  accent_color: 'emerald',
+  aliases: [],
   manager_note: 'Khu KTX trung tâm chuẩn bản vẽ Vincons 6 dãy.',
   sort_order: 1,
 };
@@ -123,12 +232,31 @@ function isColumnMissingError(err: { code?: string; message?: string } | null | 
   );
 }
 
+function isRpcMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42883' ||
+    code === 'PGRST202' ||
+    msg.includes('could not find the function') ||
+    (msg.includes('function') && msg.includes('does not exist'))
+  );
+}
+
 export function stripVnAccents(input: string): string {
   return (input || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D');
+}
+
+function normMatchKey(input: string): string {
+  return stripVnAccents(String(input || ''))
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function generateZoneCode(ktxName: string): string {
@@ -148,13 +276,73 @@ export function generateZoneCode(ktxName: string): string {
   return initials.slice(0, 5) || 'KTX';
 }
 
+export function pickDefaultAccentForIndex(idx: number): KtxAccentColor {
+  return KTX_ACCENT_KEYS[Math.abs(idx) % KTX_ACCENT_KEYS.length] || 'emerald';
+}
+
+export function getKtxAccentToken(accent?: string | null): KtxAccentToken {
+  const key = String(accent || '').toLowerCase() as KtxAccentColor;
+  return KTX_ACCENT_PALETTE[key] || KTX_ACCENT_PALETTE.emerald;
+}
+
 export function isOfficialVinconsCampus(ktxName: string): boolean {
-  const norm = stripVnAccents(ktxName).toLowerCase().replace(/\s+/g, ' ').trim();
+  const norm = normMatchKey(ktxName);
   return (
     norm === 'ktx phuoc vinh tay' ||
     norm === 'phuoc vinh tay' ||
     norm.includes('phuoc vinh tay')
   );
+}
+
+/**
+ * Determines whether a campus should render with the bespoke Vincons 6-row 3D site renderer.
+ * Uses the immutable `render_profile` field from `ktx_zones` first so renaming "KTX Phước Vĩnh Tây"
+ * never breaks its 3D architectural model.
+ */
+export function isVinconsZone(ktxName: string, zones?: KtxZoneRecord[]): boolean {
+  const clean = normalizeKtxLabel(ktxName);
+  if (!clean) return false;
+  const list = zones && zones.length > 0 ? zones : _cachedZones || [];
+  const normTarget = normMatchKey(clean);
+  const found = list.find(
+    z =>
+      normMatchKey(z.name) === normTarget ||
+      (z.aliases || []).some(a => normMatchKey(a) === normTarget)
+  );
+  if (found) {
+    return found.render_profile === 'vincons_bespoke';
+  }
+  return isOfficialVinconsCampus(clean);
+}
+
+/**
+ * Resolves any KTX string (including legacy/renamed aliases on printed QR stickers or
+ * slightly misspelled Excel cells) to the canonical active zone name in `ktx_zones`.
+ */
+export function resolveCanonicalKtxName(rawName: string, zones?: KtxZoneRecord[]): string {
+  const normalized = normalizeKtxLabel(rawName);
+  if (!normalized) return '';
+  const list = zones && zones.length > 0 ? zones : _cachedZones || [];
+  if (list.length === 0) return normalized;
+
+  const targetNorm = normMatchKey(normalized);
+
+  // 1. Exact canonical match (accent- & case-insensitive)
+  const exact = list.find(z => normMatchKey(z.name) === targetNorm);
+  if (exact) return exact.name;
+
+  // 2. Alias match (preserves old printed QR stickers after a zone rename or merge)
+  const byAlias = list.find(z =>
+    (z.aliases || []).some(a => normMatchKey(a) === targetNorm)
+  );
+  if (byAlias) return byAlias.name;
+
+  // 3. Exact zone code match (e.g. "PVT", "HM1")
+  const rawUpper = normalized.toUpperCase();
+  const byCode = list.find(z => z.code && z.code.toUpperCase() === rawUpper);
+  if (byCode) return byCode.name;
+
+  return normalized;
 }
 
 export function inferFloorNumberFromRoom(roomLabel: string, explicitFloor?: number | null): number {
@@ -189,6 +377,21 @@ export function inferFloorNumberFromRoom(roomLabel: string, explicitFloor?: numb
   return 1;
 }
 
+function sanitizeAliases(raw: unknown, canonicalName: string): string[] {
+  if (!Array.isArray(raw)) return [];
+  const canonNorm = normMatchKey(canonicalName);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = normalizeKtxLabel(String(item || ''));
+    const norm = normMatchKey(clean);
+    if (!clean || !norm || norm === canonNorm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(clean);
+  }
+  return out;
+}
+
 function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord | null {
   const name = normalizeKtxLabel(String(raw.name || ''));
   if (!name) return null;
@@ -197,6 +400,19 @@ function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord
     raw.status === 'onboarding' || raw.status === 'archived' ? raw.status : 'active';
   const layout_style: KtxLayoutStyle =
     raw.layout_style === 'multistory' || raw.layout_style === 'mixed' ? raw.layout_style : 'rows';
+  const render_profile: KtxRenderProfile =
+    raw.render_profile === 'vincons_bespoke' || raw.render_profile === 'parametric_auto'
+      ? raw.render_profile
+      : isOfficialVinconsCampus(name)
+        ? 'vincons_bespoke'
+        : 'parametric_auto';
+  const rawAccent = String(raw.accent_color || '').toLowerCase() as KtxAccentColor;
+  const accent_color: KtxAccentColor = KTX_ACCENT_PALETTE[rawAccent]
+    ? rawAccent
+    : isOfficialVinconsCampus(name)
+      ? 'emerald'
+      : pickDefaultAccentForIndex(idx);
+
   return {
     id: String(raw.id || `zone-${code.toLowerCase()}-${idx}`),
     name,
@@ -204,6 +420,9 @@ function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord
     address: String(raw.address || '').trim(),
     status,
     layout_style,
+    render_profile,
+    accent_color,
+    aliases: sanitizeAliases(raw.aliases, name),
     manager_note: String(raw.manager_note || '').trim(),
     sort_order: Number.isFinite(Number(raw.sort_order)) ? Number(raw.sort_order) : idx + 1,
     created_at: raw.created_at,
@@ -211,14 +430,18 @@ function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord
   };
 }
 
-function sortZones(zones: KtxZoneRecord[]): KtxZoneRecord[] {
+function sortZones(zones: Partial<KtxZoneRecord>[]): KtxZoneRecord[] {
   const byKey = new Map<string, KtxZoneRecord>();
   zones.forEach((z, idx) => {
     const clean = sanitizeZoneRecord(z, idx);
     if (!clean) return;
     const key = clean.name.toLowerCase();
     const prev = byKey.get(key);
-    if (!prev || (!prev.address && clean.address) || (prev.id.startsWith('default-') && !clean.id.startsWith('default-'))) {
+    if (
+      !prev ||
+      (!prev.address && clean.address) ||
+      (prev.id.startsWith('default-') && !clean.id.startsWith('default-'))
+    ) {
       byKey.set(key, clean);
     }
   });
@@ -273,11 +496,17 @@ export function invalidateKtxZonesCache() {
 
 export function resolveKtxZoneMeta(ktxName: string, zones: KtxZoneRecord[]): KtxZoneRecord {
   const cleanName = normalizeKtxLabel(ktxName) || DEFAULT_PRIMARY_ZONE.name;
-  const found = zones.find(z => z.name.toLowerCase() === cleanName.toLowerCase());
+  const targetNorm = normMatchKey(cleanName);
+  const found = zones.find(
+    z =>
+      normMatchKey(z.name) === targetNorm ||
+      (z.aliases || []).some(a => normMatchKey(a) === targetNorm)
+  );
   if (found) return found;
   if (isOfficialVinconsCampus(cleanName)) {
     return { ...DEFAULT_PRIMARY_ZONE, name: cleanName };
   }
+  const hashIdx = cleanName.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
   return {
     id: `virtual-${generateZoneCode(cleanName).toLowerCase()}`,
     name: cleanName,
@@ -285,6 +514,9 @@ export function resolveKtxZoneMeta(ktxName: string, zones: KtxZoneRecord[]): Ktx
     address: '',
     status: 'active',
     layout_style: 'rows',
+    render_profile: 'parametric_auto',
+    accent_color: pickDefaultAccentForIndex(hashIdx),
+    aliases: [],
     manager_note: '',
     sort_order: 99,
   };
@@ -302,15 +534,35 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
   _inflightZones = (async () => {
     const supabase = createClient();
     try {
-      // 1. Primary table: public.ktx_zones
-      const { data, error } = await supabase
+      // 1. Primary table: public.ktx_zones (extended Phase 2 columns with graceful fallback)
+      let res = await supabase
         .from('ktx_zones')
-        .select('id, name, code, address, status, layout_style, manager_note, sort_order, created_at, updated_at')
+        .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
         .order('sort_order', { ascending: true })
         .order('name', { ascending: true });
 
-      if (!error && Array.isArray(data)) {
-        const merged = sortZones(data.length > 0 ? data : [DEFAULT_PRIMARY_ZONE]);
+      if (res.error && isColumnMissingError(res.error)) {
+        res = (await supabase
+          .from('ktx_zones')
+          .select('id, name, code, address, status, layout_style, manager_note, sort_order, created_at, updated_at')
+          .order('sort_order', { ascending: true })
+          .order('name', { ascending: true })) as typeof res;
+      }
+
+      if (!res.error && Array.isArray(res.data)) {
+        // Merge any local/settings fallback extras (like accent_color/aliases) if Phase 2 SQL not yet run
+        const localFallback = readLocalZonesCache();
+        const localById = new Map(localFallback.map(z => [z.name.toLowerCase(), z]));
+        const hydrated = (res.data as Partial<KtxZoneRecord>[]).map(row => {
+          const prev = localById.get(String(row.name || '').trim().toLowerCase());
+          return {
+            ...row,
+            render_profile: row.render_profile ?? prev?.render_profile,
+            accent_color: row.accent_color ?? prev?.accent_color,
+            aliases: row.aliases ?? prev?.aliases ?? [],
+          };
+        });
+        const merged = sortZones(hydrated.length > 0 ? hydrated : [DEFAULT_PRIMARY_ZONE]);
         _cachedZones = merged;
         _cachedZonesAt = Date.now();
         writeLocalZonesCache(merged);
@@ -318,8 +570,8 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
         return merged;
       }
 
-      if (error && !isTableMissingError(error)) {
-        console.warn('[ktxZones] ktx_zones query warning:', error.message);
+      if (res.error && !isTableMissingError(res.error)) {
+        console.warn('[ktxZones] ktx_zones query warning:', res.error.message);
       }
 
       // 2. Fallback: system_settings JSON key (zero-downtime before SQL migration)
@@ -384,6 +636,9 @@ export async function upsertKtxZone(input: {
   address?: string;
   status?: KtxZoneStatus;
   layout_style?: KtxLayoutStyle;
+  render_profile?: KtxRenderProfile;
+  accent_color?: KtxAccentColor;
+  aliases?: string[];
   manager_note?: string;
   sort_order?: number;
 }): Promise<{ zone: KtxZoneRecord; savedToTable: boolean }> {
@@ -398,18 +653,28 @@ export async function upsertKtxZone(input: {
   );
 
   const nextZone: KtxZoneRecord = {
-    id: existing?.id && !existing.id.startsWith('default-') && !existing.id.startsWith('virtual-')
-      ? existing.id
-      : input.id && !input.id.startsWith('default-') && !input.id.startsWith('virtual-')
-        ? input.id
-        : (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    id:
+      existing?.id && !existing.id.startsWith('default-') && !existing.id.startsWith('virtual-')
+        ? existing.id
+        : input.id && !input.id.startsWith('default-') && !input.id.startsWith('virtual-')
+          ? input.id
+          : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID()
-            : `zone-${Date.now()}`),
+            : `zone-${Date.now()}`,
     name: cleanName,
     code: (input.code || existing?.code || generateZoneCode(cleanName)).trim().toUpperCase().slice(0, 8),
     address: (input.address ?? existing?.address ?? '').trim(),
     status: input.status || existing?.status || 'active',
     layout_style: input.layout_style || existing?.layout_style || 'rows',
+    render_profile:
+      input.render_profile ||
+      existing?.render_profile ||
+      (isOfficialVinconsCampus(cleanName) ? 'vincons_bespoke' : 'parametric_auto'),
+    accent_color:
+      input.accent_color ||
+      existing?.accent_color ||
+      pickDefaultAccentForIndex(currentZones.length),
+    aliases: sanitizeAliases(input.aliases ?? existing?.aliases ?? [], cleanName),
     manager_note: (input.manager_note ?? existing?.manager_note ?? '').trim(),
     sort_order:
       typeof input.sort_order === 'number' && Number.isFinite(input.sort_order)
@@ -422,29 +687,50 @@ export async function upsertKtxZone(input: {
   let savedToTable = false;
 
   try {
-    const dbRow = {
+    const extendedDbRow = {
       name: nextZone.name,
       code: nextZone.code,
       address: nextZone.address,
       status: nextZone.status,
       layout_style: nextZone.layout_style,
+      render_profile: nextZone.render_profile,
+      accent_color: nextZone.accent_color,
+      aliases: nextZone.aliases,
       manager_note: nextZone.manager_note,
       sort_order: nextZone.sort_order,
       updated_at: nextZone.updated_at,
     };
 
-    const { data, error } = await supabase
+    let res = await supabase
       .from('ktx_zones')
-      .upsert(dbRow, { onConflict: 'name' })
-      .select('id, name, code, address, status, layout_style, manager_note, sort_order, created_at, updated_at')
+      .upsert(extendedDbRow, { onConflict: 'name' })
+      .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
       .maybeSingle();
 
-    if (!error && data) {
-      nextZone.id = data.id || nextZone.id;
-      nextZone.created_at = data.created_at;
+    if (res.error && isColumnMissingError(res.error)) {
+      const legacyDbRow = {
+        name: nextZone.name,
+        code: nextZone.code,
+        address: nextZone.address,
+        status: nextZone.status,
+        layout_style: nextZone.layout_style,
+        manager_note: nextZone.manager_note,
+        sort_order: nextZone.sort_order,
+        updated_at: nextZone.updated_at,
+      };
+      res = (await supabase
+        .from('ktx_zones')
+        .upsert(legacyDbRow, { onConflict: 'name' })
+        .select('id, name, code, address, status, layout_style, manager_note, sort_order, created_at, updated_at')
+        .maybeSingle()) as typeof res;
+    }
+
+    if (!res.error && res.data) {
+      nextZone.id = res.data.id || nextZone.id;
+      nextZone.created_at = res.data.created_at;
       savedToTable = true;
-    } else if (error && !isTableMissingError(error)) {
-      console.warn('[ktxZones] ktx_zones upsert error:', error.message);
+    } else if (res.error && !isTableMissingError(res.error)) {
+      console.warn('[ktxZones] ktx_zones upsert error:', res.error.message);
     }
   } catch (err) {
     console.warn('[ktxZones] upsert exception:', err);
@@ -495,6 +781,581 @@ export async function deleteKtxZone(ktxName: string): Promise<void> {
   writeLocalZonesCache(nextList);
   notifyZoneListeners(nextList);
   invalidateKtxStructureCache();
+}
+
+/**
+ * Counts how many live records across core tables will be updated by a KTX zone rename or merge.
+ */
+export async function previewKtxRenameImpact(ktxName: string): Promise<KtxRenameImpactPreview> {
+  const clean = normalizeKtxLabel(ktxName);
+  if (!clean) {
+    return {
+      workers: 0,
+      facilities: 0,
+      beds: 0,
+      tickets: 0,
+      registrations: 0,
+      profiles: 0,
+      totalEstimated: 0,
+    };
+  }
+  const supabase = createClient();
+  const safeCount = async (table: string): Promise<number> => {
+    try {
+      const { count, error } = await supabase
+        .from(table)
+        .select('id', { count: 'exact', head: true })
+        .ilike('ktx', clean);
+      if (error) return 0;
+      return count || 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const countProfiles = async (): Promise<number> => {
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, assigned_blocks');
+      if (error || !Array.isArray(data)) return 0;
+      const lower = clean.toLowerCase();
+      return data.filter((p: { assigned_blocks?: string[] | null }) =>
+        Array.isArray(p.assigned_blocks) &&
+        p.assigned_blocks.some(b => {
+          const idx = String(b || '').indexOf(' - ');
+          return idx > 0 && String(b).slice(0, idx).trim().toLowerCase() === lower;
+        })
+      ).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  const [workers, facilities, beds, tickets, registrations, profiles] = await Promise.all([
+    safeCount('workers'),
+    safeCount('facilities'),
+    safeCount('beds'),
+    safeCount('maintenance_tickets'),
+    safeCount('worker_registrations'),
+    countProfiles(),
+  ]);
+
+  return {
+    workers,
+    facilities,
+    beds,
+    tickets,
+    registrations,
+    profiles,
+    totalEstimated: workers + facilities + beds + tickets + registrations + profiles,
+  };
+}
+
+/**
+ * Rewrites `${oldName}||...` or `[oldName]` keys inside all JSON configuration documents
+ * stored in `public.system_settings` and localStorage so 3D layouts, custom room/day order,
+ * room locks, leaders, and bunk overrides survive a KTX rename or merge intact.
+ */
+export async function cascadeRenameSystemSettingsKeys(
+  oldName: string,
+  newName: string
+): Promise<string[]> {
+  const cleanOld = normalizeKtxLabel(oldName);
+  const cleanNew = normalizeKtxLabel(newName);
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) return [];
+
+  const oldLower = cleanOld.toLowerCase();
+  const updatedKeys: string[] = [];
+
+  const rewritePrefixKey = (key: string): { changed: boolean; nextKey: string } => {
+    const trimmed = key.trim();
+    if (trimmed.toLowerCase() === oldLower) {
+      return { changed: true, nextKey: cleanNew };
+    }
+    const sepIdx = trimmed.indexOf('||');
+    if (sepIdx > 0 && trimmed.slice(0, sepIdx).trim().toLowerCase() === oldLower) {
+      return { changed: true, nextKey: `${cleanNew}||${trimmed.slice(sepIdx + 2)}` };
+    }
+    const pipeIdx = trimmed.indexOf('|');
+    if (pipeIdx > 0 && trimmed.slice(0, pipeIdx).trim().toLowerCase() === oldLower) {
+      return { changed: true, nextKey: `${cleanNew}|${trimmed.slice(pipeIdx + 1)}` };
+    }
+    return { changed: false, nextKey: key };
+  };
+
+  const rewriteRecordKeys = <T,>(obj: Record<string, T>): { changed: boolean; next: Record<string, T> } => {
+    let changed = false;
+    const next: Record<string, T> = {};
+    Object.entries(obj).forEach(([k, v]) => {
+      const r = rewritePrefixKey(k);
+      if (r.changed) changed = true;
+      next[r.nextKey] = v;
+    });
+    return { changed, next };
+  };
+
+  try {
+    const allSettings = (await fetchAllSystemSettings(true)) || {};
+
+    // 1. day_order_v1: Record<ktx, string[]>
+    if (allSettings.day_order_v1 && typeof allSettings.day_order_v1 === 'object') {
+      const r = rewriteRecordKeys(allSettings.day_order_v1 as Record<string, string[]>);
+      if (r.changed) {
+        await saveSystemSetting('day_order_v1', r.next);
+        updatedKeys.push('day_order_v1');
+      }
+    }
+
+    // 2. room_order_v1: Record<`${ktx}||${day}`, string[]>
+    if (allSettings.room_order_v1 && typeof allSettings.room_order_v1 === 'object') {
+      const r = rewriteRecordKeys(allSettings.room_order_v1 as Record<string, string[]>);
+      if (r.changed) {
+        await saveSystemSetting('room_order_v1', r.next);
+        updatedKeys.push('room_order_v1');
+      }
+    }
+
+    // 3. ktx3d_labels_v1: { buildings: Record<ktx||day, string>, rooms: Record<ktx||day||room, string> }
+    if (allSettings.ktx3d_labels_v1 && typeof allSettings.ktx3d_labels_v1 === 'object') {
+      const lbl = allSettings.ktx3d_labels_v1 as {
+        buildings?: Record<string, string>;
+        rooms?: Record<string, string>;
+      };
+      const bRes = lbl.buildings ? rewriteRecordKeys(lbl.buildings) : { changed: false, next: {} };
+      const rRes = lbl.rooms ? rewriteRecordKeys(lbl.rooms) : { changed: false, next: {} };
+      if (bRes.changed || rRes.changed) {
+        await saveSystemSetting('ktx3d_labels_v1', {
+          buildings: bRes.next,
+          rooms: rRes.next,
+        });
+        updatedKeys.push('ktx3d_labels_v1');
+      }
+    }
+
+    // 4. campus_layout_v1 (supports both single legacy blueprint & Phase 2 blueprintsByZone map)
+    if (allSettings.campus_layout_v1 && typeof allSettings.campus_layout_v1 === 'object') {
+      const rawCfg = allSettings.campus_layout_v1 as Record<string, unknown>;
+      let cfgChanged = false;
+      const rewriteBlueprintNode = (node: Record<string, unknown>): Record<string, unknown> => {
+        const cloned: Record<string, unknown> = { ...node };
+        if (Array.isArray(cloned.ktxZones)) {
+          cloned.ktxZones = cloned.ktxZones.map((z: Record<string, unknown>) => {
+            if (typeof z?.ktx === 'string' && z.ktx.trim().toLowerCase() === oldLower) {
+              cfgChanged = true;
+              return { ...z, ktx: cleanNew };
+            }
+            return z;
+          });
+        }
+        if (Array.isArray(cloned.buildings)) {
+          cloned.buildings = cloned.buildings.map((b: Record<string, unknown>) => {
+            if (typeof b?.ktx === 'string' && b.ktx.trim().toLowerCase() === oldLower) {
+              cfgChanged = true;
+              return { ...b, ktx: cleanNew };
+            }
+            return b;
+          });
+        }
+        return cloned;
+      };
+
+      const nextCfg = rewriteBlueprintNode(rawCfg);
+      if (nextCfg.blueprintsByZone && typeof nextCfg.blueprintsByZone === 'object') {
+        const byZone = nextCfg.blueprintsByZone as Record<string, Record<string, unknown>>;
+        const nextByZone: Record<string, Record<string, unknown>> = {};
+        Object.entries(byZone).forEach(([zKey, zVal]) => {
+          const targetKey = zKey.trim().toLowerCase() === oldLower ? cleanNew : zKey;
+          if (targetKey !== zKey) cfgChanged = true;
+          nextByZone[targetKey] = zVal && typeof zVal === 'object' ? rewriteBlueprintNode(zVal) : zVal;
+        });
+        nextCfg.blueprintsByZone = nextByZone;
+      }
+
+      if (cfgChanged) {
+        await saveSystemSetting('campus_layout_v1', nextCfg);
+        updatedKeys.push('campus_layout_v1');
+      }
+    }
+
+    // 5. Generic Record maps with ktx prefix keys
+    const prefixMapKeys = [
+      'facility_bunk_sets_v1',
+      'room_locks_v1',
+      'room_leaders_map_v1',
+    ];
+    for (const key of prefixMapKeys) {
+      const val = allSettings[key];
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        const r = rewriteRecordKeys(val as Record<string, unknown>);
+        if (r.changed) {
+          await saveSystemSetting(key, r.next);
+          updatedKeys.push(key);
+        }
+      }
+    }
+
+    // 6. Array-based fallback lists with `.ktx` property
+    const arraySettingKeys = [
+      'preventive_maintenance_v1',
+      'gate_activity_logs_v1',
+      'workflow_proposals_v1',
+      'room_attendance_logs_fallback_v1',
+    ];
+    for (const key of arraySettingKeys) {
+      const val = allSettings[key];
+      if (Array.isArray(val)) {
+        let changed = false;
+        const nextArr = val.map((item: unknown) => {
+          if (item && typeof item === 'object' && 'ktx' in item) {
+            const k = String((item as { ktx?: string }).ktx || '').trim();
+            if (k.toLowerCase() === oldLower) {
+              changed = true;
+              return { ...(item as Record<string, unknown>), ktx: cleanNew };
+            }
+          }
+          return item;
+        });
+        if (changed) {
+          await saveSystemSetting(key, nextArr);
+          updatedKeys.push(key);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[ktxZones] cascadeRenameSystemSettingsKeys warning:', err);
+  }
+
+  // Clear local caches so UI re-reads the renamed keys immediately
+  invalidateSystemSettingsCache();
+  invalidateRoomOrderCache();
+  if (typeof window !== 'undefined') {
+    ['ktx_day_order_v1', 'ktx_room_order_v1', 'ktx_3d_custom_labels_v1', 'ktx_3d_blueprint_config_v2'].forEach(lsKey => {
+      try {
+        window.localStorage.removeItem(lsKey);
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  return updatedKeys;
+}
+
+/**
+ * Atomically renames a KTX campus across all tables, rebuilds `workers.khoa_tra_cuu`,
+ * updates `profiles.assigned_blocks`, preserves old name in `aliases[]` (keeping printed QR stickers alive),
+ * and rewrites all JSON `system_settings` key maps.
+ */
+export async function renameKtxZoneAtomic(params: {
+  oldName: string;
+  newName: string;
+  keepAlias?: boolean;
+}): Promise<KtxRenameResult> {
+  const cleanOld = normalizeKtxLabel(params.oldName);
+  const cleanNew = normalizeKtxLabel(params.newName);
+  const keepAlias = params.keepAlias !== false;
+
+  if (!cleanOld || !cleanNew) {
+    throw new Error('Vui lòng nhập đầy đủ tên khu cũ và tên khu mới.');
+  }
+  if (cleanOld === cleanNew) {
+    throw new Error('Tên khu mới phải khác tên hiện tại.');
+  }
+
+  const supabase = createClient();
+  let usedRpc = false;
+  let counts: Record<string, number> = {};
+  let totalUpdated = 0;
+
+  // 1. Primary path: PostgreSQL SECURITY DEFINER transactional RPC
+  const rpcRes = await supabase.rpc('rename_ktx_zone_atomic', {
+    p_old_name: cleanOld,
+    p_new_name: cleanNew,
+    p_keep_alias: keepAlias,
+  });
+
+  if (!rpcRes.error && rpcRes.data) {
+    usedRpc = true;
+    const payload = rpcRes.data as {
+      counts?: Record<string, number>;
+      total_updated?: number;
+    };
+    counts = payload.counts || {};
+    totalUpdated = Number(payload.total_updated || 0);
+  } else if (rpcRes.error && !isRpcMissingError(rpcRes.error)) {
+    throw new Error(rpcRes.error.message || 'Không thể đổi tên khu KTX.');
+  } else {
+    // 2. Zero-downtime client fallback if Phase 2 SQL RPC is not yet executed
+    const currentZones = await fetchKtxZones(true);
+    const collision = currentZones.find(
+      z => z.name.toLowerCase() === cleanNew.toLowerCase() && z.name.toLowerCase() !== cleanOld.toLowerCase()
+    );
+    if (collision) {
+      throw new Error(`Tên khu "${cleanNew}" đã tồn tại. Vui lòng dùng tính năng Gộp khu chuẩn hóa.`);
+    }
+
+    const oldMeta = currentZones.find(z => z.name.toLowerCase() === cleanOld.toLowerCase());
+    const nextAliases = keepAlias
+      ? sanitizeAliases([...(oldMeta?.aliases || []), cleanOld], cleanNew)
+      : sanitizeAliases(oldMeta?.aliases || [], cleanNew);
+
+    // Update workers (ktx + khoa_tra_cuu)
+    const { data: workerRows } = await supabase
+      .from('workers')
+      .select('id, day, phong_so')
+      .ilike('ktx', cleanOld)
+      .range(0, 4999);
+    if (Array.isArray(workerRows) && workerRows.length > 0) {
+      for (let i = 0; i < workerRows.length; i += 40) {
+        const slice = workerRows.slice(i, i + 40);
+        await Promise.all(
+          slice.map(w =>
+            supabase
+              .from('workers')
+              .update({
+                ktx: cleanNew,
+                khoa_tra_cuu: `${cleanNew}|${w.day || ''}|${w.phong_so || ''}`,
+              })
+              .eq('id', w.id)
+          )
+        );
+      }
+      counts.workers = workerRows.length;
+      totalUpdated += workerRows.length;
+    }
+
+    // Update core tables with `ktx` column
+    const coreTables = [
+      'facilities',
+      'beds',
+      'worker_registrations',
+      'bed_reservations',
+      'maintenance_tickets',
+      'room_units',
+      'attendance_records',
+      'checkout_requests',
+      'shift_handover_logs',
+      'worker_stay_history',
+      'worker_entry_log',
+      'worker_deletion_log',
+    ];
+    for (const tbl of coreTables) {
+      try {
+        const { error, count } = await supabase
+          .from(tbl)
+          .update({ ktx: cleanNew }, { count: 'exact' })
+          .ilike('ktx', cleanOld);
+        if (!error && count && count > 0) {
+          counts[tbl] = count;
+          totalUpdated += count;
+        }
+      } catch {
+        // non-blocking for optional tables
+      }
+    }
+
+    // Update attendance_sessions.zone_ktx
+    try {
+      await supabase
+        .from('attendance_sessions')
+        .update({ zone_ktx: cleanNew })
+        .ilike('zone_ktx', cleanOld);
+    } catch {
+      // ignore
+    }
+
+    // Update profiles.assigned_blocks
+    try {
+      const { data: profiles } = await supabase
+        .from('profiles')
+        .select('id, assigned_blocks');
+      let pCount = 0;
+      const lowerOld = cleanOld.toLowerCase();
+      for (const prof of profiles || []) {
+        if (!Array.isArray(prof.assigned_blocks) || prof.assigned_blocks.length === 0) continue;
+        let changed = false;
+        const nextBlocks = prof.assigned_blocks.map((b: string) => {
+          const idx = String(b || '').indexOf(' - ');
+          if (idx > 0 && b.slice(0, idx).trim().toLowerCase() === lowerOld) {
+            changed = true;
+            return `${cleanNew} - ${b.slice(idx + 3)}`;
+          }
+          return b;
+        });
+        if (changed) {
+          await supabase
+            .from('profiles')
+            .update({ assigned_blocks: Array.from(new Set(nextBlocks)) })
+            .eq('id', prof.id);
+          pCount++;
+        }
+      }
+      if (pCount > 0) {
+        counts.profiles = pCount;
+        totalUpdated += pCount;
+      }
+    } catch {
+      // ignore
+    }
+
+    // Update ktx_zones registry entry
+    if (oldMeta) {
+      try {
+        await supabase
+          .from('ktx_zones')
+          .update({ name: cleanNew, updated_at: new Date().toISOString() })
+          .eq('name', cleanOld);
+      } catch {
+        // ignore if table not deployed
+      }
+      await upsertKtxZone({
+        ...oldMeta,
+        name: cleanNew,
+        aliases: nextAliases,
+      });
+    }
+  }
+
+  // 3. Always cascade JSON settings maps & clear caches
+  const settingsUpdated = await cascadeRenameSystemSettingsKeys(cleanOld, cleanNew);
+  invalidateFacilitiesCache();
+  invalidateKtxStructureCache();
+  invalidateKtxZonesCache();
+  await fetchKtxZones(true);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('ktx_zone_renamed', {
+        detail: { oldName: cleanOld, newName: cleanNew },
+      })
+    );
+  }
+
+  return {
+    oldName: cleanOld,
+    newName: cleanNew,
+    usedRpc,
+    totalUpdated,
+    counts,
+    settingsUpdated,
+  };
+}
+
+/**
+ * Merges an orphan/misspelled KTX zone into a canonical target KTX zone,
+ * preserving the source name as an alias on the target zone.
+ */
+export async function mergeKtxZonesAtomic(params: {
+  sourceName: string;
+  targetName: string;
+}): Promise<KtxRenameResult> {
+  const cleanSrc = normalizeKtxLabel(params.sourceName);
+  const cleanTgt = normalizeKtxLabel(params.targetName);
+  if (!cleanSrc || !cleanTgt) {
+    throw new Error('Vui lòng chọn đầy đủ khu nguồn và khu đích để gộp.');
+  }
+  if (cleanSrc.toLowerCase() === cleanTgt.toLowerCase()) {
+    throw new Error('Khu nguồn và khu đích không được trùng nhau.');
+  }
+
+  const supabase = createClient();
+  let usedRpc = false;
+  let counts: Record<string, number> = {};
+  let totalUpdated = 0;
+
+  const rpcRes = await supabase.rpc('merge_ktx_zones_atomic', {
+    p_source_name: cleanSrc,
+    p_target_name: cleanTgt,
+  });
+
+  if (!rpcRes.error && rpcRes.data) {
+    usedRpc = true;
+    const payload = rpcRes.data as {
+      counts?: Record<string, number>;
+      total_updated?: number;
+    };
+    counts = payload.counts || {};
+    totalUpdated = Number(payload.total_updated || 0);
+  } else if (rpcRes.error && !isRpcMissingError(rpcRes.error)) {
+    throw new Error(rpcRes.error.message || 'Không thể gộp khu KTX.');
+  } else {
+    // Fallback client merge
+    const { data: workerRows } = await supabase
+      .from('workers')
+      .select('id, day, phong_so')
+      .ilike('ktx', cleanSrc)
+      .range(0, 4999);
+    if (Array.isArray(workerRows) && workerRows.length > 0) {
+      for (let i = 0; i < workerRows.length; i += 40) {
+        const slice = workerRows.slice(i, i + 40);
+        await Promise.all(
+          slice.map(w =>
+            supabase
+              .from('workers')
+              .update({
+                ktx: cleanTgt,
+                khoa_tra_cuu: `${cleanTgt}|${w.day || ''}|${w.phong_so || ''}`,
+              })
+              .eq('id', w.id)
+          )
+        );
+      }
+      counts.workers = workerRows.length;
+      totalUpdated += workerRows.length;
+    }
+
+    const coreTables = [
+      'facilities',
+      'beds',
+      'worker_registrations',
+      'bed_reservations',
+      'maintenance_tickets',
+      'attendance_records',
+      'checkout_requests',
+      'shift_handover_logs',
+    ];
+    for (const tbl of coreTables) {
+      try {
+        await supabase.from(tbl).update({ ktx: cleanTgt }).ilike('ktx', cleanSrc);
+      } catch {
+        // ignore optional table error
+      }
+    }
+
+    const currentZones = await fetchKtxZones(true);
+    const tgtZone = currentZones.find(z => z.name.toLowerCase() === cleanTgt.toLowerCase());
+    if (tgtZone) {
+      await upsertKtxZone({
+        ...tgtZone,
+        aliases: sanitizeAliases([...(tgtZone.aliases || []), cleanSrc], cleanTgt),
+      });
+    }
+    await deleteKtxZone(cleanSrc);
+  }
+
+  const settingsUpdated = await cascadeRenameSystemSettingsKeys(cleanSrc, cleanTgt);
+  invalidateFacilitiesCache();
+  invalidateKtxStructureCache();
+  invalidateKtxZonesCache();
+  await fetchKtxZones(true);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('ktx_zone_renamed', {
+        detail: { oldName: cleanSrc, newName: cleanTgt },
+      })
+    );
+  }
+
+  return {
+    oldName: cleanSrc,
+    newName: cleanTgt,
+    usedRpc,
+    totalUpdated,
+    counts,
+    settingsUpdated,
+  };
 }
 
 export function buildWizardRoomsPreview(
@@ -580,6 +1441,7 @@ export async function provisionNewKtxZone(params: {
   code?: string;
   address?: string;
   layout_style: KtxLayoutStyle;
+  accent_color?: KtxAccentColor;
   manager_note?: string;
   blocks: OnboardingBlockDraft[];
   onProgress?: (p: ProvisionProgress) => void;
@@ -605,6 +1467,8 @@ export async function provisionNewKtxZone(params: {
     code: params.code,
     address: params.address,
     layout_style: params.layout_style,
+    render_profile: isOfficialVinconsCampus(cleanName) ? 'vincons_bespoke' : 'parametric_auto',
+    accent_color: params.accent_color,
     manager_note: params.manager_note,
     status: 'active',
   });
@@ -655,7 +1519,6 @@ export async function provisionNewKtxZone(params: {
       res = await supabase.from('facilities').insert(chunk.map(r => mapRow(r, false)));
     }
     if (res.error) {
-      // Fallback: strip optional columns if older schema lacks so_bo_giuong or room_type
       if (isColumnMissingError(res.error)) {
         const minimal = chunk.map(r => ({
           ktx: r.ktx,

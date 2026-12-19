@@ -39,6 +39,7 @@ import {
   submitPublicMaintenanceTicket,
 } from '@/lib/maintenanceTickets';
 import { useKtxStructure } from '@/lib/ktxStructure';
+import { fetchKtxZones, resolveCanonicalKtxName } from '@/lib/ktxZones';
 import {
   FacilityItem,
   extractRoomNumber,
@@ -160,6 +161,15 @@ function ReportIssueContent() {
 
   useEffect(() => {
     let active = true;
+    fetchKtxZones(false)
+      .then(zones => {
+        if (!active) return;
+        setKtx(prev => {
+          const resolved = resolveCanonicalKtxName(prev, zones);
+          return resolved || prev;
+        });
+      })
+      .catch(() => {});
     fetchFacilitiesList(false)
       .then(list => {
         if (active && Array.isArray(list)) {

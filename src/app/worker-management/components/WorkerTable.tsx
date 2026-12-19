@@ -26,6 +26,8 @@ import { normalizeBedLabel } from '@/lib/bedSync';
 import type { WorkerTableColumnKey, WorkerTableDensity } from '@/lib/workerTablePrefs';
 import type { WorkerDisciplineBadgeSummary } from '@/lib/disciplineService';
 import { getEffectivePostMergerAddress } from '@/lib/vnAddress2025';
+import { useOperations } from '@/context/OperationsContext';
+import { getKtxAccentToken, useKtxZones } from '@/lib/ktxZones';
 
 interface Props {
   workers: Worker[];
@@ -218,6 +220,21 @@ const WorkerTable = React.memo(function WorkerTable({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(640);
+  const { selectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
+  const isConsolidatedScope = !selectedKtxScope || selectedKtxScope === 'all';
+  const zoneMetaByName = useMemo(() => {
+    const map = new Map<string, { code: string; dot: string; text: string }>();
+    ktxZones.forEach(z => {
+      const token = getKtxAccentToken(z.accent_color);
+      map.set(z.name.trim().toLowerCase(), {
+        code: z.code || z.name.slice(0, 4).toUpperCase(),
+        dot: token.dotClass,
+        text: token.textClass,
+      });
+    });
+    return map;
+  }, [ktxZones]);
 
   const isCompact = density === 'compact';
   const cellPy = isCompact ? 'py-1.5' : 'py-2.5';
@@ -827,29 +844,45 @@ const WorkerTable = React.memo(function WorkerTable({
                         </div>
                       </td>
 
-                      {/* Col 3: Vị trí lưu trú (Day · Room · Bed + KTX subline; Exception if unassigned) */}
+                      {/* Col 3: Vị trí lưu trú (Day · Room · Bed + KTX subline with 6px zone dot & mono code in consolidated view) */}
                       <td className={`px-3 ${cellPy} whitespace-nowrap`}>
-                        {hasRoomAndBed ? (
-                          <div>
-                            <p className="text-xs font-bold text-tx font-mono tabular-nums">
-                              {primaryLoc}
+                        {(() => {
+                          const zMeta = w.ktx ? zoneMetaByName.get(w.ktx.trim().toLowerCase()) : undefined;
+                          const ktxLine = (
+                            <p className="text-[11px] text-mu truncate mt-0.5 inline-flex items-center gap-1.5 max-w-full">
+                              {zMeta && (
+                                <>
+                                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${zMeta.dot}`} />
+                                  {isConsolidatedScope && (
+                                    <span className={`font-mono font-bold text-[10px] tracking-wide shrink-0 ${zMeta.text}`}>
+                                      {zMeta.code}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                              <span className="truncate">
+                                {w.ktx || 'Chưa gán KTX'}
+                                {hasRoomAndBed && w.hoKhauTinh ? ` · ${w.hoKhauTinh}` : ''}
+                              </span>
                             </p>
-                            <p className="text-[11px] text-mu truncate mt-0.5">
-                              {w.ktx || 'Chưa gán KTX'}
-                              {w.hoKhauTinh ? ` · ${w.hoKhauTinh}` : ''}
-                            </p>
-                          </div>
-                        ) : (
-                          <div>
-                            <p className="text-xs font-semibold text-wn inline-flex items-center gap-1">
-                              <AlertTriangle size={12} className="shrink-0" />
-                              <span>{w.phongSo ? `${w.day || ''} · P.${w.phongSo} (chưa giường)` : 'Chưa xếp giường'}</span>
-                            </p>
-                            <p className="text-[11px] text-mu truncate mt-0.5">
-                              {w.ktx || 'Chưa gán KTX'}
-                            </p>
-                          </div>
-                        )}
+                          );
+                          return hasRoomAndBed ? (
+                            <div>
+                              <p className="text-xs font-bold text-tx font-mono tabular-nums">
+                                {primaryLoc}
+                              </p>
+                              {ktxLine}
+                            </div>
+                          ) : (
+                            <div>
+                              <p className="text-xs font-semibold text-wn inline-flex items-center gap-1">
+                                <AlertTriangle size={12} className="shrink-0" />
+                                <span>{w.phongSo ? `${w.day || ''} · P.${w.phongSo} (chưa giường)` : 'Chưa xếp giường'}</span>
+                              </p>
+                              {ktxLine}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Col 4: Liên hệ & CCCD (Exception-only highlight if missing CCCD) */}
@@ -1105,7 +1138,20 @@ const WorkerTable = React.memo(function WorkerTable({
                     )}
                     {isColVisible('ktx') && (
                       <td className={`px-3 ${cellPy}`}>
-                        <span className="text-xs text-mu font-semibold whitespace-nowrap">{w.ktx || '—'}</span>
+                        {w.ktx ? (() => {
+                          const zMeta = zoneMetaByName.get(w.ktx.trim().toLowerCase());
+                          return (
+                            <span className="inline-flex items-center gap-1.5 text-xs text-mu font-semibold whitespace-nowrap">
+                              {zMeta && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${zMeta.dot}`} />}
+                              {zMeta && isConsolidatedScope && (
+                                <span className={`font-mono font-bold text-[10px] ${zMeta.text}`}>{zMeta.code}</span>
+                              )}
+                              <span>{w.ktx}</span>
+                            </span>
+                          );
+                        })() : (
+                          <span className="text-xs text-mu font-semibold whitespace-nowrap">—</span>
+                        )}
                       </td>
                     )}
                     {isColVisible('day') && (

@@ -31,21 +31,23 @@ const BACKUP_TABLES: {
   sheetName: string;
   maxRows?: number;
   orderBy?: string;
+  ktxColumn?: string;
 }[] = [
-  { key: 'workers', label: 'Danh sách Công nhân', sheetName: 'Cong_Nhan', maxRows: 15000 },
-  { key: 'beds', label: 'Quản lý Giường', sheetName: 'Giuong', maxRows: 15000 },
-  { key: 'bed_reservations', label: 'Giữ chỗ giường đoàn sắp vào', sheetName: 'Giu_Cho_Giuong', maxRows: 5000, orderBy: 'created_at' },
-  { key: 'facilities', label: 'Cơ sở vật chất', sheetName: 'Co_So_Vat_Chat', maxRows: 10000 },
-  { key: 'room_units', label: 'Cấu hình Phòng & Giới tính', sheetName: 'Cau_Hinh_Phong', maxRows: 5000 },
+  { key: 'ktx_zones', label: 'Danh mục Khu KTX (Multi-Hub)', sheetName: 'Danh_Muc_KTX', maxRows: 200, orderBy: 'sort_order', ktxColumn: 'name' },
+  { key: 'workers', label: 'Danh sách Công nhân', sheetName: 'Cong_Nhan', maxRows: 15000, ktxColumn: 'ktx' },
+  { key: 'beds', label: 'Quản lý Giường', sheetName: 'Giuong', maxRows: 15000, ktxColumn: 'ktx' },
+  { key: 'bed_reservations', label: 'Giữ chỗ giường đoàn sắp vào', sheetName: 'Giu_Cho_Giuong', maxRows: 5000, orderBy: 'created_at', ktxColumn: 'ktx' },
+  { key: 'facilities', label: 'Cơ sở vật chất', sheetName: 'Co_So_Vat_Chat', maxRows: 10000, ktxColumn: 'ktx' },
+  { key: 'room_units', label: 'Cấu hình Phòng & Giới tính', sheetName: 'Cau_Hinh_Phong', maxRows: 5000, ktxColumn: 'ktx' },
   { key: 'system_settings', label: 'Cấu hình Hệ thống & 3D', sheetName: 'Cau_Hinh_He_Thong', maxRows: 500, orderBy: 'key' },
-  { key: 'maintenance_tickets', label: 'Phiếu Kỹ thuật & Bảo trì', sheetName: 'Phieu_Bao_Tri', maxRows: 5000, orderBy: 'created_at' },
-  { key: 'worker_registrations', label: 'Hồ sơ Đăng ký QR', sheetName: 'Ho_So_QR', maxRows: 5000, orderBy: 'created_at' },
-  { key: 'worker_entry_log', label: 'Nhật ký Biến động Vào', sheetName: 'Bien_Dong_Vao', maxRows: 5000, orderBy: 'entered_at' },
-  { key: 'worker_deletion_log', label: 'Nhật ký Biến động Ra', sheetName: 'Bien_Dong_Ra', maxRows: 5000, orderBy: 'deleted_at' },
-  { key: 'worker_stay_history', label: 'Kho Lịch sử Lưu trú', sheetName: 'Lich_Su_Luu_Tru', maxRows: 10000, orderBy: 'archived_at' },
+  { key: 'maintenance_tickets', label: 'Phiếu Kỹ thuật & Bảo trì', sheetName: 'Phieu_Bao_Tri', maxRows: 5000, orderBy: 'created_at', ktxColumn: 'ktx' },
+  { key: 'worker_registrations', label: 'Hồ sơ Đăng ký QR', sheetName: 'Ho_So_QR', maxRows: 5000, orderBy: 'created_at', ktxColumn: 'ktx' },
+  { key: 'worker_entry_log', label: 'Nhật ký Biến động Vào', sheetName: 'Bien_Dong_Vao', maxRows: 5000, orderBy: 'entered_at', ktxColumn: 'ktx' },
+  { key: 'worker_deletion_log', label: 'Nhật ký Biến động Ra', sheetName: 'Bien_Dong_Ra', maxRows: 5000, orderBy: 'deleted_at', ktxColumn: 'ktx' },
+  { key: 'worker_stay_history', label: 'Kho Lịch sử Lưu trú', sheetName: 'Lich_Su_Luu_Tru', maxRows: 10000, orderBy: 'archived_at', ktxColumn: 'ktx' },
   { key: 'shift_handover_logs', label: 'Sổ Giao ca 24/7', sheetName: 'So_Giao_Ca', maxRows: 3000, orderBy: 'created_at' },
   { key: 'tam_tru_batches', label: 'Nhật ký Đợt nộp Tạm trú', sheetName: 'Dot_Nop_Tam_Tru', maxRows: 2000, orderBy: 'created_at' },
-  { key: 'daily_occupancy_snapshots', label: 'Snapshot Quân số Hàng ngày', sheetName: 'Snapshot_Hang_Ngay', maxRows: 3000, orderBy: 'snapshot_date' },
+  { key: 'daily_occupancy_snapshots', label: 'Snapshot Quân số Hàng ngày', sheetName: 'Snapshot_Hang_Ngay', maxRows: 3000, orderBy: 'snapshot_date', ktxColumn: 'ktx' },
   { key: 'worker_disciplines', label: 'Sổ Vi phạm & Kỷ luật KTX', sheetName: 'Vi_Pham_Ky_Luat', maxRows: 5000, orderBy: 'created_at' },
   { key: 'worker_blacklist', label: 'Danh sách Đen (Blacklist)', sheetName: 'Danh_Sach_Den', maxRows: 5000, orderBy: 'created_at' },
   { key: 'profiles', label: 'Tài khoản & Phân quyền', sheetName: 'Tai_Khoan', maxRows: 1000 },
@@ -150,14 +152,27 @@ async function fetchPagedTable(
   }
 }
 
-export async function fetchFullSystemBackupSnapshot(actor: string): Promise<FullSystemBackupSnapshot> {
+export async function fetchFullSystemBackupSnapshot(
+  actor: string,
+  ktxScope?: string
+): Promise<FullSystemBackupSnapshot> {
   const now = new Date();
   const generatedAt = now.toISOString();
   const generatedAtVN = now.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+  const normalizedScope = (ktxScope || '').trim();
+  const isScopedSingleKtx = Boolean(normalizedScope && normalizedScope.toLowerCase() !== 'all');
+  const scopeLower = normalizedScope.toLowerCase();
 
   const results = await Promise.all(
     BACKUP_TABLES.map(async (cfg) => {
       const res = await fetchPagedTable(cfg.key, cfg.maxRows ?? 5000, cfg.orderBy);
+      if (isScopedSingleKtx && cfg.ktxColumn && res.rows.length > 0) {
+        const col = cfg.ktxColumn;
+        const filteredRows = res.rows.filter(
+          row => String(row[col] ?? '').trim().toLowerCase() === scopeLower
+        );
+        return { cfg, res: { ...res, rows: filteredRows } };
+      }
       return { cfg, res };
     })
   );
@@ -180,8 +195,10 @@ export async function fetchFullSystemBackupSnapshot(actor: string): Promise<Full
   });
 
   return {
-    schemaVersion: '1.0',
-    systemName: 'KTX Phước Vĩnh Tây — Quản lý Ký túc xá Công nhân',
+    schemaVersion: '1.1',
+    systemName: isScopedSingleKtx
+      ? `${normalizedScope} — Bản sao lưu theo khu KTX`
+      : 'Hệ thống Quản lý Ký túc xá (Multi-KTX Hub)',
     generatedAt,
     generatedAtVN,
     actor,
@@ -191,8 +208,25 @@ export async function fetchFullSystemBackupSnapshot(actor: string): Promise<Full
   };
 }
 
-export async function exportFullSystemExcelBackup(actor: string): Promise<FullSystemBackupSnapshot> {
-  const snapshot = await fetchFullSystemBackupSnapshot(actor);
+function buildBackupScopeSlug(ktxScope?: string): string {
+  const clean = (ktxScope || '').trim();
+  if (!clean || clean.toLowerCase() === 'all') return 'MultiKTX_FullBackup';
+  const ascii = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+  return `KTX_${ascii || 'Zone'}_Backup`;
+}
+
+export async function exportFullSystemExcelBackup(
+  actor: string,
+  ktxScope?: string
+): Promise<FullSystemBackupSnapshot> {
+  const snapshot = await fetchFullSystemBackupSnapshot(actor, ktxScope);
   const stamp = formatVNFileTimestamp(new Date(snapshot.generatedAt));
 
   const overviewRows = snapshot.summaries.map((s, idx) => ({
@@ -202,6 +236,7 @@ export async function exportFullSystemExcelBackup(actor: string): Promise<FullSy
     'TÊN SHEET': s.sheetName,
     'SỐ BẢN GHI': s.count,
     'TRẠNG THÁI': s.ok ? 'Thành công' : `Chưa khả dụng (${s.error || 'Chưa tạo bảng'})`,
+    'PHẠM VI': ktxScope && ktxScope !== 'all' ? ktxScope : 'Toàn hệ thống (Hợp nhất)',
     'NGƯỜI SAO LƯU': snapshot.actor,
     'THỜI GIAN (VN)': snapshot.generatedAtVN,
   }));
@@ -218,12 +253,15 @@ export async function exportFullSystemExcelBackup(actor: string): Promise<FullSy
     })),
   ];
 
-  exportMultiSheetExcel(sheets, `KTX_PhuocVinhTay_FullBackup_${stamp}.xlsx`);
+  exportMultiSheetExcel(sheets, `${buildBackupScopeSlug(ktxScope)}_${stamp}.xlsx`);
   return snapshot;
 }
 
-export async function exportFullSystemJsonBackup(actor: string): Promise<FullSystemBackupSnapshot> {
-  const snapshot = await fetchFullSystemBackupSnapshot(actor);
+export async function exportFullSystemJsonBackup(
+  actor: string,
+  ktxScope?: string
+): Promise<FullSystemBackupSnapshot> {
+  const snapshot = await fetchFullSystemBackupSnapshot(actor, ktxScope);
   const stamp = formatVNFileTimestamp(new Date(snapshot.generatedAt));
   const jsonContent = JSON.stringify(snapshot, null, 2);
   const blob = new Blob([jsonContent], { type: 'application/json;charset=utf-8' });
@@ -233,7 +271,7 @@ export async function exportFullSystemJsonBackup(actor: string): Promise<FullSys
     const a = document.createElement('a');
     a.style.display = 'none';
     a.href = url;
-    a.download = `KTX_PhuocVinhTay_FullBackup_${stamp}.json`;
+    a.download = `${buildBackupScopeSlug(ktxScope)}_${stamp}.json`;
     document.body.appendChild(a);
     a.click();
     setTimeout(() => {
@@ -259,6 +297,7 @@ export interface RestorableTableMeta {
  * authentication roles and preserve tamper-evident audit history.
  */
 export const RESTORABLE_TABLES: RestorableTableMeta[] = [
+  { key: 'ktx_zones', label: 'Danh mục Khu KTX (Multi-Hub)', pk: 'id' },
   { key: 'workers', label: 'Danh sách Công nhân', pk: 'id' },
   { key: 'beds', label: 'Quản lý Giường', pk: 'id' },
   { key: 'bed_reservations', label: 'Giữ chỗ giường đoàn sắp vào', pk: 'id' },

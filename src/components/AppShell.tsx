@@ -1,11 +1,14 @@
 'use client';
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { Building2, ShieldCheck } from 'lucide-react';
+import { Building2, Layers, ShieldCheck } from 'lucide-react';
 import Sidebar from './Sidebar';
 import GlobalTopBar from './GlobalTopBar';
 import MobileBottomNav from './MobileBottomNav';
 import { useAuth } from '@/context/AuthContext';
+import { useOperations } from '@/context/OperationsContext';
+import { getKtxAccentToken, resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
+import { isAllKtxScope } from '@/lib/operationalTruth';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { PageReveal } from '@/components/ui/MotionPrimitives';
 import CommandPalette from '@/components/ui/CommandPalette';
@@ -23,6 +26,8 @@ const TECHNICIAN_ALLOWED_PATHS = ['/maintenance', '/ktx-3d', '/facilities', '/sh
  */
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const { currentUser, isTechnician, loading } = useAuth();
+  const { selectedKtxScope, setSelectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -32,6 +37,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     isTechnician &&
     !isPublicPath &&
     !TECHNICIAN_ALLOWED_PATHS.some(p => pathname?.startsWith(p));
+
+  const activeZones = useMemo(
+    () => ktxZones.filter(z => z.status !== 'archived'),
+    [ktxZones]
+  );
+
+  const showConsolidatedStrip =
+    !isTechnician &&
+    !isPublicPath &&
+    isAllKtxScope(selectedKtxScope) &&
+    activeZones.length > 1;
 
   useEffect(() => {
     if (!loading && !currentUser && !isPublicPath) {
@@ -59,7 +75,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <span className="absolute -inset-2 rounded-3xl border border-pri2/30 animate-ping opacity-30 pointer-events-none" />
           </div>
           <div className="text-center space-y-1">
-            <p className="text-sm font-bold text-tx tracking-tight">KTX Phước Vĩnh Tây</p>
+            <p className="text-sm font-bold text-tx tracking-tight">Hệ Thống Quản Lý Ký Túc Xá</p>
             <p className="text-xs text-mu">Đang xác thực phiên làm việc...</p>
           </div>
         </div>
@@ -85,6 +101,38 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <Sidebar />
       <div className="flex-1 min-w-0 flex flex-col lg:h-screen lg:overflow-hidden">
         <GlobalTopBar />
+        {showConsolidatedStrip && (
+          <div
+            aria-label="Chỉ báo chế độ hợp nhất đa khu KTX"
+            className="hidden lg:flex items-center justify-between gap-3 px-5 h-7 shrink-0 bg-surf/85 border-b border-bdr text-[11px] text-mu"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Layers size={12} className="text-lnk shrink-0" />
+              <span className="font-semibold text-tx">Chế độ hợp nhất</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{activeZones.length} khu đang vận hành</span>
+            </div>
+            <div className="flex items-center gap-3 overflow-x-auto scrollbar-none">
+              <span className="text-[10.5px] text-ic shrink-0">Mở độc lập:</span>
+              {activeZones.slice(0, 6).map(z => {
+                const meta = resolveKtxZoneMeta(z.name, ktxZones);
+                const accent = getKtxAccentToken(meta.accent_color);
+                return (
+                  <button
+                    key={z.name}
+                    type="button"
+                    onClick={() => setSelectedKtxScope(z.name)}
+                    title={`Chuyển sang chế độ độc lập: ${z.name}`}
+                    className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-tx/80 hover:text-lnk transition-colors cursor-pointer shrink-0"
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${accent.dotClass}`} />
+                    <span>{meta.code}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <main
           className="flex-1 min-w-0 overflow-x-clip lg:overflow-y-auto pt-[calc(52px+env(safe-area-inset-top,0px))] pb-[calc(76px+env(safe-area-inset-bottom,0px))] lg:pt-0 lg:pb-0"
           suppressHydrationWarning

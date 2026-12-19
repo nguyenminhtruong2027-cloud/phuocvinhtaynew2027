@@ -27,6 +27,7 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useSearchParams } from 'next/navigation';
 import { useKtxStructure, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
+import { resolveCanonicalKtxName } from '@/lib/ktxZones';
 import { formatAssignedBlocksSummary } from '@/lib/blockScope';
 import { FacilityItem, fetchFacilitiesList, fetchRoomCapacities, resolveRoomCapacity, normalizeRoomLabel, RoomCapacityMap } from '@/lib/facilityCapacity';
 import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bedReservations';
@@ -2612,14 +2613,14 @@ export function WorkerManagementClient() {
     if (prevGlobalKtxRef.current === null) {
       prevGlobalKtxRef.current = selectedKtxScope;
       if (!hasExplicitUrlKtx && selectedKtxScope && selectedKtxScope !== 'all') {
-        setFilters(prev => (prev.ktx === selectedKtxScope ? prev : { ...prev, ktx: selectedKtxScope, day: '', phongSo: '' }));
+        setFilters(prev => (prev.ktx === selectedKtxScope ? prev : { ...prev, ktx: selectedKtxScope, building: '', room: '', toTruong: '' }));
       }
       return;
     }
     if (prevGlobalKtxRef.current !== selectedKtxScope) {
       prevGlobalKtxRef.current = selectedKtxScope;
       const nextKtx = selectedKtxScope === 'all' ? '' : selectedKtxScope;
-      setFilters(prev => (prev.ktx === nextKtx ? prev : { ...prev, ktx: nextKtx, day: '', phongSo: '' }));
+      setFilters(prev => (prev.ktx === nextKtx ? prev : { ...prev, ktx: nextKtx, building: '', room: '', toTruong: '' }));
       setPage(1);
     }
   }, [selectedKtxScope, searchParams]);
@@ -2885,7 +2886,8 @@ export function WorkerManagementClient() {
   }, [workers, roomCapacities]);
 
   const handleSave = useCallback(async (rawData: Worker): Promise<boolean> => {
-    const normalizedKtx = normalizeKtxLabel(rawData.ktx || '');
+    const baseKtx = normalizeKtxLabel(rawData.ktx || '');
+    const normalizedKtx = resolveCanonicalKtxName(baseKtx) || baseKtx;
     const normalizedDay = normalizeDayLabel(rawData.day || '');
     const data: Worker = {
       ...rawData,
@@ -3333,7 +3335,8 @@ export function WorkerManagementClient() {
 
   const handleImport = useCallback(async (rows: Worker[]) => {
     const normalizedRows = rows.map(r => {
-      const ktx = normalizeKtxLabel(r.ktx || '');
+      const baseKtx = normalizeKtxLabel(r.ktx || '');
+      const ktx = resolveCanonicalKtxName(baseKtx) || baseKtx;
       const day = normalizeDayLabel(r.day || '');
       return {
         ...r,

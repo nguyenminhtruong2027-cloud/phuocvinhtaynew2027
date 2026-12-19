@@ -60,6 +60,8 @@ import {
   formatRoomDisplay,
   normalizeRoomLabel,
 } from '@/lib/facilityCapacity';
+import { getKtxAccentToken, resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
+import { isAllKtxScope, matchesKtxScope } from '@/lib/operationalTruth';
 import { getTicketCategoryShortLabel } from '@/lib/maintenanceTickets';
 import {
   BlacklistRecord,
@@ -149,7 +151,8 @@ export default function CommandPalette() {
   const pathname = usePathname();
   const { workers, workerIndex, refreshWorkers, refreshing } = useWorkers();
   const { isAdmin, isTechnician } = useAuth();
-  const { activeTickets, policy, refreshOperations, openActionInbox, totalActionInboxCount } = useOperations();
+  const { activeTickets, policy, refreshOperations, openActionInbox, totalActionInboxCount, selectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
   const { openWorker360, openRoom360, openUnit360 } = useWorkspace();
 
   const [themeMode, setThemeMode] = useState<ThemeMode>('midnight');
@@ -628,11 +631,20 @@ export default function CommandPalette() {
     if (isTechnician) return [];
     if (parsedSearch.mode !== 'all') return [];
     if (!parsedSearch.raw) return [];
-    const matched = workerIndex.search(parsedSearch.raw, { limit: 7 });
+    const rawMatched = workerIndex.search(parsedSearch.raw, { limit: 14 });
+    const scopedFirst = !isAllKtxScope(selectedKtxScope)
+      ? [...rawMatched].sort((a, b) => {
+          const aIn = matchesKtxScope(a.ktx, selectedKtxScope) ? 0 : 1;
+          const bIn = matchesKtxScope(b.ktx, selectedKtxScope) ? 0 : 1;
+          return aIn - bIn;
+        })
+      : rawMatched;
+    const matched = scopedFirst.slice(0, 7);
 
     return matched.map(w => {
+      const zMeta = w.ktx ? resolveKtxZoneMeta(w.ktx, ktxZones) : null;
+      const zAccent = zMeta ? getKtxAccentToken(zMeta.accent_color) : null;
       const loc = [
-        w.ktx,
         w.day,
         w.phongSo ? `P.${w.phongSo}` : '',
         w.giuong ? `G${w.giuong.replace(/^(?:giường|giuong|g[.\s]*)\s*/i, '').trim()}` : '',
@@ -643,9 +655,20 @@ export default function CommandPalette() {
         id: `worker-${w.id}`,
         group: 'worker',
         label: w.hoVaTen || 'Không tên',
-        sublabel: w.toTruong ? `Tổ trưởng: ${w.toTruong}` : w.donVi || 'Công nhân KTX',
+        sublabel: [
+          zMeta ? `[${zMeta.code}]` : '',
+          w.toTruong ? `Tổ trưởng: ${w.toTruong}` : w.donVi || 'Công nhân KTX',
+        ]
+          .filter(Boolean)
+          .join(' · '),
         badge: (
-          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+          <div className="flex items-center gap-2 flex-wrap justify-end text-[11px]">
+            {zMeta && zAccent && (
+              <span className="inline-flex items-center gap-1 font-mono font-bold text-tx">
+                <span className={`w-1.5 h-1.5 rounded-full ${zAccent.dotClass}`} />
+                {zMeta.code}
+              </span>
+            )}
             {loc && <MonoChip tone="blue">{loc}</MonoChip>}
             {w.maNV && <MonoChip>#{w.maNV}</MonoChip>}
             <StatusTag tone={w.tamTruStatus === 'registered' ? 'teal' : 'amber'}>
@@ -658,12 +681,12 @@ export default function CommandPalette() {
           setOpen(false);
           openWorker360(w.id, {
             label: w.hoVaTen || 'Công nhân',
-            sublabel: loc || w.donVi || undefined,
+            sublabel: [zMeta ? `[${zMeta.code}]` : '', loc || w.donVi || ''].filter(Boolean).join(' · ') || undefined,
           });
         },
       };
     });
-  }, [isTechnician, parsedSearch, workerIndex, openWorker360]);
+  }, [isTechnician, parsedSearch, workerIndex, openWorker360, selectedKtxScope, ktxZones]);
 
   const roomMatches: CommandItem[] = useMemo(() => {
     if (parsedSearch.mode !== 'all' && parsedSearch.mode !== 'room') return [];
@@ -671,29 +694,42 @@ export default function CommandPalette() {
     if (!q && parsedSearch.mode !== 'room') return [];
     if (roomsCatalog.length === 0) return [];
     const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
-    const matched = roomsCatalog
-      .filter(f => {
-        if (f.is_visible === false) return false;
-        if (tokens.length === 0) return true;
-        const normR = normalizeRoomLabel(f.phong_khu_vuc);
-        const hay = stripVN(
-          `${f.ktx} ${f.day} phong ${normR} p.${normR} p${normR} ${f.phong_khu_vuc} ${f.ghi_chu || ''}`
-        );
-        return tokens.every(tok => hay.includes(tok));
-      })
-      .slice(0, parsedSearch.mode === 'room' ? 10 : 6);
+    const rawMatched = roomsCatalog.filter(f => {
+      if (f.is_visible === false) return false;
+      if (tokens.length === 0) return true;
+      const normR = normalizeRoomLabel(f.phong_khu_vuc);
+      const zMeta = resolveKtxZoneMeta(f.ktx, ktxZones);
+      const hay = stripVN(
+        `${f.ktx} ${zMeta.code} ${f.day} phong ${normR} p.${normR} p${normR} ${f.phong_khu_vuc} ${f.ghi_chu || ''}`
+      );
+      return tokens.every(tok => hay.includes(tok));
+    });
+    const ordered = !isAllKtxScope(selectedKtxScope)
+      ? [...rawMatched].sort((a, b) => {
+          const aIn = matchesKtxScope(a.ktx, selectedKtxScope) ? 0 : 1;
+          const bIn = matchesKtxScope(b.ktx, selectedKtxScope) ? 0 : 1;
+          return aIn - bIn;
+        })
+      : rawMatched;
+    const matched = ordered.slice(0, parsedSearch.mode === 'room' ? 10 : 6);
 
     return matched.map(f => {
       const normR = normalizeRoomLabel(f.phong_khu_vuc);
       const roomLabel = formatRoomDisplay(f.phong_khu_vuc);
       const liveResidents = workerIndex.getRoomResidents(f.ktx, f.day, normR).length;
+      const zMeta = resolveKtxZoneMeta(f.ktx, ktxZones);
+      const zAccent = getKtxAccentToken(zMeta.accent_color);
       return {
         id: `room-${f.id}`,
         group: 'room' as const,
-        label: `${f.day} · ${roomLabel}`,
+        label: `[${zMeta.code}] ${f.day} · ${roomLabel}`,
         sublabel: `${f.ktx} · ${liveResidents}/${f.giuong || 20} người · Mở ngăn kéo 360°`,
         badge: (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-tx">
+              <span className={`w-1.5 h-1.5 rounded-full ${zAccent.dotClass}`} />
+              {zMeta.code}
+            </span>
             <MonoChip tone="blue">Xem 360°</MonoChip>
           </div>
         ),
@@ -701,13 +737,13 @@ export default function CommandPalette() {
         onSelect: () => {
           setOpen(false);
           openRoom360(f.ktx, f.day, normR, {
-            label: `${f.day} · ${roomLabel}`,
+            label: `[${zMeta.code}] ${f.day} · ${roomLabel}`,
             sublabel: f.ktx,
           });
         },
       };
     });
-  }, [parsedSearch, roomsCatalog, workerIndex, openRoom360]);
+  }, [parsedSearch, roomsCatalog, workerIndex, openRoom360, selectedKtxScope, ktxZones]);
 
   const teamMatches: CommandItem[] = useMemo(() => {
     if (isTechnician) return [];
@@ -1130,9 +1166,15 @@ export default function CommandPalette() {
               <span>Mở</span>
             </span>
           </div>
-          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-ic">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-ic">
             <Command size={11} />
-            <span>{pathname === '/' ? 'Tổng quan' : pathname}</span>
+            <span>
+              {isAllKtxScope(selectedKtxScope)
+                ? 'Hợp nhất'
+                : `[${resolveKtxZoneMeta(selectedKtxScope, ktxZones).code}]`}
+              {' · '}
+              {pathname === '/' ? 'Tổng quan' : pathname}
+            </span>
           </span>
         </div>
       </div>

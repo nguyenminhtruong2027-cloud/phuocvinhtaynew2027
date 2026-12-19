@@ -38,6 +38,7 @@ import {
 } from '../scene/roomBuilder';
 import type { CampusBlueprintConfig } from '../scene/campusLayoutConfig';
 import { disposeObject3D } from '../scene/materials';
+import type { KtxZoneRecord } from '@/lib/ktxZones';
 
 export interface Ktx3DViewportHandle {
   captureSnapshot: () => string | null;
@@ -60,6 +61,7 @@ interface Ktx3DViewportProps {
   navMode: CameraNavMode;
   blueprintConfig: CampusBlueprintConfig;
   ktxNodes: CampusKtxNode[];
+  ktxZones?: KtxZoneRecord[];
   colorMode: CampusColorMode;
   unitXRayFilter: UnitXRayFilter | null;
   assignedOnlyFilter: boolean;
@@ -179,6 +181,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     navMode,
     blueprintConfig,
     ktxNodes,
+    ktxZones,
     colorMode,
     unitXRayFilter,
     assignedOnlyFilter,
@@ -1207,7 +1210,8 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
         showFunctionalRooms,
         showHiddenRooms,
         hiddenBuildingKeys.length > 0 ? new Set(hiddenBuildingKeys) : undefined,
-        activeFloorFilter
+        activeFloorFilter,
+        ktxZones
       );
       built.roofsGroup.visible = !stateRef.current.hideRoofs && !(activeFloorFilter && activeFloorFilter > 0);
       built.functionalGroup.visible = showFunctionalRooms;
@@ -1332,6 +1336,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     campusScopeKey,
     blueprintConfig,
     ktxNodes,
+    ktxZones,
     activeRoom,
     activeRoomBeds,
     sceneTheme,
