@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BedDouble,
@@ -13,17 +14,15 @@ import {
   Layers,
   Loader2,
   MapPin,
-  Plus,
   QrCode,
   Sparkles,
-  Trash2,
-  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useOperations } from '@/context/OperationsContext';
+import type { FacilityItem } from '@/lib/facilityCapacity';
 import {
   buildWizardRoomsPreview,
   generateZoneCode,
@@ -33,34 +32,23 @@ import {
   type ProvisionKtxResult,
   type ProvisionProgress,
 } from '@/lib/ktxZones';
+import BatchBlocksBuilder, {
+  createSmartBlockDraft,
+  type TemplateCampusOption,
+} from './BatchBlocksBuilder';
 
 interface KtxOnboardingWizardModalProps {
   existingKtxNames: string[];
+  templateCampuses?: TemplateCampusOption[];
+  allFacilities?: FacilityItem[];
   onClose: () => void;
   onSuccess?: (result: ProvisionKtxResult) => void;
 }
 
-function createDefaultBlock(index: number, style: KtxLayoutStyle): OnboardingBlockDraft {
-  const isMultistory = style === 'multistory';
-  return {
-    id: `blk-${Date.now()}-${index}`,
-    name: isMultistory ? `Tòa ${String.fromCharCode(64 + index)}` : `Dãy ${index}`,
-    kind: 'accommodation',
-    floors: isMultistory ? 3 : 1,
-    roomsPerFloor: isMultistory ? 8 : 14,
-    numberingStyle: isMultistory ? 'floor' : 'sequential',
-    capacityPerRoom: isMultistory ? 8 : 20,
-    bunkBedsPerRoom: isMultistory ? 4 : 10,
-    acPerRoom: isMultistory ? 1 : 2,
-    fansPerRoom: 2,
-    socketsPerRoom: 4,
-    lightsPerRoom: 2,
-    lockersPerRoom: isMultistory ? 8 : 0,
-  };
-}
-
 export default function KtxOnboardingWizardModal({
   existingKtxNames,
+  templateCampuses = [],
+  allFacilities = [],
   onClose,
   onSuccess,
 }: KtxOnboardingWizardModalProps) {
@@ -81,8 +69,8 @@ export default function KtxOnboardingWizardModal({
 
   // Step 2: Flexible Multi-Block / Multi-Story Builder
   const [blocks, setBlocks] = useState<OnboardingBlockDraft[]>(() => [
-    createDefaultBlock(1, 'multistory'),
-    createDefaultBlock(2, 'multistory'),
+    createSmartBlockDraft(1, 'multistory'),
+    createSmartBlockDraft(2, 'multistory'),
   ]);
 
   // Step 3: Provisioning State
@@ -97,6 +85,7 @@ export default function KtxOnboardingWizardModal({
   }, [name, existingKtxNames]);
 
   const previewRooms = useMemo(() => buildWizardRoomsPreview(name || 'KTX Mới', blocks), [name, blocks]);
+  const overRoomLimit = previewRooms.length > 500;
 
   const previewStats = useMemo(() => {
     let accRooms = 0;
@@ -130,72 +119,18 @@ export default function KtxOnboardingWizardModal({
     setLayoutStyle(preset);
     if (preset === 'rows') {
       setBlocks([
-        {
-          ...createDefaultBlock(1, 'rows'),
-          name: 'Dãy 1',
-          floors: 1,
-          roomsPerFloor: 14,
-          numberingStyle: 'sequential',
-          capacityPerRoom: 20,
-          bunkBedsPerRoom: 10,
-          acPerRoom: 2,
-        },
-        {
-          ...createDefaultBlock(2, 'rows'),
-          name: 'Dãy 2',
-          floors: 1,
-          roomsPerFloor: 14,
-          numberingStyle: 'sequential',
-          capacityPerRoom: 20,
-          bunkBedsPerRoom: 10,
-          acPerRoom: 2,
-        },
+        createSmartBlockDraft(1, 'rows', { name: 'Dãy 1', roomsPerFloor: 14, capacityPerRoom: 20, bunkBedsPerRoom: 10, acPerRoom: 2 }),
+        createSmartBlockDraft(2, 'rows', { name: 'Dãy 2', roomsPerFloor: 14, capacityPerRoom: 20, bunkBedsPerRoom: 10, acPerRoom: 2 }),
       ]);
     } else if (preset === 'multistory') {
       setBlocks([
-        {
-          ...createDefaultBlock(1, 'multistory'),
-          name: 'Tòa A',
-          floors: 3,
-          roomsPerFloor: 8,
-          numberingStyle: 'floor',
-          capacityPerRoom: 8,
-          bunkBedsPerRoom: 4,
-          acPerRoom: 1,
-        },
-        {
-          ...createDefaultBlock(2, 'multistory'),
-          name: 'Tòa B',
-          floors: 3,
-          roomsPerFloor: 8,
-          numberingStyle: 'floor',
-          capacityPerRoom: 8,
-          bunkBedsPerRoom: 4,
-          acPerRoom: 1,
-        },
+        createSmartBlockDraft(1, 'multistory', { name: 'Tòa A', floors: 3, roomsPerFloor: 8, capacityPerRoom: 8, bunkBedsPerRoom: 4, acPerRoom: 1 }),
+        createSmartBlockDraft(2, 'multistory', { name: 'Tòa B', floors: 3, roomsPerFloor: 8, capacityPerRoom: 8, bunkBedsPerRoom: 4, acPerRoom: 1 }),
       ]);
     } else {
       setBlocks([
-        {
-          ...createDefaultBlock(1, 'multistory'),
-          name: 'Tòa A',
-          floors: 3,
-          roomsPerFloor: 6,
-          numberingStyle: 'floor',
-          capacityPerRoom: 8,
-          bunkBedsPerRoom: 4,
-          acPerRoom: 1,
-        },
-        {
-          ...createDefaultBlock(2, 'rows'),
-          name: 'Dãy 1',
-          floors: 1,
-          roomsPerFloor: 10,
-          numberingStyle: 'sequential',
-          capacityPerRoom: 16,
-          bunkBedsPerRoom: 8,
-          acPerRoom: 2,
-        },
+        createSmartBlockDraft(1, 'multistory', { name: 'Tòa A', floors: 3, roomsPerFloor: 6, capacityPerRoom: 8, bunkBedsPerRoom: 4, acPerRoom: 1 }),
+        createSmartBlockDraft(2, 'rows', { name: 'Dãy 1', floors: 1, roomsPerFloor: 10, capacityPerRoom: 16, bunkBedsPerRoom: 8, acPerRoom: 2 }),
         {
           id: `blk-func-${Date.now()}`,
           name: 'Khu Nhà Ăn & Tiện Ích',
@@ -214,41 +149,6 @@ export default function KtxOnboardingWizardModal({
         },
       ]);
     }
-  };
-
-  const updateBlock = (id: string, patch: Partial<OnboardingBlockDraft>) => {
-    setBlocks(prev => prev.map(b => (b.id === id ? { ...b, ...patch } : b)));
-  };
-
-  const addBlock = (kind: 'accommodation' | 'functional') => {
-    const nextIdx = blocks.filter(b => b.kind === 'accommodation').length + 1;
-    if (kind === 'functional') {
-      setBlocks(prev => [
-        ...prev,
-        {
-          id: `blk-func-${Date.now()}`,
-          name: 'Khu Chức Năng',
-          kind: 'functional',
-          floors: 1,
-          roomsPerFloor: 1,
-          numberingStyle: 'sequential',
-          capacityPerRoom: 0,
-          bunkBedsPerRoom: 0,
-          acPerRoom: 1,
-          fansPerRoom: 4,
-          socketsPerRoom: 4,
-          lightsPerRoom: 4,
-          lockersPerRoom: 0,
-          functionalNames: 'Nhà ăn, Nhà xe, Phòng bảo vệ',
-        },
-      ]);
-      return;
-    }
-    setBlocks(prev => [...prev, createDefaultBlock(nextIdx, layoutStyle)]);
-  };
-
-  const removeBlock = (id: string) => {
-    setBlocks(prev => prev.filter(b => b.id !== id));
   };
 
   const handleProvision = async () => {
@@ -558,199 +458,33 @@ export default function KtxOnboardingWizardModal({
             </div>
           ) : step === 2 ? (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-extrabold text-tx">
-                    Thiết kế từng Dãy / Tòa nhà tại {name || 'KTX Mới'}
-                  </h3>
-                  <p className="text-xs text-mu">
-                    Mỗi dãy hoặc tòa nhà có thể tùy chỉnh số tầng, số phòng/tầng, sức chứa và định mức thiết bị riêng.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => addBlock('accommodation')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pri hover:bg-pri2 text-white text-xs font-bold cursor-pointer"
-                  >
-                    <Plus size={14} />
-                    <span>Thêm Dãy / Tòa ở</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => addBlock('functional')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surf hover:bg-act border border-bdr2 text-xs font-bold text-tx cursor-pointer"
-                  >
-                    <UtensilsCrossed size={13} className="text-wn" />
-                    <span>Thêm Khu chức năng</span>
-                  </button>
-                </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-tx">
+                  Thiết kế cấu trúc Dãy / Tòa &amp; Dải phòng tại {name || 'KTX Mới'}
+                </h3>
+                <p className="text-xs text-mu mt-0.5">
+                  Tạo nhanh nhiều dãy cùng lúc, nhân bản cấu trúc từ khu có sẵn, hoặc tùy biến dải số phòng cho từng dãy.
+                </p>
               </div>
 
-              <div className="space-y-3">
-                {blocks.map((blk, idx) => (
-                  <div
-                    key={blk.id}
-                    className="rounded-xl bg-page border border-bdr2 p-4 space-y-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-bdr">
-                      <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                        <span className="w-6 h-6 rounded-lg bg-surf border border-bdr text-[11px] font-extrabold text-lnk flex items-center justify-center shrink-0">
-                          {idx + 1}
-                        </span>
-                        <input
-                          type="text"
-                          value={blk.name}
-                          onChange={e => updateBlock(blk.id, { name: e.target.value })}
-                          placeholder="Tên dãy / tòa (VD: Tòa A, Dãy 1...)"
-                          className="px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs sm:text-sm font-bold text-tx flex-1 max-w-xs"
-                        />
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                            blk.kind === 'functional'
-                              ? 'bg-amber-500/15 text-amber-500 border-amber-500/35'
-                              : 'bg-bdg/70 text-lnk border-bdr2'
-                          }`}
-                        >
-                          {blk.kind === 'functional' ? 'Khu chức năng' : 'Khu phòng ở'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removeBlock(blk.id)}
-                        disabled={blocks.length <= 1}
-                        className="p-1.5 rounded-lg text-mu hover:text-dgr hover:bg-dgrbg/40 cursor-pointer disabled:opacity-30"
-                        title="Xóa khối này"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
+              <BatchBlocksBuilder
+                ktxName={name || 'KTX Mới'}
+                layoutStyle={layoutStyle}
+                blocks={blocks}
+                onChange={setBlocks}
+                templateCampuses={templateCampuses}
+                allFacilities={allFacilities}
+              />
 
-                    {blk.kind === 'functional' ? (
-                      <div className="space-y-2">
-                        <label className="block text-[11px] font-semibold text-mu">
-                          Danh sách phòng/khu chức năng (ngăn cách bằng dấu phẩy)
-                        </label>
-                        <input
-                          type="text"
-                          value={blk.functionalNames || ''}
-                          onChange={e => updateBlock(blk.id, { functionalNames: e.target.value })}
-                          placeholder="VD: Nhà ăn số 1, Văn phòng BQL, Nhà xe"
-                          className="w-full px-3 py-2 rounded-lg bg-surf border border-bdr2 text-xs text-tx"
-                        />
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-                        <div>
-                          <label className="block text-[10.5px] font-semibold text-mu mb-1">Số tầng</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={15}
-                            value={blk.floors}
-                            onChange={e => {
-                              const floors = Math.max(1, Math.min(15, Number(e.target.value) || 1));
-                              updateBlock(blk.id, {
-                                floors,
-                                numberingStyle: floors > 1 ? 'floor' : blk.numberingStyle,
-                              });
-                            }}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-bold text-tx"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] font-semibold text-mu mb-1">Phòng / tầng</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={60}
-                            value={blk.roomsPerFloor}
-                            onChange={e =>
-                              updateBlock(blk.id, {
-                                roomsPerFloor: Math.max(1, Math.min(60, Number(e.target.value) || 1)),
-                              })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-bold text-tx"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] font-semibold text-mu mb-1">Kiểu số phòng</label>
-                          <select
-                            value={blk.numberingStyle}
-                            onChange={e =>
-                              updateBlock(blk.id, {
-                                numberingStyle: e.target.value as 'floor' | 'sequential',
-                              })
-                            }
-                            className="w-full px-2 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-semibold text-tx"
-                          >
-                            <option value="floor">101, 201...</option>
-                            <option value="sequential">1, 2, 3...</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] font-semibold text-mu mb-1">Chỗ / phòng</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={blk.capacityPerRoom}
-                            onChange={e => {
-                              const cap = Math.max(1, Math.min(50, Number(e.target.value) || 1));
-                              updateBlock(blk.id, {
-                                capacityPerRoom: cap,
-                                bunkBedsPerRoom: Math.ceil(cap / 2),
-                              });
-                            }}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-bold text-tx"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] font-semibold text-mu mb-1">Giường tầng</label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={30}
-                            value={blk.bunkBedsPerRoom}
-                            onChange={e =>
-                              updateBlock(blk.id, {
-                                bunkBedsPerRoom: Math.max(0, Number(e.target.value) || 0),
-                              })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-bold text-tx"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] font-semibold text-mu mb-1">Điều hòa / P</label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={10}
-                            value={blk.acPerRoom}
-                            onChange={e =>
-                              updateBlock(blk.id, { acPerRoom: Math.max(0, Number(e.target.value) || 0) })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-bold text-tx"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] font-semibold text-mu mb-1">Quạt / P</label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={20}
-                            value={blk.fansPerRoom}
-                            onChange={e =>
-                              updateBlock(blk.id, { fansPerRoom: Math.max(0, Number(e.target.value) || 0) })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-surf border border-bdr2 text-xs font-bold text-tx"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+              {overRoomLimit && (
+                <div className="rounded-xl bg-dgrbg/40 border border-dgr/35 p-3 flex items-center gap-2 text-xs text-dgr font-semibold">
+                  <AlertTriangle size={15} className="shrink-0" />
+                  <span>
+                    Tổng số phòng ({previewRooms.length}) vượt quá giới hạn 500 phòng/lần khởi tạo.
+                    Bạn hãy giảm bớt và dùng tính năng Mở rộng Dãy/Phòng sau khi tạo khu.
+                  </span>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
@@ -877,14 +611,23 @@ export default function KtxOnboardingWizardModal({
               {step < 3 ? (
                 <button
                   type="button"
+                  disabled={step === 2 && (previewRooms.length === 0 || overRoomLimit)}
                   onClick={() => {
                     if (step === 1 && (!name.trim() || duplicateName)) {
                       toast.error(duplicateName ? 'Tên khu KTX bị trùng.' : 'Vui lòng nhập tên khu KTX mới.');
                       return;
                     }
+                    if (step === 2 && previewRooms.length === 0) {
+                      toast.error('Vui lòng thêm ít nhất 1 dãy / tòa nhà.');
+                      return;
+                    }
+                    if (step === 2 && overRoomLimit) {
+                      toast.error('Tối đa 500 phòng mỗi đợt khởi tạo.');
+                      return;
+                    }
                     setStep(prev => (prev === 1 ? 2 : 3));
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pri hover:bg-pri2 text-white text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pri hover:bg-pri2 text-white text-xs font-bold cursor-pointer disabled:opacity-45"
                 >
                   <span>Tiếp tục</span>
                   <ArrowRight size={14} />
@@ -892,7 +635,7 @@ export default function KtxOnboardingWizardModal({
               ) : (
                 <button
                   type="button"
-                  disabled={provisioning}
+                  disabled={provisioning || overRoomLimit || previewRooms.length === 0}
                   onClick={() => void handleProvision()}
                   className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-pri hover:bg-pri2 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shadow-sm"
                 >

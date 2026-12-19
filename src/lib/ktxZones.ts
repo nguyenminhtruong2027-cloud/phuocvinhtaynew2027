@@ -133,13 +133,39 @@ export interface KtxRenameResult {
   settingsUpdated: string[];
 }
 
+export interface KtxDeleteImpactPreview {
+  activeWorkers: number;
+  totalWorkersHistory: number;
+  facilities: number;
+  daysCount: number;
+  beds: number;
+  tickets: number;
+  registrations: number;
+  profiles: number;
+  settingsKeysCount: number;
+  canDelete: boolean;
+}
+
+export interface KtxDeleteResult {
+  deletedName: string;
+  usedRpc: boolean;
+  totalDeleted: number;
+  counts: Record<string, number>;
+  settingsCleaned: string[];
+}
+
+export type RoomNumberingStyle = 'floor' | 'sequential' | 'even' | 'odd';
+
 export interface OnboardingBlockDraft {
   id: string;
   name: string;
   kind: 'accommodation' | 'functional';
   floors: number;
   roomsPerFloor: number;
-  numberingStyle: 'floor' | 'sequential';
+  numberingStyle: RoomNumberingStyle;
+  roomPrefix?: string;
+  startNumber?: number;
+  startFloor?: number;
   capacityPerRoom: number;
   bunkBedsPerRoom: number;
   acPerRoom: number;
@@ -179,9 +205,19 @@ export interface ProvisionProgress {
 export interface ProvisionKtxResult {
   zone: KtxZoneRecord;
   roomsCreated: number;
+  roomsSkipped?: number;
   bedsCreated: number;
   totalCapacity: number;
   warning?: string;
+}
+
+export interface ExpandKtxResult {
+  ktxName: string;
+  roomsCreated: number;
+  roomsSkipped: number;
+  bedsCreated: number;
+  totalCapacity: number;
+  skippedLabels: string[];
 }
 
 export const DEFAULT_PRIMARY_ZONE: KtxZoneRecord = {
@@ -1358,12 +1394,573 @@ export async function mergeKtxZonesAtomic(params: {
   };
 }
 
+export function normalizeRoomMatchKey(day: string, room: string): string {
+  const cleanDay = (day || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const cleanRoom = normalizeRoomLabel(room || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return `${cleanDay}||${cleanRoom}`;
+}
+
+/**
+ * Removes all entries belonging to `ktxName` inside JSON configuration documents
+ * stored in `public.system_settings` and localStorage so deleted zones leave zero stale keys.
+ */
+export async function cascadeRemoveSystemSettingsKeys(ktxName: string): Promise<string[]> {
+  const cleanName = normalizeKtxLabel(ktxName);
+  if (!cleanName) return [];
+
+  const targetLower = cleanName.toLowerCase();
+  const cleanedKeys: string[] = [];
+
+  const keyBelongsToZone = (key: string): boolean => {
+    const trimmed = key.trim();
+    if (trimmed.toLowerCase() === targetLower) return true;
+    const sepIdx = trimmed.indexOf('||');
+    if (sepIdx > 0 && trimmed.slice(0, sepIdx).trim().toLowerCase() === targetLower) return true;
+    const pipeIdx = trimmed.indexOf('|');
+    if (pipeIdx > 0 && trimmed.slice(0, pipeIdx).trim().toLowerCase() === targetLower) return true;
+    return false;
+  };
+
+  const pruneRecord = <T,>(obj: Record<string, T>): { changed: boolean; next: Record<string, T> } => {
+    let changed = false;
+    const next: Record<string, T> = {};
+    Object.entries(obj).forEach(([k, v]) => {
+      if (keyBelongsToZone(k)) {
+        changed = true;
+      } else {
+        next[k] = v;
+      }
+    });
+    return { changed, next };
+  };
+
+  try {
+    const allSettings = (await fetchAllSystemSettings(true)) || {};
+
+    for (const key of [
+      'day_order_v1',
+      'room_order_v1',
+      'facility_bunk_sets_v1',
+      'room_locks_v1',
+      'room_leaders_map_v1',
+    ]) {
+      const val = allSettings[key];
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        const res = pruneRecord(val as Record<string, unknown>);
+        if (res.changed) {
+          await saveSystemSetting(key, res.next);
+          cleanedKeys.push(key);
+        }
+      }
+    }
+
+    if (allSettings.ktx3d_labels_v1 && typeof allSettings.ktx3d_labels_v1 === 'object') {
+      const lbl = allSettings.ktx3d_labels_v1 as {
+        buildings?: Record<string, string>;
+        rooms?: Record<string, string>;
+      };
+      const bRes = lbl.buildings ? pruneRecord(lbl.buildings) : { changed: false, next: {} };
+      const rRes = lbl.rooms ? pruneRecord(lbl.rooms) : { changed: false, next: {} };
+      if (bRes.changed || rRes.changed) {
+        await saveSystemSetting('ktx3d_labels_v1', {
+          buildings: bRes.next,
+          rooms: rRes.next,
+        });
+        cleanedKeys.push('ktx3d_labels_v1');
+      }
+    }
+
+    if (allSettings.campus_layout_v1 && typeof allSettings.campus_layout_v1 === 'object') {
+      const rawCfg = allSettings.campus_layout_v1 as Record<string, unknown>;
+      let changed = false;
+      const nextCfg: Record<string, unknown> = { ...rawCfg };
+
+      if (Array.isArray(nextCfg.ktxZones)) {
+        const before = nextCfg.ktxZones.length;
+        nextCfg.ktxZones = nextCfg.ktxZones.filter((z: Record<string, unknown>) => {
+          const k = typeof z?.ktx === 'string' ? z.ktx.trim().toLowerCase() : '';
+          return k !== targetLower;
+        });
+        if ((nextCfg.ktxZones as unknown[]).length !== before) changed = true;
+      }
+
+      if (Array.isArray(nextCfg.buildings)) {
+        const before = nextCfg.buildings.length;
+        nextCfg.buildings = nextCfg.buildings.filter((b: Record<string, unknown>) => {
+          const k = typeof b?.ktx === 'string' ? b.ktx.trim().toLowerCase() : '';
+          return k !== targetLower;
+        });
+        if ((nextCfg.buildings as unknown[]).length !== before) changed = true;
+      }
+
+      if (nextCfg.blueprintsByZone && typeof nextCfg.blueprintsByZone === 'object') {
+        const byZone = nextCfg.blueprintsByZone as Record<string, unknown>;
+        const nextByZone: Record<string, unknown> = {};
+        Object.entries(byZone).forEach(([zKey, zVal]) => {
+          if (zKey.trim().toLowerCase() === targetLower) {
+            changed = true;
+          } else {
+            nextByZone[zKey] = zVal;
+          }
+        });
+        nextCfg.blueprintsByZone = nextByZone;
+      }
+
+      if (changed) {
+        await saveSystemSetting('campus_layout_v1', nextCfg);
+        cleanedKeys.push('campus_layout_v1');
+      }
+    }
+  } catch (err) {
+    console.warn('[ktxZones] cascadeRemoveSystemSettingsKeys warning:', err);
+  }
+
+  invalidateSystemSettingsCache();
+  invalidateRoomOrderCache();
+  if (typeof window !== 'undefined') {
+    ['ktx_day_order_v1', 'ktx_room_order_v1', 'ktx_3d_custom_labels_v1', 'ktx_3d_blueprint_config_v2'].forEach(lsKey => {
+      try {
+        window.localStorage.removeItem(lsKey);
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  return cleanedKeys;
+}
+
+/**
+ * Previews exact records that will be cleaned up when safely deleting a KTX zone.
+ * Deletion is strictly blocked whenever `activeWorkers > 0`.
+ */
+export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDeleteImpactPreview> {
+  const clean = normalizeKtxLabel(ktxName);
+  if (!clean) {
+    return {
+      activeWorkers: 0,
+      totalWorkersHistory: 0,
+      facilities: 0,
+      daysCount: 0,
+      beds: 0,
+      tickets: 0,
+      registrations: 0,
+      profiles: 0,
+      settingsKeysCount: 0,
+      canDelete: false,
+    };
+  }
+
+  const supabase = createClient();
+  const targetLower = clean.toLowerCase();
+
+  const fetchWorkerStats = async (): Promise<{ active: number; total: number }> => {
+    try {
+      const { data, error } = await supabase
+        .from('workers')
+        .select('id, ngay_ra_ktx')
+        .ilike('ktx', clean)
+        .range(0, 4999);
+      if (error || !Array.isArray(data)) return { active: 0, total: 0 };
+      const active = data.filter(
+        (w: { ngay_ra_ktx?: string | null }) => !w.ngay_ra_ktx || String(w.ngay_ra_ktx).trim() === ''
+      ).length;
+      return { active, total: data.length };
+    } catch {
+      return { active: 0, total: 0 };
+    }
+  };
+
+  const fetchFacilityStats = async (): Promise<{ facilities: number; daysCount: number }> => {
+    try {
+      const { data, error } = await supabase
+        .from('facilities')
+        .select('id, day')
+        .ilike('ktx', clean)
+        .range(0, 4999);
+      if (error || !Array.isArray(data)) return { facilities: 0, daysCount: 0 };
+      const days = new Set<string>();
+      data.forEach((f: { day?: string | null }) => {
+        if (f.day && String(f.day).trim()) days.add(String(f.day).trim());
+      });
+      return { facilities: data.length, daysCount: days.size };
+    } catch {
+      return { facilities: 0, daysCount: 0 };
+    }
+  };
+
+  const safeCount = async (table: string): Promise<number> => {
+    try {
+      const { count, error } = await supabase
+        .from(table)
+        .select('id', { count: 'exact', head: true })
+        .ilike('ktx', clean);
+      if (error) return 0;
+      return count || 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const countProfiles = async (): Promise<number> => {
+    try {
+      const { data, error } = await supabase.from('profiles').select('id, assigned_blocks');
+      if (error || !Array.isArray(data)) return 0;
+      return data.filter(
+        (p: { assigned_blocks?: string[] | null }) =>
+          Array.isArray(p.assigned_blocks) &&
+          p.assigned_blocks.some(b => {
+            const idx = String(b || '').indexOf(' - ');
+            return idx > 0 && String(b).slice(0, idx).trim().toLowerCase() === targetLower;
+          })
+      ).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  const countSettingsKeys = async (): Promise<number> => {
+    try {
+      const allSettings = (await fetchAllSystemSettings(false)) || {};
+      let hits = 0;
+      const checkObj = (obj: unknown) => {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        return Object.keys(obj as Record<string, unknown>).some(k => {
+          const t = k.trim().toLowerCase();
+          return (
+            t === targetLower ||
+            t.startsWith(`${targetLower}||`) ||
+            t.startsWith(`${targetLower}|`)
+          );
+        });
+      };
+      for (const k of [
+        'day_order_v1',
+        'room_order_v1',
+        'facility_bunk_sets_v1',
+        'room_locks_v1',
+        'room_leaders_map_v1',
+      ]) {
+        if (checkObj(allSettings[k])) hits++;
+      }
+      const lbl = allSettings.ktx3d_labels_v1 as
+        | { buildings?: Record<string, string>; rooms?: Record<string, string> }
+        | undefined;
+      if (lbl && (checkObj(lbl.buildings) || checkObj(lbl.rooms))) hits++;
+      const layout = allSettings.campus_layout_v1 as
+        | { blueprintsByZone?: Record<string, unknown> }
+        | undefined;
+      if (layout?.blueprintsByZone && checkObj(layout.blueprintsByZone)) hits++;
+      return hits;
+    } catch {
+      return 0;
+    }
+  };
+
+  const [workerStats, facStats, beds, tickets, registrations, profiles, settingsKeysCount] =
+    await Promise.all([
+      fetchWorkerStats(),
+      fetchFacilityStats(),
+      safeCount('beds'),
+      safeCount('maintenance_tickets'),
+      safeCount('worker_registrations'),
+      countProfiles(),
+      countSettingsKeys(),
+    ]);
+
+  return {
+    activeWorkers: workerStats.active,
+    totalWorkersHistory: workerStats.total,
+    facilities: facStats.facilities,
+    daysCount: facStats.daysCount,
+    beds,
+    tickets,
+    registrations,
+    profiles,
+    settingsKeysCount,
+    canDelete: workerStats.active === 0,
+  };
+}
+
+/**
+ * Safely deletes a KTX zone that has 0 active workers, cleaning up all rooms (facilities),
+ * beds, room_units, room locks/leaders, profile scope bindings, and system_settings keys.
+ * Uses PostgreSQL atomic RPC when deployed, with a safe multi-step client fallback.
+ */
+export async function deleteKtxZoneSafeAtomic(ktxName: string): Promise<KtxDeleteResult> {
+  const cleanName = normalizeKtxLabel(ktxName);
+  if (!cleanName) {
+    throw new Error('Không xác định được tên khu KTX cần xóa.');
+  }
+
+  const currentZones = await fetchKtxZones(false);
+  if (isVinconsZone(cleanName, currentZones)) {
+    throw new Error(
+      'Không thể xóa khu KTX trung tâm chuẩn Vincons. Nếu ngừng vận hành, hãy chuyển trạng thái sang Lưu trữ.'
+    );
+  }
+
+  // Fresh active-worker guard before executing (prevents race condition with another tab)
+  const freshImpact = await previewKtxDeleteImpact(cleanName);
+  if (freshImpact.activeWorkers > 0) {
+    throw new Error(
+      `Khu "${cleanName}" hiện vẫn còn ${freshImpact.activeWorkers} công nhân đang lưu trú. Vui lòng chuyển khu hoặc cho ra KTX trước khi xóa.`
+    );
+  }
+
+  const supabase = createClient();
+  let usedRpc = false;
+  let counts: Record<string, number> = {};
+  let totalDeleted = 0;
+
+  const rpcRes = await supabase.rpc('delete_empty_ktx_zone_atomic', {
+    p_ktx_name: cleanName,
+  });
+
+  if (!rpcRes.error && rpcRes.data) {
+    usedRpc = true;
+    const payload = rpcRes.data as {
+      counts?: Record<string, number>;
+      total_deleted?: number;
+    };
+    counts = payload.counts || {};
+    totalDeleted = Number(payload.total_deleted || 0);
+  } else if (rpcRes.error && !isRpcMissingError(rpcRes.error)) {
+    throw new Error(rpcRes.error.message || 'Không thể xóa khu KTX.');
+  } else {
+    // Client-side multi-step safe cleanup fallback (when SQL RPC not yet run)
+    const cleanupTables = [
+      'bed_reservations',
+      'beds',
+      'room_locks',
+      'room_leaders',
+      'facilities',
+    ];
+    for (const tbl of cleanupTables) {
+      try {
+        const { count } = await supabase
+          .from(tbl)
+          .delete({ count: 'exact' })
+          .ilike('ktx', cleanName);
+        if (count && count > 0) {
+          counts[tbl] = count;
+          totalDeleted += count;
+        }
+      } catch {
+        // ignore optional table error
+      }
+    }
+
+    // room_units (never touch __SYSTEM__)
+    try {
+      const { count } = await supabase
+        .from('room_units')
+        .delete({ count: 'exact' })
+        .ilike('ktx', cleanName)
+        .neq('ktx', '__SYSTEM__');
+      if (count && count > 0) {
+        counts.room_units = count;
+        totalDeleted += count;
+      }
+    } catch {
+      // ignore if table not deployed
+    }
+
+    // Remove zone bindings from profiles.assigned_blocks
+    try {
+      const { data: profiles } = await supabase.from('profiles').select('id, assigned_blocks');
+      if (Array.isArray(profiles)) {
+        const lower = cleanName.toLowerCase();
+        let profCleaned = 0;
+        for (const p of profiles) {
+          if (!Array.isArray(p.assigned_blocks) || p.assigned_blocks.length === 0) continue;
+          const nextBlocks = p.assigned_blocks.filter((blk: string) => {
+            const idx = String(blk || '').indexOf(' - ');
+            if (idx > 0) {
+              return String(blk).slice(0, idx).trim().toLowerCase() !== lower;
+            }
+            return String(blk || '').trim().toLowerCase() !== lower;
+          });
+          if (nextBlocks.length !== p.assigned_blocks.length) {
+            await supabase
+              .from('profiles')
+              .update({ assigned_blocks: nextBlocks })
+              .eq('id', p.id);
+            profCleaned++;
+          }
+        }
+        if (profCleaned > 0) {
+          counts.profiles_unbound = profCleaned;
+        }
+      }
+    } catch {
+      // ignore optional profile cleanup error
+    }
+
+    // Delete from ktx_zones table & fallback settings list
+    await deleteKtxZone(cleanName);
+    counts.ktx_zones = 1;
+    totalDeleted += 1;
+  }
+
+  // Always clean JSON system_settings keys + caches
+  const settingsCleaned = await cascadeRemoveSystemSettingsKeys(cleanName);
+  invalidateFacilitiesCache();
+  invalidateKtxStructureCache();
+  invalidateKtxZonesCache();
+  await fetchKtxZones(true);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('ktx_facilities_updated'));
+    window.dispatchEvent(
+      new CustomEvent('ktx_zone_deleted', {
+        detail: { deletedName: cleanName },
+      })
+    );
+  }
+
+  return {
+    deletedName: cleanName,
+    usedRpc,
+    totalDeleted,
+    counts,
+    settingsCleaned,
+  };
+}
+
+/**
+ * Generates an array of OnboardingBlockDraft items by cloning the real room/block structure
+ * of an existing KTX zone from the `facilities` catalog.
+ */
+export function extractTemplateBlocksFromFacilities(
+  sourceKtxName: string,
+  allFacilities: Array<{
+    ktx?: string | null;
+    day?: string | null;
+    phong_khu_vuc?: string | null;
+    room_type?: string | null;
+    giuong?: number | null;
+    suc_chua?: number | null;
+    so_bo_giuong?: number | null;
+    dieu_hoa?: number | null;
+    quat?: number | null;
+    o_cam_dien?: number | null;
+    bong_tuyp?: number | null;
+    tu?: number | null;
+    is_visible?: boolean | null;
+  }>
+): OnboardingBlockDraft[] {
+  const cleanSource = normalizeKtxLabel(sourceKtxName).toLowerCase();
+  const rows = allFacilities.filter(
+    f => f.is_visible !== false && normalizeKtxLabel(f.ktx || '').toLowerCase() === cleanSource
+  );
+  if (rows.length === 0) return [];
+
+  const byDay = new Map<string, typeof rows>();
+  rows.forEach(r => {
+    const day = (r.day || '').trim() || 'Dãy 1';
+    const list = byDay.get(day) || [];
+    list.push(r);
+    byDay.set(day, list);
+  });
+
+  const blocks: OnboardingBlockDraft[] = [];
+  let idx = 0;
+
+  byDay.forEach((dayRows, dayName) => {
+    idx++;
+    const accRows = dayRows.filter(r => (r.room_type || 'accommodation') !== 'functional');
+    const funcRows = dayRows.filter(r => r.room_type === 'functional');
+
+    if (accRows.length > 0) {
+      let maxFloor = 1;
+      const floorsSeen = new Set<number>();
+      let sumCap = 0;
+      let sumBunks = 0;
+      let sumAc = 0;
+      let sumFans = 0;
+      let sumSockets = 0;
+      let sumLights = 0;
+      let sumLockers = 0;
+
+      accRows.forEach(r => {
+        const fl = inferFloorNumberFromRoom(r.phong_khu_vuc || '');
+        floorsSeen.add(fl);
+        if (fl > maxFloor) maxFloor = fl;
+        const cap = Math.max(1, Number(r.giuong ?? r.suc_chua ?? 8) || 8);
+        sumCap += cap;
+        sumBunks += Number(r.so_bo_giuong ?? Math.ceil(cap / 2)) || Math.ceil(cap / 2);
+        sumAc += Number(r.dieu_hoa ?? 1) || 0;
+        sumFans += Number(r.quat ?? 2) || 0;
+        sumSockets += Number(r.o_cam_dien ?? 4) || 0;
+        sumLights += Number(r.bong_tuyp ?? 2) || 0;
+        sumLockers += Number(r.tu ?? 0) || 0;
+      });
+
+      const n = accRows.length;
+      const floors = Math.max(1, maxFloor);
+      const roomsPerFloor = Math.max(1, Math.round(n / floors));
+      const avgCap = Math.max(1, Math.round(sumCap / n));
+      const avgBunks = Math.max(0, Math.round(sumBunks / n));
+
+      // Detect room prefix from first room label
+      const sampleLabel = String(accRows[0]?.phong_khu_vuc || '');
+      const prefixMatch = sampleLabel.match(/^([^\d]*)/);
+      const detectedPrefix = prefixMatch ? prefixMatch[1] : 'Phòng ';
+
+      blocks.push({
+        id: `clone-${Date.now()}-${idx}`,
+        name: dayName,
+        kind: 'accommodation',
+        floors,
+        roomsPerFloor,
+        numberingStyle: floors > 1 ? 'floor' : 'sequential',
+        roomPrefix: detectedPrefix || 'Phòng ',
+        startNumber: 1,
+        startFloor: 1,
+        capacityPerRoom: avgCap,
+        bunkBedsPerRoom: avgBunks,
+        acPerRoom: Math.max(0, Math.round(sumAc / n)),
+        fansPerRoom: Math.max(0, Math.round(sumFans / n)),
+        socketsPerRoom: Math.max(0, Math.round(sumSockets / n)),
+        lightsPerRoom: Math.max(0, Math.round(sumLights / n)),
+        lockersPerRoom: Math.max(0, Math.round(sumLockers / n)),
+      });
+    }
+
+    if (funcRows.length > 0 && accRows.length === 0) {
+      blocks.push({
+        id: `clone-func-${Date.now()}-${idx}`,
+        name: dayName,
+        kind: 'functional',
+        floors: 1,
+        roomsPerFloor: funcRows.length,
+        numberingStyle: 'sequential',
+        capacityPerRoom: 0,
+        bunkBedsPerRoom: 0,
+        acPerRoom: Math.max(0, Number(funcRows[0]?.dieu_hoa ?? 1) || 0),
+        fansPerRoom: Math.max(0, Number(funcRows[0]?.quat ?? 2) || 0),
+        socketsPerRoom: Math.max(0, Number(funcRows[0]?.o_cam_dien ?? 4) || 0),
+        lightsPerRoom: Math.max(0, Number(funcRows[0]?.bong_tuyp ?? 4) || 0),
+        lockersPerRoom: 0,
+        functionalNames: funcRows
+          .map(r => String(r.phong_khu_vuc || '').trim())
+          .filter(Boolean)
+          .join(', '),
+      });
+    }
+  });
+
+  return blocks;
+}
+
 export function buildWizardRoomsPreview(
   ktxName: string,
   blocks: OnboardingBlockDraft[]
 ): ProvisionPreviewRoom[] {
   const cleanKtx = normalizeKtxLabel(ktxName) || 'KTX Mới';
   const rooms: ProvisionPreviewRoom[] = [];
+  const seenKeys = new Set<string>();
 
   for (const block of blocks) {
     const dayName = (block.name || '').trim();
@@ -1376,10 +1973,14 @@ export function buildWizardRoomsPreview(
         .filter(Boolean);
       const targets = names.length > 0 ? names : [dayName];
       targets.forEach((label, idx) => {
+        const roomLabel = label || `Khu chức năng ${idx + 1}`;
+        const key = normalizeRoomMatchKey(dayName, roomLabel);
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
         rooms.push({
           ktx: cleanKtx,
           day: dayName,
-          phong_khu_vuc: label || `Khu chức năng ${idx + 1}`,
+          phong_khu_vuc: roomLabel,
           floor_number: 1,
           room_type: 'functional',
           suc_chua: 0,
@@ -1390,8 +1991,8 @@ export function buildWizardRoomsPreview(
           bong_tuyp: Math.max(0, block.lightsPerRoom || 0),
           tu: Math.max(0, block.lockersPerRoom || 0),
           remote: Math.max(0, block.acPerRoom || 0),
-          ban_an: /ăn|căn\s*tin|bếp/i.test(label) ? 10 : 0,
-          ghe_an: /ăn|căn\s*tin|bếp/i.test(label) ? 60 : 0,
+          ban_an: /ăn|căn\s*tin|bếp/i.test(roomLabel) ? 10 : 0,
+          ghe_an: /ăn|căn\s*tin|bếp/i.test(roomLabel) ? 60 : 0,
           is_visible: true,
         });
       });
@@ -1402,15 +2003,38 @@ export function buildWizardRoomsPreview(
     const roomsPerFloor = Math.max(1, Math.min(80, Math.floor(block.roomsPerFloor || 1)));
     const capacity = Math.max(1, Math.min(60, Math.floor(block.capacityPerRoom || 8)));
     const bunks = Math.max(0, Math.min(40, Math.floor(block.bunkBedsPerRoom ?? Math.ceil(capacity / 2))));
-    const useFloorCode = block.numberingStyle === 'floor' || floors > 1;
+    const prefix = block.roomPrefix !== undefined ? block.roomPrefix : 'Phòng ';
+    const startFloor = Math.max(1, Math.min(30, Math.floor(block.startFloor || 1)));
+    const rawStartNum = Math.max(1, Math.min(999, Math.floor(block.startNumber || 1)));
+    const style: RoomNumberingStyle =
+      block.numberingStyle === 'floor' || (floors > 1 && block.numberingStyle !== 'even' && block.numberingStyle !== 'odd' && block.numberingStyle !== 'sequential')
+        ? 'floor'
+        : block.numberingStyle;
 
-    let seq = 1;
-    for (let fl = 1; fl <= floors; fl++) {
-      for (let idx = 1; idx <= roomsPerFloor; idx++) {
-        const roomLabel = useFloorCode
-          ? `Phòng ${fl}${String(idx).padStart(2, '0')}`
-          : `Phòng ${seq}`;
-        seq++;
+    let seq = rawStartNum;
+    if (style === 'even' && seq % 2 !== 0) seq += 1;
+    if (style === 'odd' && seq % 2 === 0) seq += 1;
+
+    for (let flOffset = 0; flOffset < floors; flOffset++) {
+      const fl = startFloor + flOffset;
+      for (let idx = 0; idx < roomsPerFloor; idx++) {
+        let roomCode: string;
+        if (style === 'floor') {
+          const roomNumOnFloor = rawStartNum + idx;
+          roomCode = `${fl}${String(roomNumOnFloor).padStart(2, '0')}`;
+        } else if (style === 'even' || style === 'odd') {
+          roomCode = String(seq);
+          seq += 2;
+        } else {
+          roomCode = String(seq);
+          seq += 1;
+        }
+
+        const roomLabel = `${prefix}${roomCode}`.trim();
+        const key = normalizeRoomMatchKey(dayName, roomLabel);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
         rooms.push({
           ktx: cleanKtx,
           day: dayName,
@@ -1436,69 +2060,85 @@ export function buildWizardRoomsPreview(
   return rooms;
 }
 
-export async function provisionNewKtxZone(params: {
-  name: string;
-  code?: string;
-  address?: string;
-  layout_style: KtxLayoutStyle;
-  accent_color?: KtxAccentColor;
-  manager_note?: string;
-  blocks: OnboardingBlockDraft[];
+/**
+ * Shared batch facilities inserter + bed generator with exact schema columns
+ * (`giuong`, `o_cam_dien`, `so_bo_giuong`, optional `floor_number`) and
+ * automatic duplicate-room skipping for safe idempotent expansion.
+ */
+async function batchInsertFacilitiesAndSyncBeds(params: {
+  ktxName: string;
+  previewRooms: ProvisionPreviewRoom[];
+  skipExisting: boolean;
   onProgress?: (p: ProvisionProgress) => void;
-}): Promise<ProvisionKtxResult> {
-  const cleanName = normalizeKtxLabel(params.name);
-  if (!cleanName) throw new Error('Vui lòng nhập tên Khu KTX mới.');
+}): Promise<{
+  roomsCreated: number;
+  roomsSkipped: number;
+  bedsCreated: number;
+  totalCapacity: number;
+  skippedLabels: string[];
+}> {
+  const supabase = createClient();
+  let roomsToInsert = params.previewRooms;
+  const skippedLabels: string[] = [];
 
-  const previewRooms = buildWizardRoomsPreview(cleanName, params.blocks);
-  if (previewRooms.length === 0) {
-    throw new Error('Cần ít nhất 1 dãy / tòa nhà với 1 phòng trở lên để khởi tạo khu KTX.');
+  if (params.skipExisting) {
+    const { data: existingRows } = await supabase
+      .from('facilities')
+      .select('day, phong_khu_vuc')
+      .ilike('ktx', params.ktxName)
+      .range(0, 4999);
+
+    const existingKeys = new Set<string>();
+    if (Array.isArray(existingRows)) {
+      existingRows.forEach((row: { day?: string | null; phong_khu_vuc?: string | null }) => {
+        existingKeys.add(normalizeRoomMatchKey(row.day || '', row.phong_khu_vuc || ''));
+      });
+    }
+
+    roomsToInsert = params.previewRooms.filter(r => {
+      const k = normalizeRoomMatchKey(r.day, r.phong_khu_vuc);
+      if (existingKeys.has(k)) {
+        skippedLabels.push(`${r.day} · ${r.phong_khu_vuc}`);
+        return false;
+      }
+      return true;
+    });
   }
 
-  // Step 1: Register KTX Zone
-  params.onProgress?.({
-    phase: 'zone',
-    message: `Đang đăng ký hồ sơ ${cleanName}...`,
-    current: 0,
-    total: previewRooms.length,
-  });
+  if (roomsToInsert.length === 0) {
+    return {
+      roomsCreated: 0,
+      roomsSkipped: skippedLabels.length,
+      bedsCreated: 0,
+      totalCapacity: 0,
+      skippedLabels,
+    };
+  }
 
-  const { zone, savedToTable } = await upsertKtxZone({
-    name: cleanName,
-    code: params.code,
-    address: params.address,
-    layout_style: params.layout_style,
-    render_profile: isOfficialVinconsCampus(cleanName) ? 'vincons_bespoke' : 'parametric_auto',
-    accent_color: params.accent_color,
-    manager_note: params.manager_note,
-    status: 'active',
-  });
-
-  // Step 2: Insert facilities in safe batches (with floor_number fallback if SQL migration not yet run)
-  const supabase = createClient();
   const BATCH_SIZE = 40;
   let roomsCreated = 0;
   let includeFloorColumn = true;
+  let includeBunkColumn = true;
 
-  for (let i = 0; i < previewRooms.length; i += BATCH_SIZE) {
-    const chunk = previewRooms.slice(i, i + BATCH_SIZE);
+  for (let i = 0; i < roomsToInsert.length; i += BATCH_SIZE) {
+    const chunk = roomsToInsert.slice(i, i + BATCH_SIZE);
     params.onProgress?.({
       phase: 'facilities',
-      message: `Đang khởi tạo cơ sở vật chất phòng (${Math.min(i + chunk.length, previewRooms.length)}/${previewRooms.length})...`,
-      current: Math.min(i + chunk.length, previewRooms.length),
-      total: previewRooms.length,
+      message: `Đang khởi tạo cơ sở vật chất phòng (${Math.min(i + chunk.length, roomsToInsert.length)}/${roomsToInsert.length})...`,
+      current: Math.min(i + chunk.length, roomsToInsert.length),
+      total: roomsToInsert.length,
     });
 
-    const mapRow = (r: ProvisionPreviewRoom, withFloor: boolean) => {
+    const mapRow = (r: ProvisionPreviewRoom, withFloor: boolean, withBunk: boolean) => {
       const base: Record<string, unknown> = {
         ktx: r.ktx,
         day: r.day,
         phong_khu_vuc: r.phong_khu_vuc,
         room_type: r.room_type,
-        suc_chua: r.suc_chua,
-        so_bo_giuong: r.so_bo_giuong,
+        giuong: r.suc_chua,
         dieu_hoa: r.dieu_hoa,
         quat: r.quat,
-        o_cam: r.o_cam,
+        o_cam_dien: r.o_cam,
         bong_tuyp: r.bong_tuyp,
         tu: r.tu,
         remote: r.remote,
@@ -1507,45 +2147,66 @@ export async function provisionNewKtxZone(params: {
         is_visible: true,
         ghi_chu: '',
       };
+      if (withBunk) {
+        base.so_bo_giuong = r.so_bo_giuong;
+      }
       if (withFloor) {
         base.floor_number = r.floor_number;
       }
       return base;
     };
 
-    let res = await supabase.from('facilities').insert(chunk.map(r => mapRow(r, includeFloorColumn)));
-    if (res.error && includeFloorColumn && isColumnMissingError(res.error)) {
-      includeFloorColumn = false;
-      res = await supabase.from('facilities').insert(chunk.map(r => mapRow(r, false)));
-    }
-    if (res.error) {
-      if (isColumnMissingError(res.error)) {
-        const minimal = chunk.map(r => ({
-          ktx: r.ktx,
-          day: r.day,
-          phong_khu_vuc: r.phong_khu_vuc,
-          suc_chua: r.suc_chua,
-          dieu_hoa: r.dieu_hoa,
-          quat: r.quat,
-          o_cam: r.o_cam,
-          bong_tuyp: r.bong_tuyp,
-          tu: r.tu,
-          remote: r.remote,
-          ban_an: r.ban_an,
-          ghe_an: r.ghe_an,
-          ghi_chu: '',
-        }));
-        const retry = await supabase.from('facilities').insert(minimal);
-        if (retry.error) throw new Error(retry.error.message || 'Lỗi tạo danh sách phòng CSVC.');
+    let res = await supabase
+      .from('facilities')
+      .insert(chunk.map(r => mapRow(r, includeFloorColumn, includeBunkColumn)));
+
+    if (res.error && isColumnMissingError(res.error)) {
+      const errMsg = String(res.error.message || '').toLowerCase();
+      if (includeFloorColumn && errMsg.includes('floor_number')) {
+        includeFloorColumn = false;
+      } else if (includeBunkColumn && errMsg.includes('so_bo_giuong')) {
+        includeBunkColumn = false;
       } else {
-        throw new Error(res.error.message || 'Lỗi tạo danh sách phòng CSVC.');
+        includeFloorColumn = false;
+        includeBunkColumn = false;
       }
+      res = await supabase
+        .from('facilities')
+        .insert(chunk.map(r => mapRow(r, includeFloorColumn, includeBunkColumn)));
     }
+
+    if (res.error && isColumnMissingError(res.error)) {
+      // Minimal guaranteed schema fallback using canonical `giuong` and `o_cam_dien`
+      const minimal = chunk.map(r => ({
+        ktx: r.ktx,
+        day: r.day,
+        phong_khu_vuc: r.phong_khu_vuc,
+        giuong: r.suc_chua,
+        dieu_hoa: r.dieu_hoa,
+        quat: r.quat,
+        o_cam_dien: r.o_cam,
+        bong_tuyp: r.bong_tuyp,
+        tu: r.tu,
+        remote: r.remote,
+        ban_an: r.ban_an,
+        ghe_an: r.ghe_an,
+        ghi_chu: '',
+      }));
+      const retry = await supabase.from('facilities').insert(minimal);
+      if (retry.error) {
+        throw new Error(retry.error.message || 'Lỗi tạo danh sách phòng CSVC.');
+      }
+    } else if (res.error) {
+      throw new Error(res.error.message || 'Lỗi tạo danh sách phòng CSVC.');
+    }
+
     roomsCreated += chunk.length;
   }
 
-  // Step 3: Auto-generate beds for every accommodation room (concurrent micro-batches)
-  const accommodationRooms = previewRooms.filter(r => r.room_type === 'accommodation' && r.suc_chua > 0);
+  // Auto-generate beds for every newly inserted accommodation room
+  const accommodationRooms = roomsToInsert.filter(
+    r => r.room_type === 'accommodation' && r.suc_chua > 0
+  );
   let bedsCreated = 0;
   let totalCapacity = 0;
   const CONCURRENCY = 6;
@@ -1577,24 +2238,134 @@ export async function provisionNewKtxZone(params: {
 
   invalidateFacilitiesCache();
   invalidateKtxStructureCache();
+  invalidateRoomOrderCache();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('ktx_facilities_updated'));
+  }
+
+  return {
+    roomsCreated,
+    roomsSkipped: skippedLabels.length,
+    bedsCreated,
+    totalCapacity,
+    skippedLabels,
+  };
+}
+
+export async function provisionNewKtxZone(params: {
+  name: string;
+  code?: string;
+  address?: string;
+  layout_style: KtxLayoutStyle;
+  accent_color?: KtxAccentColor;
+  manager_note?: string;
+  blocks: OnboardingBlockDraft[];
+  onProgress?: (p: ProvisionProgress) => void;
+}): Promise<ProvisionKtxResult> {
+  const cleanName = normalizeKtxLabel(params.name);
+  if (!cleanName) throw new Error('Vui lòng nhập tên Khu KTX mới.');
+
+  const previewRooms = buildWizardRoomsPreview(cleanName, params.blocks);
+  if (previewRooms.length === 0) {
+    throw new Error('Cần ít nhất 1 dãy / tòa nhà với 1 phòng trở lên để khởi tạo khu KTX.');
+  }
+  if (previewRooms.length > 500) {
+    throw new Error('Mỗi lần khởi tạo tối đa 500 phòng để đảm bảo tốc độ ổn định. Bạn có thể chia thành nhiều đợt mở rộng.');
+  }
+
+  // Step 1: Register KTX Zone
+  params.onProgress?.({
+    phase: 'zone',
+    message: `Đang đăng ký hồ sơ ${cleanName}...`,
+    current: 0,
+    total: previewRooms.length,
+  });
+
+  const { zone, savedToTable } = await upsertKtxZone({
+    name: cleanName,
+    code: params.code,
+    address: params.address,
+    layout_style: params.layout_style,
+    render_profile: isOfficialVinconsCampus(cleanName) ? 'vincons_bespoke' : 'parametric_auto',
+    accent_color: params.accent_color,
+    manager_note: params.manager_note,
+    status: 'active',
+  });
+
+  // Step 2 & 3: Batch insert facilities (using exact giuong/o_cam_dien columns) & auto-sync beds
+  const batchRes = await batchInsertFacilitiesAndSyncBeds({
+    ktxName: cleanName,
+    previewRooms,
+    skipExisting: true,
+    onProgress: params.onProgress,
+  });
+
   invalidateKtxZonesCache();
   await fetchKtxZones(true);
 
   params.onProgress?.({
     phase: 'done',
     message: `Hoàn tất khởi tạo ${cleanName}!`,
-    current: accommodationRooms.length,
-    total: accommodationRooms.length,
+    current: batchRes.roomsCreated,
+    total: batchRes.roomsCreated,
   });
 
   return {
     zone,
-    roomsCreated,
-    bedsCreated,
-    totalCapacity,
+    roomsCreated: batchRes.roomsCreated,
+    roomsSkipped: batchRes.roomsSkipped,
+    bedsCreated: batchRes.bedsCreated,
+    totalCapacity: batchRes.totalCapacity,
     warning: !savedToTable
       ? 'Đã lưu cấu hình khu vào bộ nhớ hệ thống dự phòng (chạy file SQL Multi-KTX Hub để đồng bộ bảng ktx_zones chuẩn).'
       : undefined,
+  };
+}
+
+/**
+ * Expands an existing KTX zone by batch-creating new blocks/rooms while automatically
+ * skipping any room that already exists in that zone.
+ */
+export async function expandKtxZoneRooms(params: {
+  ktxName: string;
+  blocks: OnboardingBlockDraft[];
+  onProgress?: (p: ProvisionProgress) => void;
+}): Promise<ExpandKtxResult> {
+  const cleanName = normalizeKtxLabel(params.ktxName);
+  if (!cleanName) throw new Error('Không xác định được khu KTX cần mở rộng.');
+
+  const previewRooms = buildWizardRoomsPreview(cleanName, params.blocks);
+  if (previewRooms.length === 0) {
+    throw new Error('Cần cấu hình ít nhất 1 dãy với 1 phòng trở lên.');
+  }
+  if (previewRooms.length > 500) {
+    throw new Error('Mỗi đợt mở rộng tối đa 500 phòng để đảm bảo an toàn và tốc độ.');
+  }
+
+  const batchRes = await batchInsertFacilitiesAndSyncBeds({
+    ktxName: cleanName,
+    previewRooms,
+    skipExisting: true,
+    onProgress: params.onProgress,
+  });
+
+  invalidateKtxZonesCache();
+  await fetchKtxZones(true);
+
+  params.onProgress?.({
+    phase: 'done',
+    message: `Đã mở rộng ${batchRes.roomsCreated} phòng mới cho ${cleanName}!`,
+    current: batchRes.roomsCreated,
+    total: batchRes.roomsCreated,
+  });
+
+  return {
+    ktxName: cleanName,
+    roomsCreated: batchRes.roomsCreated,
+    roomsSkipped: batchRes.roomsSkipped,
+    bedsCreated: batchRes.bedsCreated,
+    totalCapacity: batchRes.totalCapacity,
+    skippedLabels: batchRes.skippedLabels,
   };
 }
 

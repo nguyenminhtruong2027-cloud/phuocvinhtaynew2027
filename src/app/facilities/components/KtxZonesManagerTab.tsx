@@ -13,8 +13,10 @@ import {
   MapPin,
   Pencil,
   Plus,
+  PlusSquare,
   QrCode,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Tag,
   Trash2,
@@ -29,19 +31,21 @@ import { useAudit } from '@/context/AuditContext';
 import { compareKtxNames, isActiveResident } from '@/data/workers';
 import { fetchFacilitiesList, type FacilityItem } from '@/lib/facilityCapacity';
 import {
-  deleteKtxZone,
+  deleteKtxZoneSafeAtomic,
   getKtxAccentToken,
   inferFloorNumberFromRoom,
   isVinconsZone,
   KTX_ACCENT_KEYS,
   KTX_ACCENT_PALETTE,
   mergeKtxZonesAtomic,
+  previewKtxDeleteImpact,
   previewKtxRenameImpact,
   renameKtxZoneAtomic,
   resolveKtxZoneMeta,
   upsertKtxZone,
   useKtxZones,
   type KtxAccentColor,
+  type KtxDeleteImpactPreview,
   type KtxLayoutStyle,
   type KtxRenameImpactPreview,
   type KtxRenderProfile,
@@ -49,8 +53,9 @@ import {
   type KtxZoneStatus,
 } from '@/lib/ktxZones';
 import KtxOnboardingWizardModal from './KtxOnboardingWizardModal';
+import KtxExpandRoomsModal from './KtxExpandRoomsModal';
 
-type EditModalTab = 'info' | 'rename' | 'merge';
+type EditModalTab = 'info' | 'rename' | 'merge' | 'delete';
 
 export default function KtxZonesManagerTab() {
   const router = useRouter();
@@ -63,13 +68,13 @@ export default function KtxZonesManagerTab() {
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [facLoading, setFacLoading] = useState(true);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [expandingZone, setExpandingZone] = useState<KtxZoneRecord | null>(null);
 
-  // Edit / Rename / Merge modal state
+  // Edit / Rename / Merge / Delete modal state
   const [editingZone, setEditingZone] = useState<KtxZoneRecord | null>(null);
   const [originalZoneName, setOriginalZoneName] = useState('');
   const [editTab, setEditTab] = useState<EditModalTab>('info');
   const [savingEdit, setSavingEdit] = useState(false);
-  const [deletingName, setDeletingName] = useState<string | null>(null);
 
   // 2-step Rename state
   const [renameTargetName, setRenameTargetName] = useState('');
@@ -83,6 +88,13 @@ export default function KtxZonesManagerTab() {
   const [mergeTargetName, setMergeTargetName] = useState('');
   const [mergeConfirmed, setMergeConfirmed] = useState(false);
   const [mergeRunning, setMergeRunning] = useState(false);
+
+  // Safe Delete state
+  const [deleteImpact, setDeleteImpact] = useState<KtxDeleteImpactPreview | null>(null);
+  const [loadingDeleteImpact, setLoadingDeleteImpact] = useState(false);
+  const [deleteConfirmed, setDeleteConfirmed] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteRunning, setDeleteRunning] = useState(false);
 
   const loadFacilities = useCallback(async (force = false) => {
     setFacLoading(true);
@@ -186,16 +198,26 @@ export default function KtxZonesManagerTab() {
       setKeepOldAsAlias(true);
       setRenameConfirmed(false);
       setMergeConfirmed(false);
+      setDeleteConfirmed(false);
+      setDeleteConfirmText('');
       const otherZones = campusCards.filter(
         c => c.meta.name.toLowerCase() !== meta.name.toLowerCase()
       );
       setMergeTargetName(otherZones[0]?.meta.name || '');
+
       setImpactPreview(null);
       setLoadingImpact(true);
       void previewKtxRenameImpact(meta.name)
         .then(res => setImpactPreview(res))
         .catch(() => setImpactPreview(null))
         .finally(() => setLoadingImpact(false));
+
+      setDeleteImpact(null);
+      setLoadingDeleteImpact(true);
+      void previewKtxDeleteImpact(meta.name)
+        .then(res => setDeleteImpact(res))
+        .catch(() => setDeleteImpact(null))
+        .finally(() => setLoadingDeleteImpact(false));
     },
     [campusCards]
   );
@@ -299,27 +321,91 @@ export default function KtxZonesManagerTab() {
     }
   };
 
-  const handleDeleteEmptyZone = async (card: (typeof campusCards)[number]) => {
-    if (card.activeWorkers > 0 || card.accRooms > 0) {
-      toast.error('Chỉ có thể xóa khu KTX đã trống hoàn toàn (0 công nhân và 0 phòng CSVC).');
+  const handleExecuteSafeDelete = async () => {
+    if (!editingZone || !originalZoneName) return;
+    if (isVinconsZone(originalZoneName, zones)) {
+      toast.error('Không thể xóa khu KTX trung tâm chuẩn Vincons.');
       return;
     }
-    setDeletingName(card.meta.name);
+    if (!deleteImpact?.canDelete) {
+      toast.error('Khu này vẫn còn công nhân đang lưu trú — không thể xóa.');
+      return;
+    }
+    if (!deleteConfirmed) {
+      toast.error('Vui lòng tích xác nhận trước khi xóa vĩnh viễn.');
+      return;
+    }
+
+    const needsTextConfirm = (deleteImpact.facilities || 0) > 0 || (deleteImpact.beds || 0) > 0;
+    const typed = deleteConfirmText.trim().toLowerCase();
+    const matchesTarget =
+      typed === originalZoneName.trim().toLowerCase() ||
+      typed === editingZone.code.trim().toLowerCase();
+    if (needsTextConfirm && !matchesTarget) {
+      toast.error(`Vui lòng nhập chính xác "${originalZoneName}" hoặc mã "${editingZone.code}" để xác nhận.`);
+      return;
+    }
+
+    setDeleteRunning(true);
     try {
-      await deleteKtxZone(card.meta.name);
+      const res = await deleteKtxZoneSafeAtomic(originalZoneName);
+
+      // Reset global scope safely if the deleted zone was currently active
+      if (selectedKtxScope.toLowerCase() === originalZoneName.toLowerCase()) {
+        setSelectedKtxScope('all');
+      }
+
+      const facRemoved = res.counts.facilities ?? deleteImpact.facilities;
+      const bedsRemoved = res.counts.beds ?? deleteImpact.beds;
       addLog(
         currentUser?.name || currentUser?.email || 'Admin',
         'FACILITY_BULK_UPDATE',
-        `Xóa khu KTX trống "${card.meta.name}" khỏi danh mục đa khu`
+        `Xóa an toàn khu KTX "${res.deletedName}" (0 công nhân đang ở): dọn ${facRemoved} phòng CSVC, ${bedsRemoved} giường, ${res.settingsCleaned.length} cấu hình hệ thống.`
       );
-      toast.success(`Đã xóa ${card.meta.name} khỏi danh mục.`);
-      await refreshZones(true);
-    } catch {
-      toast.error('Không thể xóa khu KTX.');
+      toast.success(
+        `Đã xóa sạch khu "${res.deletedName}" (${facRemoved} phòng, ${bedsRemoved} giường đã được dọn gọn).`
+      );
+      setEditingZone(null);
+      await Promise.all([refreshZones(true), loadFacilities(true), refreshWorkers()]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xóa khu KTX.');
     } finally {
-      setDeletingName(null);
+      setDeleteRunning(false);
     }
   };
+
+  const handleQuickArchiveZone = async () => {
+    if (!editingZone) return;
+    setSavingEdit(true);
+    try {
+      await upsertKtxZone({ ...editingZone, status: 'archived' });
+      addLog(
+        currentUser?.name || currentUser?.email || 'Admin',
+        'FACILITY_BULK_UPDATE',
+        `Chuyển khu KTX "${editingZone.name}" sang trạng thái Lưu trữ (Ngừng vận hành)`
+      );
+      toast.success(`Đã chuyển ${editingZone.name} sang trạng thái Lưu trữ.`);
+      setEditingZone(null);
+      await refreshZones(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể cập nhật trạng thái khu.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const templateCampuses = useMemo(
+    () =>
+      campusCards
+        .filter(c => c.accRooms + c.funcRooms > 0)
+        .map(c => ({
+          name: c.meta.name,
+          code: c.meta.code,
+          dayCount: c.dayCount,
+          roomCount: c.accRooms + c.funcRooms,
+        })),
+    [campusCards]
+  );
 
   const otherMergeTargets = useMemo(() => {
     if (!editingZone) return [];
@@ -328,7 +414,12 @@ export default function KtxZonesManagerTab() {
       .map(c => c.meta);
   }, [campusCards, editingZone, originalZoneName]);
 
-  const busyModal = savingEdit || renameRunning || mergeRunning;
+  const editingIsVincons = useMemo(
+    () => (originalZoneName ? isVinconsZone(originalZoneName, zones) : false),
+    [originalZoneName, zones]
+  );
+
+  const busyModal = savingEdit || renameRunning || mergeRunning || deleteRunning;
 
   return (
     <div className="p-4 sm:p-6 max-w-screen-2xl mx-auto space-y-5">
@@ -436,28 +527,42 @@ export default function KtxZonesManagerTab() {
                     </div>
 
                     {isAdmin && (
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setExpandingZone(meta)}
+                          className="p-1.5 rounded-lg text-mu hover:text-pri2 hover:bg-act cursor-pointer"
+                          title="Mở rộng thêm dãy / phòng hàng loạt"
+                          aria-label={`Mở rộng phòng cho ${meta.name}`}
+                        >
+                          <PlusSquare size={14} />
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditModal(meta, 'info')}
                           className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act cursor-pointer"
                           title="Chỉnh sửa, đổi tên hoặc gộp khu"
+                          aria-label={`Chỉnh sửa ${meta.name}`}
                         >
                           <Pencil size={14} />
                         </button>
-                        {card.activeWorkers === 0 && card.accRooms === 0 && !card.isVincons && (
+                        {!card.isVincons && (
                           <button
                             type="button"
-                            disabled={deletingName === meta.name}
-                            onClick={() => void handleDeleteEmptyZone(card)}
-                            className="p-1.5 rounded-lg text-mu hover:text-dgr hover:bg-dgrbg/40 cursor-pointer disabled:opacity-40"
-                            title="Xóa khu trống"
+                            onClick={() => openEditModal(meta, 'delete')}
+                            className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                              card.activeWorkers === 0
+                                ? 'text-mu hover:text-dgr hover:bg-dgrbg/40'
+                                : 'text-mu/45 hover:text-wn hover:bg-act'
+                            }`}
+                            title={
+                              card.activeWorkers === 0
+                                ? `Xóa an toàn khu ${meta.name} (0 công nhân — xem trước dữ liệu bị dọn)`
+                                : `Đang có ${card.activeWorkers} công nhân lưu trú — bấm để xem điều kiện xóa hoặc lưu trữ`
+                            }
+                            aria-label={`Xóa khu ${meta.name}`}
                           >
-                            {deletingName === meta.name ? (
-                              <Loader2 size={14} className="animate-spin" />
-                            ) : (
-                              <Trash2 size={14} />
-                            )}
+                            <Trash2 size={14} />
                           </button>
                         )}
                       </div>
@@ -599,7 +704,23 @@ export default function KtxZonesManagerTab() {
       {wizardOpen && (
         <KtxOnboardingWizardModal
           existingKtxNames={campusCards.map(c => c.meta.name)}
+          templateCampuses={templateCampuses}
+          allFacilities={facilities}
           onClose={() => setWizardOpen(false)}
+          onSuccess={() => {
+            void refreshZones(true);
+            void loadFacilities(true);
+          }}
+        />
+      )}
+
+      {/* Expand Existing KTX Zone Blocks / Rooms Modal */}
+      {expandingZone && (
+        <KtxExpandRoomsModal
+          zone={expandingZone}
+          allFacilities={facilities}
+          templateCampuses={templateCampuses}
+          onClose={() => setExpandingZone(null)}
           onSuccess={() => {
             void refreshZones(true);
             void loadFacilities(true);
@@ -638,11 +759,11 @@ export default function KtxZonesManagerTab() {
             </div>
 
             {/* Modal Section Tabs */}
-            <div className="px-5 pt-2.5 bg-side/50 border-b border-bdr flex items-center gap-4 text-xs shrink-0">
+            <div className="px-5 pt-2.5 bg-side/50 border-b border-bdr flex items-center gap-4 text-xs overflow-x-auto shrink-0">
               <button
                 type="button"
                 onClick={() => setEditTab('info')}
-                className={`pb-2.5 font-bold border-b-2 transition-colors cursor-pointer ${
+                className={`pb-2.5 font-bold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                   editTab === 'info'
                     ? 'border-pri text-tx'
                     : 'border-transparent text-mu hover:text-tx'
@@ -653,20 +774,20 @@ export default function KtxZonesManagerTab() {
               <button
                 type="button"
                 onClick={() => setEditTab('rename')}
-                className={`pb-2.5 font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                className={`pb-2.5 font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   editTab === 'rename'
                     ? 'border-pri text-tx'
                     : 'border-transparent text-mu hover:text-tx'
                 }`}
               >
                 <ArrowRightLeft size={12} />
-                <span>Đổi tên toàn hệ thống</span>
+                <span>Đổi tên</span>
               </button>
               {otherMergeTargets.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setEditTab('merge')}
-                  className={`pb-2.5 font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                  className={`pb-2.5 font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                     editTab === 'merge'
                       ? 'border-pri text-tx'
                       : 'border-transparent text-mu hover:text-tx'
@@ -674,6 +795,20 @@ export default function KtxZonesManagerTab() {
                 >
                   <GitMerge size={12} />
                   <span>Gộp khu</span>
+                </button>
+              )}
+              {!editingIsVincons && (
+                <button
+                  type="button"
+                  onClick={() => setEditTab('delete')}
+                  className={`pb-2.5 font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    editTab === 'delete'
+                      ? 'border-dgr text-dgr'
+                      : 'border-transparent text-mu hover:text-dgr'
+                  }`}
+                >
+                  <Trash2 size={12} />
+                  <span>Xóa khu</span>
                 </button>
               )}
             </div>
@@ -1097,6 +1232,211 @@ export default function KtxZonesManagerTab() {
                     )}
                     <span>{mergeRunning ? 'Đang gộp khu...' : 'Xác nhận Gộp khu'}</span>
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* Tab 4: Safe Atomic Zone Deletion (Danger Zone with Live Impact Preview) */}
+            {editTab === 'delete' && !editingIsVincons && (
+              <div className="flex flex-col flex-1 min-h-0">
+                <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
+                  {/* Live Impact Preview Card */}
+                  <div className="rounded-xl bg-page border border-bdr2 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-tx inline-flex items-center gap-1.5">
+                        <ShieldAlert size={15} className="text-dgr" />
+                        Kiểm tra điều kiện &amp; xem trước dữ liệu bị dọn
+                      </span>
+                      {loadingDeleteImpact && (
+                        <Loader2 size={13} className="animate-spin text-pri2" />
+                      )}
+                    </div>
+
+                    {deleteImpact ? (
+                      <>
+                        <div className="grid grid-cols-3 divide-x divide-bdr border-y border-bdr py-2.5 font-mono tabular-nums">
+                          <div className="pr-2">
+                            <p className="text-[10.5px] font-sans text-mu">Công nhân đang ở</p>
+                            <p
+                              className={`text-base font-extrabold mt-0.5 ${
+                                deleteImpact.activeWorkers === 0 ? 'text-ok' : 'text-dgr'
+                              }`}
+                            >
+                              {deleteImpact.activeWorkers}
+                            </p>
+                          </div>
+                          <div className="px-3">
+                            <p className="text-[10.5px] font-sans text-mu">Dãy · Phòng CSVC</p>
+                            <p className="text-base font-extrabold text-tx mt-0.5">
+                              {deleteImpact.daysCount} · {deleteImpact.facilities}P
+                            </p>
+                          </div>
+                          <div className="pl-3">
+                            <p className="text-[10.5px] font-sans text-mu">Giường lưu trú</p>
+                            <p className="text-base font-extrabold text-tx mt-0.5">
+                              {deleteImpact.beds}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-[11px] text-mu font-mono tabular-nums">
+                          <div>
+                            Phân quyền CB:{' '}
+                            <strong className="text-tx">{deleteImpact.profiles}</strong>
+                          </div>
+                          <div>
+                            Cấu hình 3D/Thứ tự:{' '}
+                            <strong className="text-tx">{deleteImpact.settingsKeysCount}</strong>
+                          </div>
+                          <div>
+                            Phiếu BT / QR:{' '}
+                            <strong className="text-tx">
+                              {deleteImpact.tickets}/{deleteImpact.registrations}
+                            </strong>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-[11.5px] text-mu">
+                        Đang quét dữ liệu liên kết với {originalZoneName}...
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Branch A: Blocked because active workers > 0 */}
+                  {deleteImpact && !deleteImpact.canDelete ? (
+                    <div className="rounded-xl bg-dgrbg/40 border border-dgr/35 p-4 space-y-2.5">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle size={16} className="text-dgr shrink-0 mt-0.5" />
+                        <div className="space-y-1 leading-relaxed">
+                          <p className="font-extrabold text-dgr">
+                            Khóa xóa: Khu vẫn còn {deleteImpact.activeWorkers} công nhân đang cư trú
+                          </p>
+                          <p className="text-tx">
+                            Để bảo vệ dữ liệu lưu trú thực tế, hệ thống chỉ cho phép xóa khi số công
+                            nhân đang ở bằng <strong className="font-mono">0</strong>. Bạn có thể
+                            chuyển công nhân sang khu khác trước, hoặc chuyển khu này sang trạng thái{' '}
+                            <strong>Lưu trữ (Ngừng vận hành)</strong>.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedKtxScope(originalZoneName);
+                            setEditingZone(null);
+                            router.push('/worker-management');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-bold text-lnk cursor-pointer"
+                        >
+                          Mở Quản lý Công nhân khu này
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingEdit}
+                          onClick={() => void handleQuickArchiveZone()}
+                          className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-bold text-tx cursor-pointer"
+                        >
+                          Chuyển sang Lưu trữ ngay
+                        </button>
+                      </div>
+                    </div>
+                  ) : deleteImpact?.canDelete ? (
+                    /* Branch B: Eligible (0 active workers) -> 2-layer confirmation */
+                    <div className="space-y-3">
+                      <div className="rounded-xl bg-dgrbg/35 border border-dgr/30 p-3.5 text-tx leading-relaxed">
+                        <p className="font-bold text-dgr">
+                          Hành động này không thể hoàn tác
+                        </p>
+                        <p className="text-mu mt-0.5">
+                          Hệ thống sẽ xóa vĩnh viễn danh mục khu{' '}
+                          <strong className="text-tx">{originalZoneName}</strong> cùng toàn bộ{' '}
+                          <strong className="text-tx font-mono tabular-nums">
+                            {deleteImpact.facilities} phòng CSVC
+                          </strong>
+                          ,{' '}
+                          <strong className="text-tx font-mono tabular-nums">
+                            {deleteImpact.beds} giường
+                          </strong>
+                          , khóa phòng, phân quyền cán bộ và cấu hình 3D liên quan.
+                          {(deleteImpact.tickets > 0 || deleteImpact.totalWorkersHistory > 0) && (
+                            <>
+                              {' '}
+                              Lịch sử đã nghỉ việc ({deleteImpact.totalWorkersHistory}) và phiếu bảo
+                              trì cũ ({deleteImpact.tickets}) được giữ nguyên để phục vụ đối soát.
+                            </>
+                          )}
+                        </p>
+                      </div>
+
+                      <label className="flex items-start gap-2.5 p-3 rounded-xl bg-page border border-bdr2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={deleteConfirmed}
+                          onChange={e => setDeleteConfirmed(e.target.checked)}
+                          className="mt-0.5 rounded border-dgr accent-dgr"
+                        />
+                        <span className="text-tx leading-relaxed">
+                          Tôi xác nhận khu <strong>{originalZoneName}</strong> đã có 0 công nhân đang
+                          ở và đồng ý xóa sạch toàn bộ phòng, giường, cấu hình thuộc khu này.
+                        </span>
+                      </label>
+
+                      {(deleteImpact.facilities > 0 || deleteImpact.beds > 0) && (
+                        <div className="space-y-1.5">
+                          <label className="block font-bold text-tx">
+                            Nhập tên khu (<code className="font-mono text-dgr">{originalZoneName}</code>)
+                            hoặc mã (<code className="font-mono text-dgr">{editingZone.code}</code>) để
+                            mở khóa nút xóa:
+                          </label>
+                          <input
+                            type="text"
+                            value={deleteConfirmText}
+                            onChange={e => setDeleteConfirmText(e.target.value)}
+                            placeholder={`Nhập ${originalZoneName} hoặc ${editingZone.code}`}
+                            className="w-full px-3 py-2 rounded-xl bg-page border border-bdr2 text-sm font-bold text-tx focus:outline-none focus:border-dgr"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="px-5 py-3 bg-side border-t border-bdr flex justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={deleteRunning}
+                    onClick={() => setEditingZone(null)}
+                    className="px-3.5 py-2 rounded-xl bg-surf border border-bdr2 text-xs font-bold text-tx cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  {deleteImpact?.canDelete && (
+                    <button
+                      type="button"
+                      disabled={
+                        deleteRunning ||
+                        !deleteConfirmed ||
+                        (((deleteImpact.facilities || 0) > 0 || (deleteImpact.beds || 0) > 0) &&
+                          deleteConfirmText.trim().toLowerCase() !==
+                            originalZoneName.trim().toLowerCase() &&
+                          deleteConfirmText.trim().toLowerCase() !==
+                            editingZone.code.trim().toLowerCase())
+                      }
+                      onClick={() => void handleExecuteSafeDelete()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-dgr hover:opacity-90 text-white text-xs font-extrabold cursor-pointer disabled:opacity-45"
+                    >
+                      {deleteRunning ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={13} />
+                      )}
+                      <span>
+                        {deleteRunning ? 'Đang dọn sạch khu KTX...' : 'Xóa vĩnh viễn khu này'}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
