@@ -219,23 +219,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cols = supportsExtendedProfileColsRef.current
         ? 'id, email, full_name, role, assigned_blocks, permissions, preferences'
         : 'id, email, full_name, role, assigned_blocks';
-      let res = await supabase
+      const firstRes = await supabase
         .from('profiles')
         .select(cols)
         .eq('id', userId)
         .single();
 
-      if (res.error && supportsExtendedProfileColsRef.current && isMissingColumnError(res.error)) {
+      let data: Record<string, unknown> | null = firstRes.data as Record<string, unknown> | null;
+      let error = firstRes.error;
+
+      if (error && supportsExtendedProfileColsRef.current && isMissingColumnError(error)) {
         supportsExtendedProfileColsRef.current = false;
-        res = await supabase
+        const fallbackRes = await supabase
           .from('profiles')
           .select('id, email, full_name, role, assigned_blocks')
           .eq('id', userId)
           .single();
+        data = fallbackRes.data as Record<string, unknown> | null;
+        error = fallbackRes.error;
       }
-
-      const data = res.data as Record<string, unknown> | null;
-      const error = res.error;
 
       if (!error && data) {
         const resolvedUser: AppUser = {

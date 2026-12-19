@@ -64,9 +64,9 @@ export default function UnifiedActionInboxDrawer() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const canApproveProposals = isAdmin || can('approve_proposals');
-  const canApproveQr = isAdmin || can('approve_qr');
-  const canAckHandover = isAdmin || can('manage_handover');
+  const canApproveProposals = isAdmin || can('proposals_approve');
+  const canApproveQr = isAdmin || can('qr_approve');
+  const canAckHandover = isAdmin || can('security_discipline') || can('maintenance_operate');
 
   const loadProposals = useCallback(async () => {
     if (isTechnician) {
@@ -124,7 +124,10 @@ export default function UnifiedActionInboxDrawer() {
     (canAckHandover ? pendingHandovers.length : 0);
 
   const reviewCount =
-    (isTechnician ? 0 : (scopedTruth.unbeddedCount > 0 ? 1 : 0) + (scopedTruth.overdueTamTruCount > 0 ? 1 : 0)) +
+    (isTechnician
+      ? 0
+      : (scopedTruth.unbeddedWorkers.length > 0 ? 1 : 0) +
+        (scopedTruth.overdueTamTruWorkers.length > 0 ? 1 : 0)) +
     (normalTickets.length > 0 ? 1 : 0);
 
   const handleRefreshAll = async () => {
@@ -379,7 +382,7 @@ export default function UnifiedActionInboxDrawer() {
                     {!isTechnician &&
                       scopedTruth.overloadedRooms.slice(0, 5).map(r => (
                         <div
-                          key={`urg-ov-${r.key}`}
+                          key={`urg-ov-${r.ktx}-${r.day}-${r.room}`}
                           className="rounded-xl border border-dgr/35 bg-surf p-3 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
@@ -387,7 +390,7 @@ export default function UnifiedActionInboxDrawer() {
                               Phòng quá tải: {r.day} · {formatRoomDisplay(r.room)}
                             </p>
                             <p className="text-xs text-mu font-mono tabular-nums">
-                              {r.ktx} · Đang ở {r.occupants}/{r.capacity} chỗ
+                              {r.ktx} · Đang ở {r.count}/{r.capacity} chỗ
                             </p>
                           </div>
                           <button
@@ -406,7 +409,7 @@ export default function UnifiedActionInboxDrawer() {
                     {!isTechnician &&
                       scopedTruth.mixedGenderRooms.slice(0, 5).map(r => (
                         <div
-                          key={`urg-mg-${r.key}`}
+                          key={`urg-mg-${r.ktx}-${r.day}-${r.room}`}
                           className="rounded-xl border border-wn/45 bg-surf p-3 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
@@ -579,7 +582,7 @@ export default function UnifiedActionInboxDrawer() {
                     Cần rà soát trong ca
                   </h3>
                   <div className="space-y-2">
-                    {!isTechnician && scopedTruth.unbeddedCount > 0 && (
+                    {!isTechnician && scopedTruth.unbeddedWorkers.length > 0 && (
                       <button
                         type="button"
                         onClick={() => go('/worker-management?quick=no_bed')}
@@ -589,7 +592,7 @@ export default function UnifiedActionInboxDrawer() {
                           <BedDouble size={16} className="text-wn shrink-0" />
                           <div className="min-w-0">
                             <p className="text-xs font-bold text-tx">
-                              <span className="font-mono tabular-nums">{scopedTruth.unbeddedCount}</span> công nhân chưa gắn giường
+                              <span className="font-mono tabular-nums">{scopedTruth.unbeddedWorkers.length}</span> công nhân chưa gắn giường
                             </p>
                             <p className="text-[11px] text-mu">Mở bộ lọc nhanh để bổ sung vị trí giường</p>
                           </div>
@@ -598,7 +601,7 @@ export default function UnifiedActionInboxDrawer() {
                       </button>
                     )}
 
-                    {!isTechnician && scopedTruth.overdueTamTruCount > 0 && (
+                    {!isTechnician && scopedTruth.overdueTamTruWorkers.length > 0 && (
                       <button
                         type="button"
                         onClick={() => go('/worker-management?quick=overdue_tamtru')}
@@ -608,7 +611,7 @@ export default function UnifiedActionInboxDrawer() {
                           <Clock size={16} className="text-wn shrink-0" />
                           <div className="min-w-0">
                             <p className="text-xs font-bold text-tx">
-                              <span className="font-mono tabular-nums">{scopedTruth.overdueTamTruCount}</span> công nhân quá hạn tạm trú (&gt;{policy.tamTruOverdueDays} ngày)
+                              <span className="font-mono tabular-nums">{scopedTruth.overdueTamTruWorkers.length}</span> công nhân quá hạn tạm trú (&gt;{policy.tamTruOverdueDays} ngày)
                             </p>
                             <p className="text-[11px] text-mu">Mở danh sách cần bổ sung hồ sơ tạm trú</p>
                           </div>

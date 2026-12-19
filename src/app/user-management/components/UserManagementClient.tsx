@@ -437,19 +437,22 @@ export default function UserManagementClient() {
         setProfiles(dbList);
         saveLocalProfiles(dbList);
       } else {
-        let res = await supabase
+        const firstRes = await supabase
           .from('profiles')
           .select('id, email, full_name, role, assigned_blocks, permissions, created_at')
           .order('created_at', { ascending: false });
 
-        if (res.error && isMissingColumnError(res.error)) {
-          res = await supabase
+        let data: unknown[] | null = firstRes.data as unknown[] | null;
+        let error = firstRes.error;
+
+        if (error && isMissingColumnError(error)) {
+          const fallbackRes = await supabase
             .from('profiles')
             .select('id, email, full_name, role, assigned_blocks, created_at')
             .order('created_at', { ascending: false });
+          data = fallbackRes.data as unknown[] | null;
+          error = fallbackRes.error;
         }
-
-        const { data, error } = res;
 
         if (!error && data && Array.isArray(data) && data.length > 0) {
           const dbList = Array.from(

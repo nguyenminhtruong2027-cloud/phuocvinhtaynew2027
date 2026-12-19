@@ -59,31 +59,31 @@ BEGIN
   -- Base role defaults (aligned with src/lib/permissions.ts)
   IF v_role = 'admin' THEN
     RETURN p_capability IN (
-      'edit_workers',
-      'delete_workers',
-      'bulk_import_export',
-      'manage_beds_rooms',
-      'approve_qr',
-      'approve_proposals',
-      'manage_discipline',
-      'manage_blacklist',
-      'manage_maintenance',
-      'manage_handover',
-      'manage_accounts',
-      'manage_system'
+      'workers_write',
+      'workers_bulk_ops',
+      'rooms_assign',
+      'qr_approve',
+      'tam_tru_export',
+      'maintenance_operate',
+      'security_discipline',
+      'blacklist_manage',
+      'proposals_approve',
+      'reports_export',
+      'audit_view',
+      'accounts_manage'
     );
   ELSIF v_role = 'staff' THEN
     RETURN p_capability IN (
-      'edit_workers',
-      'manage_beds_rooms',
-      'approve_qr',
-      'manage_discipline',
-      'manage_handover'
+      'workers_write',
+      'rooms_assign',
+      'qr_approve',
+      'tam_tru_export',
+      'security_discipline',
+      'reports_export'
     );
   ELSIF v_role = 'technician' THEN
     RETURN p_capability IN (
-      'manage_maintenance',
-      'manage_handover'
+      'maintenance_operate'
     );
   END IF;
 

@@ -628,7 +628,7 @@ export default function CommandPalette() {
     if (isTechnician) return [];
     if (parsedSearch.mode !== 'all') return [];
     if (!parsedSearch.raw) return [];
-    const matched = workerIndex.search(parsedSearch.raw, 7);
+    const matched = workerIndex.search(parsedSearch.raw, { limit: 7 });
 
     return matched.map(w => {
       const loc = [
@@ -718,23 +718,27 @@ export default function CommandPalette() {
 
     const unitItems: CommandItem[] = workerIndex
       .getUnitSummaries()
-      .filter(u => !q || stripVN(u.name).includes(q))
+      .filter(u => !q || stripVN(u.unitName).includes(q))
       .slice(0, parsedSearch.mode === 'unit' ? 10 : 4)
-      .map(u => ({
-        id: `unit-${u.key}`,
-        group: 'team' as const,
-        label: u.name,
-        sublabel: `Đơn vị / Nhà thầu · ${u.total} công nhân · ${u.roomCount} phòng · Tạm trú ${u.tamTruPercent}%`,
-        badge: <MonoChip tone="blue">Đơn vị 360°</MonoChip>,
-        icon: Briefcase,
-        onSelect: () => {
-          setOpen(false);
-          openUnit360(u.name, {
-            label: u.name,
-            sublabel: `${u.total} CN · ${u.roomCount} phòng`,
-          });
-        },
-      }));
+      .map(u => {
+        const tamTruPercent =
+          u.workerCount > 0 ? Math.round((u.registeredTamTruCount / u.workerCount) * 100) : 0;
+        return {
+          id: `unit-${u.unitKey}`,
+          group: 'team' as const,
+          label: u.unitName,
+          sublabel: `Đơn vị / Nhà thầu · ${u.workerCount} công nhân · ${u.roomCount} phòng · Tạm trú ${tamTruPercent}%`,
+          badge: <MonoChip tone="blue">Đơn vị 360°</MonoChip>,
+          icon: Briefcase,
+          onSelect: () => {
+            setOpen(false);
+            openUnit360(u.unitName, {
+              label: u.unitName,
+              sublabel: `${u.workerCount} CN · ${u.roomCount} phòng`,
+            });
+          },
+        };
+      });
 
     return unitItems;
   }, [isTechnician, parsedSearch, workerIndex, openUnit360]);
@@ -769,7 +773,7 @@ export default function CommandPalette() {
             sublabel: `${t.day} · ${formatRoomDisplay(t.phong_so)}`,
           }),
       }));
-  }, [query, activeTickets, navigate]);
+  }, [parsedSearch, activeTickets, navigate]);
 
   // 274 Vincons Internal Regulations Lookup
   const regulationMatches: CommandItem[] = useMemo(() => {
