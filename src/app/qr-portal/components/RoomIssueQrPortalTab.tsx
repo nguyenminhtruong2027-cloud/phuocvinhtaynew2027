@@ -17,6 +17,7 @@ import {
 import { toast } from 'sonner';
 import { useOperations } from '@/context/OperationsContext';
 import { useKtxStructure } from '@/lib/ktxStructure';
+import { useKtxZones } from '@/lib/ktxZones';
 import {
   FacilityItem,
   extractRoomNumber,
@@ -40,6 +41,7 @@ import {
 
 export default function RoomIssueQrPortalTab() {
   const { ktxGroups } = useKtxStructure();
+  const { zones: ktxZones } = useKtxZones();
   const { selectedKtxScope } = useOperations();
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [dayOrderMap, setDayOrderMap] = useState<DayOrderMap>({});
@@ -88,11 +90,14 @@ export default function RoomIssueQrPortalTab() {
     ktxGroups.forEach(g => {
       if (g.ktx) set.add(g.ktx);
     });
+    ktxZones.forEach(z => {
+      if (z.name && z.status !== 'archived') set.add(z.name);
+    });
     facilities.forEach(f => {
       if (f.ktx) set.add(f.ktx);
     });
     return Array.from(set).sort(naturalSortCompare);
-  }, [ktxGroups, facilities]);
+  }, [ktxGroups, ktxZones, facilities]);
 
   useEffect(() => {
     if (!selectedKtx && ktxOptions.length > 0) setSelectedKtx(ktxOptions[0]);
@@ -144,6 +149,7 @@ export default function RoomIssueQrPortalTab() {
       const ok = await printQrBulletinPoster({
         url: qrUrl,
         paperSize,
+        orgName: selectedKtx || undefined,
         badgeText: 'KỸ THUẬT & BẢO TRÌ KTX',
         title: `QUÉT QR BÁO HỎNG — ${selectedDay.toUpperCase()} · ${formatRoomDisplay(selectedRoom).toUpperCase()}`,
         subtitle: 'Điều hòa · Quạt · Đèn điện · Nước · Giường tủ · Khóa cửa',

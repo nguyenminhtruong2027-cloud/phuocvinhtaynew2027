@@ -78,6 +78,7 @@ import {
 import { fetchRoomBedAvailability, type RoomBedAvailability } from '@/lib/workerHierarchy';
 import { isActiveResident, isUnbeddedResident, matchesKtxScope } from '@/lib/operationalTruth';
 import { printWorkerProfileA4 } from '@/lib/workerProfilePrint';
+import { useKtxZones } from '@/lib/ktxZones';
 import ParallelAddressAssistant from '@/components/ParallelAddressAssistant';
 
 function sameText(a?: string | null, b?: string | null): boolean {
@@ -98,6 +99,7 @@ export default function GlobalInspectorDrawer() {
   const { addLog } = useAudit();
   const { workers, workerIndex, updateWorker, deleteWorker, updateTamTruStatus } = useWorkers();
   const { activeTickets, allActiveTickets, policy, selectedKtxScope, refreshOperations } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
   const {
     activeTarget,
     historyStack,
@@ -307,6 +309,9 @@ export default function GlobalInspectorDrawer() {
       }
     };
 
+    for (const z of ktxZones) {
+      if (z.name && z.status !== 'archived') add(z.name);
+    }
     for (const f of facilities) {
       if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) continue;
       add(f.ktx, f.day, f.phong_khu_vuc);
@@ -322,7 +327,7 @@ export default function GlobalInspectorDrawer() {
       getRooms: (k: string, d: string) =>
         Array.from(roomsByKtxDay.get(`${k}||${d}`) || []).sort(naturalSortCompare),
     };
-  }, [facilities, workers]);
+  }, [ktxZones, facilities, workers]);
 
   // Fetch live bed availability when moving a worker
   useEffect(() => {
@@ -625,7 +630,10 @@ export default function GlobalInspectorDrawer() {
 
     setSavingMove(true);
     try {
-      const oldLoc = [currentWorker.day, currentWorker.phongSo ? `P.${currentWorker.phongSo}` : '', currentWorker.giuong ? `G${currentWorker.giuong}` : '']
+      const isCrossKtx =
+        Boolean((currentWorker.ktx || '').trim()) &&
+        !sameText(currentWorker.ktx, k);
+      const oldLoc = [currentWorker.ktx, currentWorker.day, currentWorker.phongSo ? `P.${currentWorker.phongSo}` : '', currentWorker.giuong ? `G${currentWorker.giuong}` : '']
         .filter(Boolean)
         .join(' · ') || 'Chưa xếp';
       await updateWorker({
@@ -638,10 +646,14 @@ export default function GlobalInspectorDrawer() {
       });
       addLog(
         currentUser?.email || 'system',
-        'Chuyển phòng',
-        `Ngăn kéo 360°: ${currentWorker.hoVaTen} (${oldLoc} → ${k} · ${d} · P.${r}${b ? ` · G${b}` : ''})`
+        isCrossKtx ? 'CROSS_KTX_TRANSFER' : 'Chuyển phòng',
+        `Ngăn kéo 360°${isCrossKtx ? ' (Liên KTX)' : ''}: ${currentWorker.hoVaTen} (${oldLoc} → ${k} · ${d} · P.${r}${b ? ` · G${b}` : ''})`
       );
-      toast.success(`Đã xếp ${currentWorker.hoVaTen} vào ${d} · P.${r}${b ? ` · G${b}` : ''}`);
+      toast.success(
+        isCrossKtx
+          ? `Đã điều chuyển liên KTX ${currentWorker.hoVaTen} sang ${k} · ${d} · P.${r}${b ? ` · G${b}` : ''}`
+          : `Đã xếp ${currentWorker.hoVaTen} vào ${d} · P.${r}${b ? ` · G${b}` : ''}`
+      );
       setWorkerPanel('none');
       await refreshOperations();
     } catch (err) {

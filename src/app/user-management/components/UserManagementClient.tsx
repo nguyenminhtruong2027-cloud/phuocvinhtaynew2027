@@ -9,7 +9,14 @@ import { UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, 
 import { useKtxStructure, KtxBlockGroup } from '@/lib/ktxStructure';
 import { fetchFacilitiesList } from '@/lib/facilityCapacity';
 import { naturalSortCompare } from '@/data/workers';
-import { matchesAssignedBlock, splitAssignedBlockEntry } from '@/lib/blockScope';
+import {
+  hasCampusWildcard,
+  isCampusWildcardDay,
+  makeCampusWildcardEntry,
+  matchesAssignedBlock,
+  normKtxText,
+  splitAssignedBlockEntry,
+} from '@/lib/blockScope';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import { StatusTag } from '@/components/ui/StatusTag';
@@ -562,12 +569,23 @@ export default function UserManagementClient() {
     if (permissionKtxGroups.length > 0 && rawAssigned.length > 0) {
       const canonical = new Set<string>();
       permissionKtxGroups.forEach(group => {
+        if (hasCampusWildcard(rawAssigned, group.ktx)) {
+          canonical.add(makeCampusWildcardEntry(group.ktx));
+          return;
+        }
         group.blocks.forEach(block => {
           const { ktx, day } = splitAssignedBlockEntry(block);
           if (matchesAssignedBlock(rawAssigned, day, ktx)) {
             canonical.add(block);
           }
         });
+      });
+      // Also preserve any wildcard entries for KTXs not yet in permissionKtxGroups
+      rawAssigned.forEach(entry => {
+        const { ktx, day } = splitAssignedBlockEntry(entry);
+        if (ktx && isCampusWildcardDay(day)) {
+          canonical.add(makeCampusWildcardEntry(ktx));
+        }
       });
       if (canonical.size > 0) {
         normalizedAssigned = Array.from(canonical);
@@ -621,14 +639,38 @@ export default function UserManagementClient() {
     });
   };
 
+  const toggleCampusWildcard = (group: KtxBlockGroup) => {
+    setForm(f => {
+      const current = f.assigned_blocks ?? [];
+      const targetNorm = normKtxText(group.ktx);
+      const isWildcard = hasCampusWildcard(current, group.ktx);
+      const withoutThisKtx = current.filter(entry => {
+        const { ktx } = splitAssignedBlockEntry(entry);
+        return normKtxText(ktx) !== targetNorm;
+      });
+      if (isWildcard) {
+        return { ...f, assigned_blocks: withoutThisKtx };
+      }
+      return {
+        ...f,
+        assigned_blocks: [...withoutThisKtx, makeCampusWildcardEntry(group.ktx)],
+      };
+    });
+  };
+
   const toggleKtxGroup = (group: KtxBlockGroup) => {
-    const allChecked = group.blocks.every(b => (form.assigned_blocks ?? []).includes(b));
+    const current = form.assigned_blocks ?? [];
+    if (hasCampusWildcard(current, group.ktx)) {
+      toggleCampusWildcard(group);
+      return;
+    }
+    const allChecked = group.blocks.every(b => current.includes(b));
     if (allChecked) {
       setForm(f => ({ ...f, assigned_blocks: (f.assigned_blocks ?? []).filter(b => !group.blocks.includes(b)) }));
     } else {
       setForm(f => {
-        const current = f.assigned_blocks ?? [];
-        const merged = [...new Set([...current, ...group.blocks])];
+        const prev = f.assigned_blocks ?? [];
+        const merged = [...new Set([...prev, ...group.blocks])];
         return { ...f, assigned_blocks: merged };
       });
     }
@@ -1118,6 +1160,16 @@ export default function UserManagementClient() {
                 {ktx}:
               </span>
               {days.map(d => {
+                if (isCampusWildcardDay(d)) {
+                  return (
+                    <span
+                      key={d}
+                      className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border bg-emerald-500/15 text-emerald-500 border-emerald-500/40"
+                    >
+                      Toàn khu (tất cả dãy)
+                    </span>
+                  );
+                }
                 const isFunc =
                   allFunctionalDayLabels.has(d.trim().toLowerCase()) ||
                   /nhà\s*ăn|nha\s*an|chức\s*năng/i.test(d);
@@ -1851,20 +1903,23 @@ export default function UserManagementClient() {
                     <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
                       {permissionKtxGroups.map((group) => {
                         const styling = getColorClasses(group.color);
-                        const checkedCount = group.blocks.filter(b => (form.assigned_blocks ?? []).includes(b)).length;
-                        const allChecked = group.blocks.length > 0 && checkedCount === group.blocks.length;
-                        const someChecked = checkedCount > 0 && !allChecked;
+                        const isWholeCampus = hasCampusWildcard(form.assigned_blocks, group.ktx);
+                        const checkedCount = isWholeCampus
+                          ? group.blocks.length
+                          : group.blocks.filter(b => (form.assigned_blocks ?? []).includes(b)).length;
+                        const allChecked = isWholeCampus || (group.blocks.length > 0 && checkedCount === group.blocks.length);
+                        const someChecked = !isWholeCampus && checkedCount > 0 && !allChecked;
 
                         return (
                           <div
                             key={group.ktx}
                             className={`shrink-0 border rounded-xl overflow-hidden transition-all ${styling.border} bg-card`}
                           >
-                            {/* KTX Header with "Select All" Checkbox */}
-                            <div className={`flex items-center gap-2.5 px-3 py-2 ${styling.headerBg} border-b ${styling.border}`}>
+                            {/* KTX Header with "Select All" Checkbox + Whole-Campus Manager Toggle */}
+                            <div className={`flex flex-wrap items-center gap-2 px-3 py-2 ${styling.headerBg} border-b ${styling.border}`}>
                               <input
                                 type="checkbox"
-                                disabled={group.blocks.length === 0}
+                                disabled={group.blocks.length === 0 && !isWholeCampus}
                                 checked={allChecked}
                                 ref={el => {
                                   if (el) el.indeterminate = someChecked;
@@ -1875,15 +1930,39 @@ export default function UserManagementClient() {
                               <span className={`text-sm font-bold ${styling.headerText}`}>
                                 {group.ktx}
                               </span>
+                              <button
+                                type="button"
+                                onClick={() => toggleCampusWildcard(group)}
+                                title="Gán quyền quản lý toàn bộ các dãy hiện tại và tương lai của khu KTX này"
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
+                                  isWholeCampus
+                                    ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/45'
+                                    : 'bg-background/80 text-muted-foreground border-border hover:border-emerald-500/50 hover:text-emerald-500'
+                                }`}
+                              >
+                                <Building2 size={11} />
+                                <span>{isWholeCampus ? 'Đang quản lý toàn khu' : 'Quản lý toàn khu'}</span>
+                              </button>
                               <span className="text-xs text-muted-foreground ml-auto font-medium">
-                                {group.blocks.length === 0 ? 'Chưa có dãy' : `${checkedCount}/${group.blocks.length} khu/dãy được chọn`}
+                                {isWholeCampus
+                                  ? 'Toàn khu (mọi dãy kể cả dãy mới)'
+                                  : group.blocks.length === 0
+                                    ? 'Chưa có dãy'
+                                    : `${checkedCount}/${group.blocks.length} khu/dãy được chọn`}
                               </span>
                             </div>
 
                             {/* Individual Day & Functional Area Checkboxes */}
-                            {group.blocks.length === 0 ? (
+                            {isWholeCampus ? (
+                              <div className="p-3 bg-emerald-500/5 text-xs text-emerald-500 font-medium flex items-center gap-2">
+                                <ShieldCheck size={14} className="shrink-0" />
+                                <span>
+                                  Tài khoản này có toàn quyền phụ trách tất cả các dãy phòng tại <strong>{group.ktx}</strong> (tự động bao gồm các dãy mới mở sau này).
+                                </span>
+                              </div>
+                            ) : group.blocks.length === 0 ? (
                               <div className="p-3 bg-muted/10 text-xs text-muted-foreground italic font-medium">
-                                KTX này chưa có dãy, hãy cập nhật dữ liệu
+                                KTX này chưa có dãy — bạn vẫn có thể bấm <strong>Quản lý toàn khu</strong> ở trên để phân quyền trước.
                               </div>
                             ) : (
                               <div className="p-3 bg-muted/10 space-y-2.5">

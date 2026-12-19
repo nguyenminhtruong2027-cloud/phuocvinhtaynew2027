@@ -62,16 +62,19 @@ export const AUDIT_ACTION_META: Record<AuditAction, AuditActionMeta> = {
   WORKFLOW_PROPOSAL_REJECT: { action: 'WORKFLOW_PROPOSAL_REJECT', labelVi: 'Từ chối đề xuất liên dãy', shortVi: 'Từ chối ĐX', category: 'bed', severity: 'normal' },
   GATE_LOG_CREATE: { action: 'GATE_LOG_CREATE', labelVi: 'Ghi nhận Sổ cổng / Về muộn', shortVi: 'Sổ cổng', category: 'sensitive', severity: 'warning' },
   PREVENTIVE_MAINT_UPDATE: { action: 'PREVENTIVE_MAINT_UPDATE', labelVi: 'Cập nhật lịch bảo dưỡng định kỳ', shortVi: 'Bảo dưỡng ĐK', category: 'facility', severity: 'normal' },
+  CROSS_KTX_TRANSFER: { action: 'CROSS_KTX_TRANSFER', labelVi: 'Điều chuyển công nhân liên KTX', shortVi: 'Điều chuyển KTX', category: 'bed', severity: 'warning' },
+  FACILITY_BULK_UPDATE: { action: 'FACILITY_BULK_UPDATE', labelVi: 'Khởi tạo / Cập nhật khu KTX hàng loạt', shortVi: 'Quản trị Khu KTX', category: 'facility', severity: 'warning' },
 };
 
 export const CATEGORY_ACTIONS: Record<Exclude<AuditCategory, 'all' | 'anomaly'>, AuditAction[]> = {
   sensitive: ['DELETE', 'Xóa', 'CHECKOUT_REQUEST', 'CHECKOUT_APPROVED', 'BATCH_CHECKOUT', 'WORKER_HARD_DELETE', 'DISCIPLINE_CREATE', 'DISCIPLINE_UPDATE', 'DISCIPLINE_DELETE', 'BLACKLIST_ADD', 'BLACKLIST_REVOKE', 'GATE_LOG_CREATE'],
   qr: ['APPROVE_REGISTRATION', 'BED_INSPECT_CONFIRM', 'ATTENDANCE_SESSION', 'ATTENDANCE_UPDATE', 'CREATE', 'Thêm', 'IMPORT', 'Import'],
-  bed: ['BED_REASSIGN', 'SWAP_BEDS', 'RESERVE_BED', 'CANCEL_RESERVE_BED', 'Chuyển phòng', 'UPDATE', 'Sửa', 'Đổi trạng thái tạm trú', 'ROOM_CONSOLIDATION', 'WORKFLOW_PROPOSAL_CREATE', 'WORKFLOW_PROPOSAL_APPROVE', 'WORKFLOW_PROPOSAL_REJECT'],
+  bed: ['BED_REASSIGN', 'SWAP_BEDS', 'RESERVE_BED', 'CANCEL_RESERVE_BED', 'Chuyển phòng', 'UPDATE', 'Sửa', 'Đổi trạng thái tạm trú', 'ROOM_CONSOLIDATION', 'WORKFLOW_PROPOSAL_CREATE', 'WORKFLOW_PROPOSAL_APPROVE', 'WORKFLOW_PROPOSAL_REJECT', 'CROSS_KTX_TRANSFER'],
   facility: [
     'FACILITY_CREATE',
     'FACILITY_UPDATE',
     'FACILITY_DELETE',
+    'FACILITY_BULK_UPDATE',
     'MAINTENANCE_TICKET_CREATE',
     'MAINTENANCE_TICKET_UPDATE',
     'MAINTENANCE_TICKET_RESOLVE',

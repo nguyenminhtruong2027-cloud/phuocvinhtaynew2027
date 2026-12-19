@@ -71,6 +71,7 @@ import {
   normalizeKtxLabel,
   normalizeDayLabel,
 } from '@/lib/ktxStructure';
+import { useKtxZones } from '@/lib/ktxZones';
 import {
   hardDeleteWorkerRegistration,
   fetchAuthoritativeDeletedRegistrationTombstones,
@@ -1281,18 +1282,28 @@ function DeleteConfirmModal({
 
 function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
   const { ktxGroups } = useKtxStructure();
+  const { selectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
   const [copied, setCopied] = useState(false);
   const [paperSize, setPaperSize] = useState<PosterPaperSize>('A4');
-  const [prefillKtx, setPrefillKtx] = useState('');
+  const [prefillKtx, setPrefillKtx] = useState(() => (selectedKtxScope !== 'all' ? selectedKtxScope : ''));
   const [prefillDay, setPrefillDay] = useState('');
 
-  const ktxOptions = useMemo(
-    () =>
-      Array.from(new Set(ktxGroups.map(g => g.ktx).filter(Boolean))).sort((a, b) =>
-        a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
-      ),
-    [ktxGroups]
-  );
+  useEffect(() => {
+    if (selectedKtxScope !== 'all') {
+      setPrefillKtx(selectedKtxScope);
+      setPrefillDay('');
+    }
+  }, [selectedKtxScope]);
+
+  const ktxOptions = useMemo(() => {
+    const set = new Set<string>();
+    ktxGroups.forEach(g => { if (g.ktx) set.add(g.ktx); });
+    ktxZones.forEach(z => { if (z.name && z.status !== 'archived') set.add(z.name); });
+    return Array.from(set).sort((a, b) =>
+      a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
+    );
+  }, [ktxGroups, ktxZones]);
 
   const dayOptions = useMemo(() => {
     if (!prefillKtx) return [];
@@ -1338,8 +1349,13 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
     const ok = await printQrBulletinPoster({
       url,
       paperSize: size,
+      orgName: prefillKtx || undefined,
       badgeText: 'Tiếp nhận công nhân mới',
-      title: prefillDay ? `Đăng Ký Cư Trú — ${prefillDay}` : 'Đăng Ký Cư Trú Ký Túc Xá',
+      title: prefillDay
+        ? `Đăng Ký Cư Trú — ${prefillDay}`
+        : prefillKtx
+          ? `Đăng Ký Cư Trú — ${prefillKtx}`
+          : 'Đăng Ký Cư Trú Ký Túc Xá',
       subtitle:
         'Công nhân mới vào lưu trú vui lòng quét mã QR bên dưới để khai báo thông tin cá nhân, đơn vị công tác và vị trí phòng ở.',
       metaLine: prefillKtx ? `Khu vực áp dụng: ${scopeLabel} (điền sẵn khi quét)` : undefined,
@@ -1354,7 +1370,7 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
         },
         { title: 'Chờ duyệt nhận phòng', detail: 'Ban quản lý đối chiếu và phê duyệt để đồng bộ sơ đồ giường.' },
       ],
-      footerNote: 'Ban Quản Lý KTX Phước Vĩnh Tây · Vui lòng chuẩn bị sẵn CCCD khi làm thủ tục nhận phòng',
+      footerNote: `Ban Quản Lý ${prefillKtx || 'Hệ Thống KTX'} · Vui lòng chuẩn bị sẵn CCCD khi làm thủ tục nhận phòng`,
     });
     if (!ok) toast.error('Không thể tạo mẫu in Poster QR.');
   };

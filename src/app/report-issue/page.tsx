@@ -415,7 +415,7 @@ function ReportIssueContent() {
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-[11px] font-bold uppercase tracking-wider text-lnk">
-                KTX Phước Vĩnh Tây · Kỹ thuật &amp; Bảo trì
+                {ktx || 'Hệ thống KTX'} · Kỹ thuật &amp; Bảo trì
               </p>
               <h1 className="text-lg sm:text-xl font-extrabold text-tx leading-tight mt-0.5">
                 Báo Hỏng Thiết Bị Phòng / Khu Vực

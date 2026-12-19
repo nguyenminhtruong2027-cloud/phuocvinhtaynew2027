@@ -186,7 +186,15 @@ export default function BedTransferModal({ open, onClose, workerId, sourceBed, o
       ),
     [beds, sourceBed, isAdmin, canWriteBlock]
   );
+  const ktxVacantCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    emptyBeds.forEach(b => map.set(b.ktx, (map.get(b.ktx) || 0) + 1));
+    return map;
+  }, [emptyBeds]);
   const ktxList = useMemo(() => [...new Set(emptyBeds.map(b => b.ktx))].sort(compareKtxNames), [emptyBeds]);
+  const isCrossKtxTransfer = Boolean(
+    sourceBed && selKtx && sourceBed.ktx.trim().toLowerCase() !== selKtx.trim().toLowerCase()
+  );
   const dayList = useMemo(
     () => [...new Set(emptyBeds.filter(b => b.ktx === selKtx).map(b => b.day))].sort((a, b) => a.localeCompare(b, 'vi', { numeric: true })),
     [emptyBeds, selKtx]
@@ -262,13 +270,16 @@ export default function BedTransferModal({ open, onClose, workerId, sourceBed, o
       }
 
       // 4) Audit log via AuditContext with real operator account
+      const crossedCampus =
+        sourceBed.ktx.trim().toLowerCase() !== target.ktx.trim().toLowerCase();
       addLog(
         currentUser?.email || currentUser?.name || 'system',
-        'BED_REASSIGN',
+        crossedCampus ? 'CROSS_KTX_TRANSFER' : 'BED_REASSIGN',
         JSON.stringify({
           worker_id: workerId,
           ma_nv: maNv || '',
           ho_va_ten: workerName || '',
+          cross_ktx: crossedCampus,
           from: { ktx: sourceBed.ktx, day: sourceBed.day, phong_so: sourceBed.phong_so, giuong: sourceBed.giuong },
           to: { ktx: target.ktx, day: target.day, phong_so: target.phong_so, giuong: target.giuong },
           at: new Date().toISOString(),
@@ -276,7 +287,9 @@ export default function BedTransferModal({ open, onClose, workerId, sourceBed, o
       );
 
       toast.success(
-        `Đã chuyển công nhân sang ${target.ktx} · ${target.day} · Phòng ${target.phong_so} · Giường G${target.giuong}!`
+        crossedCampus
+          ? `Điều chuyển liên KTX thành công: ${sourceBed.ktx} → ${target.ktx} · ${target.day} · Phòng ${target.phong_so} · Giường G${target.giuong}!`
+          : `Đã chuyển công nhân sang ${target.ktx} · ${target.day} · Phòng ${target.phong_so} · Giường G${target.giuong}!`
       );
       onTransferred?.();
       onClose();
@@ -338,7 +351,11 @@ export default function BedTransferModal({ open, onClose, workerId, sourceBed, o
                       className="mt-1 w-full bg-surf border border-bdr2 text-tx rounded-xl px-3 py-2 text-sm font-semibold cursor-pointer"
                     >
                       <option value="">-- Chọn KTX --</option>
-                      {ktxList.map(k => <option key={k} value={k}>{k}</option>)}
+                      {ktxList.map(k => (
+                        <option key={k} value={k}>
+                          {k} ({ktxVacantCounts.get(k) || 0} giường trống)
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -379,6 +396,15 @@ export default function BedTransferModal({ open, onClose, workerId, sourceBed, o
                   </div>
                 </div>
 
+                {isCrossKtxTransfer && sourceBed && (
+                  <div className="rounded-xl border border-lnk/35 bg-lnk/10 p-2.5 text-xs font-semibold text-lnk flex items-center gap-2">
+                    <ArrowRightLeft size={14} className="shrink-0" />
+                    <span>
+                      Điều chuyển liên KTX: <strong>{sourceBed.ktx}</strong> → <strong>{selKtx}</strong> (tự động giải phóng giường cũ &amp; ghi sổ điều chuyển).
+                    </span>
+                  </div>
+                )}
+
                 {roomGenderNote && (
                   <div className="rounded-xl border border-wn/40 tint-wn p-2.5 text-xs font-medium text-wn flex items-center gap-2">
                     <AlertCircle size={14} className="shrink-0" />
@@ -393,7 +419,7 @@ export default function BedTransferModal({ open, onClose, workerId, sourceBed, o
                   className="w-full flex items-center justify-center gap-2 py-3 rounded-xl btn-glow-primary text-sm font-extrabold disabled:opacity-50 cursor-pointer"
                 >
                   {busy ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
-                  <span>Xác nhận chuyển giường</span>
+                  <span>{isCrossKtxTransfer ? 'Xác nhận điều chuyển liên KTX' : 'Xác nhận chuyển giường'}</span>
                 </button>
               </>
             )}

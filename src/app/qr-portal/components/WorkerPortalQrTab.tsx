@@ -19,14 +19,18 @@ import { toast } from 'sonner';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { printQrBulletinPoster, PosterPaperSize } from '@/lib/qrPosterPrint';
 import { useKtxStructure } from '@/lib/ktxStructure';
+import { useOperations } from '@/context/OperationsContext';
+import { useKtxZones } from '@/lib/ktxZones';
 import { isDiningZoneLabel } from '@/lib/dayOrder';
 import { naturalSortCompare } from '@/data/workers';
 
 export default function WorkerPortalQrTab() {
   const { ktxGroups } = useKtxStructure();
+  const { selectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
   const [isMounted, setIsMounted] = useState(false);
   const [origin, setOrigin] = useState('');
-  const [selectedKtx, setSelectedKtx] = useState('');
+  const [selectedKtx, setSelectedKtx] = useState(() => (selectedKtxScope !== 'all' ? selectedKtxScope : ''));
   const [selectedDay, setSelectedDay] = useState('');
   const [copied, setCopied] = useState(false);
   const [paperSize, setPaperSize] = useState<PosterPaperSize>('A4');
@@ -38,9 +42,19 @@ export default function WorkerPortalQrTab() {
     }
   }, []);
 
+  useEffect(() => {
+    if (selectedKtxScope !== 'all') {
+      setSelectedKtx(selectedKtxScope);
+      setSelectedDay('');
+    }
+  }, [selectedKtxScope]);
+
   const ktxOptions = useMemo(() => {
-    return Array.from(new Set(ktxGroups.map(g => g.ktx).filter(Boolean))).sort(naturalSortCompare);
-  }, [ktxGroups]);
+    const set = new Set<string>();
+    ktxGroups.forEach(g => { if (g.ktx) set.add(g.ktx); });
+    ktxZones.forEach(z => { if (z.name && z.status !== 'archived') set.add(z.name); });
+    return Array.from(set).sort(naturalSortCompare);
+  }, [ktxGroups, ktxZones]);
 
   const dayOptions = useMemo(() => {
     if (!selectedKtx) return [];
@@ -63,7 +77,7 @@ export default function WorkerPortalQrTab() {
   }, [origin, portalPath]);
 
   const scopeLabel = useMemo(() => {
-    if (!selectedKtx) return 'Toàn khu KTX Phước Vĩnh Tây';
+    if (!selectedKtx) return 'Toàn hệ thống KTX';
     if (!selectedDay) return selectedKtx;
     return `${selectedKtx} · ${selectedDay}`;
   }, [selectedKtx, selectedDay]);
@@ -88,13 +102,16 @@ export default function WorkerPortalQrTab() {
     const ok = await printQrBulletinPoster({
       url: portalUrl,
       paperSize: size,
+      orgName: selectedKtx || undefined,
       badgeText: 'Cổng Công Nhân 1-Chạm · Thẻ Cư Trú Điện Tử',
       title: selectedDay
         ? `Cổng Công Nhân KTX — ${selectedDay}`
-        : 'Cổng Công Nhân Ký Túc Xá 1-Chạm',
+        : selectedKtx
+          ? `Cổng Công Nhân — ${selectedKtx}`
+          : 'Cổng Công Nhân Ký Túc Xá 1-Chạm',
       subtitle:
         'Quét 1 mã QR duy nhất để mở Thẻ Cư Trú Điện Tử, xem phòng/giường, tra cứu kết quả duyệt hồ sơ & tạm trú, và Điểm danh / Báo hỏng / Check-out nhanh.',
-      metaLine: selectedKtx ? `Khu vực niêm yết: ${scopeLabel}` : 'Áp dụng cho toàn thể công nhân KTX Phước Vĩnh Tây',
+      metaLine: selectedKtx ? `Khu vực niêm yết: ${scopeLabel}` : 'Áp dụng cho toàn hệ thống Ký Túc Xá',
       accentHex: '#1d4ed8',
       steps: [
         {
@@ -110,8 +127,7 @@ export default function WorkerPortalQrTab() {
           detail: 'Xuất trình QR cá nhân, xem tình trạng tạm trú, Điểm danh, Báo hỏng phòng hoặc Check-out.',
         },
       ],
-      footerNote:
-        'Ban Quản Lý KTX Phước Vĩnh Tây · Giữ gìn bảng mã QR sạch sẽ để toàn thể công nhân sử dụng thuận tiện',
+      footerNote: `Ban Quản Lý ${selectedKtx || 'Hệ Thống KTX'} · Giữ gìn bảng mã QR sạch sẽ để toàn thể công nhân sử dụng thuận tiện`,
     });
     if (!ok) toast.error('Không thể tạo mẫu in Poster QR.');
   };

@@ -17,6 +17,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useOperations } from '@/context/OperationsContext';
 import { fetchFacilitiesList } from '@/lib/facilityCapacity';
+import { useKtxZones } from '@/lib/ktxZones';
 import { getVNDateString } from '@/lib/vnDate';
 import { normalizeToDDMMYYYY } from '@/lib/cccdHelpers';
 import {
@@ -37,10 +38,11 @@ export default function PreventiveMaintenanceTab() {
   const { currentUser, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock } = useAuth();
   const { addLog } = useAudit();
   const { selectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
 
   const [tasks, setTasks] = useState<PreventiveMaintenanceTask[]>([]);
   const [loading, setLoading] = useState(true);
-  const [ktxList, setKtxList] = useState<string[]>(['KTX Phước Vĩnh Tây']);
+  const [facilityKtxList, setFacilityKtxList] = useState<string[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
@@ -48,7 +50,7 @@ export default function PreventiveMaintenanceTab() {
   // New task form
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<PreventiveCategory>('fire_safety');
-  const [ktx, setKtx] = useState('KTX Phước Vĩnh Tây');
+  const [ktx, setKtx] = useState(() => (selectedKtxScope !== 'all' ? selectedKtxScope : 'KTX Phước Vĩnh Tây'));
   const [day, setDay] = useState('Toàn khu');
   const [locationLabel, setLocationLabel] = useState('');
   const [intervalDays, setIntervalDays] = useState(30);
@@ -57,6 +59,26 @@ export default function PreventiveMaintenanceTab() {
   const [notes, setNotes] = useState('');
 
   const actorLabel = currentUser?.name || currentUser?.email || 'Kỹ thuật / Quản lý';
+
+  const ktxList = useMemo(() => {
+    const set = new Set<string>();
+    ktxZones.forEach(z => {
+      if (z.name && z.status !== 'archived') set.add(z.name);
+    });
+    facilityKtxList.forEach(k => {
+      if (k) set.add(k);
+    });
+    if (set.size === 0) set.add('KTX Phước Vĩnh Tây');
+    return Array.from(set);
+  }, [ktxZones, facilityKtxList]);
+
+  useEffect(() => {
+    if (selectedKtxScope !== 'all') {
+      setKtx(selectedKtxScope);
+    } else if (ktxList.length > 0 && !ktxList.includes(ktx)) {
+      setKtx(ktxList[0]);
+    }
+  }, [selectedKtxScope, ktxList, ktx]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -67,10 +89,7 @@ export default function PreventiveMaintenanceTab() {
       ]);
       setTasks(list);
       const uniqueKtx = Array.from(new Set(facs.map(f => f.ktx?.trim()).filter(Boolean)));
-      if (uniqueKtx.length > 0) {
-        setKtxList(uniqueKtx);
-        setKtx(prev => (uniqueKtx.includes(prev) ? prev : uniqueKtx[0]));
-      }
+      setFacilityKtxList(uniqueKtx);
     } catch {
       toast.error('Không thể tải lịch bảo dưỡng định kỳ.');
     } finally {

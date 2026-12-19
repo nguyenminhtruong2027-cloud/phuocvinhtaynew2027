@@ -23,6 +23,31 @@ import {
   createRoofInfoBoardTexture,
 } from './materials';
 import { buildVinconsCampusScene } from './vinconsCampusBuilder';
+import { inferFloorNumberFromRoom, isOfficialVinconsCampus } from '@/lib/ktxZones';
+
+function groupBuildingRoomsByFloor(rooms: CampusRoomNode[]): {
+  floorNumbers: number[];
+  byFloor: Map<number, CampusRoomNode[]>;
+  maxColsPerFloor: number;
+} {
+  const byFloor = new Map<number, CampusRoomNode[]>();
+  for (const room of rooms) {
+    const inferred = Math.max(1, inferFloorNumberFromRoom(room.roomLabel || room.roomNorm));
+    const arr = byFloor.get(inferred) || [];
+    arr.push(room);
+    byFloor.set(inferred, arr);
+  }
+  const floorNumbers = Array.from(byFloor.keys()).sort((a, b) => a - b);
+  if (floorNumbers.length === 0) {
+    floorNumbers.push(1);
+    byFloor.set(1, []);
+  }
+  const maxColsPerFloor = Math.max(
+    1,
+    ...floorNumbers.map(fn => (byFloor.get(fn) || []).length)
+  );
+  return { floorNumbers, byFloor, maxColsPerFloor };
+}
 
 export interface RoomVisualHandle {
   room: CampusRoomNode;
@@ -586,9 +611,15 @@ export function buildCampusScene(
   assignedOnly = false,
   showFunctionalRooms = true,
   showHiddenRooms = true,
-  hiddenBuildingKeys?: ReadonlySet<string>
+  hiddenBuildingKeys?: ReadonlySet<string>,
+  activeFloorFilter?: number | null
 ): CampusBuildResult {
-  if (blueprint.mode === 'vincons') {
+  const canUseBespokeVincons =
+    blueprint.mode === 'vincons' &&
+    ktxNodes.length > 0 &&
+    ktxNodes.every(n => isOfficialVinconsCampus(n.ktx));
+
+  if (canUseBespokeVincons) {
     return buildVinconsCampusScene(
       ktxNodes,
       colorMode,
@@ -728,9 +759,9 @@ export function buildCampusScene(
     const maxRoomsInRow = Math.max(
       1,
       ...ktxNode.buildings.map(b => {
-        const accPerFloor = Math.max(1, b.rooms.length);
+        const grouped = groupBuildingRoomsByFloor(b.rooms);
         const attachedCount = b.functionalAreas?.length || 0;
-        return Math.max(1, accPerFloor + attachedCount);
+        return Math.max(1, grouped.maxColsPerFloor + attachedCount);
       })
     );
     const maxBuildingW = maxRoomsInRow * (ROOM_W + ROOM_GAP) + 1.2;
@@ -890,8 +921,14 @@ export function buildCampusScene(
 
     buildings.forEach(building => {
       const bp = findBuildingBlueprint(blueprint, zl.node.ktx, building.day);
-      const floors = 1;
-      const accPerFloor = Math.max(1, building.rooms.length);
+      const floorGroup = groupBuildingRoomsByFloor(building.rooms);
+      const maxFloorNumber = floorGroup.floorNumbers[floorGroup.floorNumbers.length - 1] || 1;
+      const visibleFloorLimit =
+        activeFloorFilter && activeFloorFilter > 0
+          ? Math.min(maxFloorNumber, activeFloorFilter)
+          : maxFloorNumber;
+      const floors = Math.max(1, visibleFloorLimit);
+      const accPerFloor = Math.max(1, floorGroup.maxColsPerFloor);
       const attachedFuncs = building.functionalAreas || [];
       const rowRoomCount = Math.max(1, accPerFloor + attachedFuncs.length);
 
@@ -1134,20 +1171,22 @@ export function buildCampusScene(
         builtRotationDeg: bldRotDeg,
       });
 
-      // Build Interactive Room Units across floor(s)
-      building.rooms.forEach((room, rIdx) => {
-        if (!room.isVisible && !showHiddenRooms) return;
-        if (room.roomType === 'functional' && room.isVisible && !showFunctionalRooms) return;
-
-        const floorIdx = Math.min(floors - 1, Math.floor(rIdx / Math.max(1, accPerFloor)));
-        const colIdx = rIdx % Math.max(1, accPerFloor);
-        const rx = startRoomX + colIdx * (ROOM_W + ROOM_GAP);
+      // Build Interactive Room Units across floor(s) with automatic floor grouping + cutaway slicer
+      floorGroup.floorNumbers.forEach(floorNum => {
+        if (activeFloorFilter && activeFloorFilter > 0 && floorNum > activeFloorFilter) return;
+        const floorRooms = floorGroup.byFloor.get(floorNum) || [];
+        const floorIdx = Math.max(0, floorNum - 1);
         const floorBaseY = deckH + floorIdx * storyStep;
 
-        const spec = resolveRoomColor(room, colorMode, unitFilter, theme, assignedOnly);
+        floorRooms.forEach((room, colIdx) => {
+          if (!room.isVisible && !showHiddenRooms) return;
+          if (room.roomType === 'functional' && room.isVisible && !showFunctionalRooms) return;
 
-        const bodyMat = new THREE.MeshStandardMaterial({
-          color: spec.color,
+          const rx = startRoomX + colIdx * (ROOM_W + ROOM_GAP);
+          const spec = resolveRoomColor(room, colorMode, unitFilter, theme, assignedOnly);
+
+          const bodyMat = new THREE.MeshStandardMaterial({
+            color: spec.color,
           roughness: 0.52,
           metalness: 0.12,
           emissive: spec.emissive,
@@ -1231,12 +1270,13 @@ export function buildCampusScene(
         const worldCenter = new THREE.Vector3(rx, floorBaseY + ROOM_H / 2, roomZLocal).applyMatrix4(
           _bldMatWorld
         );
-        roomVisuals.set(room.key, {
-          room,
-          bodyMesh,
-          bodyMat,
-          stripMat,
-          worldCenter,
+          roomVisuals.set(room.key, {
+            room,
+            bodyMesh,
+            bodyMat,
+            stripMat,
+            worldCenter,
+          });
         });
       });
 

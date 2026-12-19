@@ -12,6 +12,9 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { getUniqueKTX, compareKtxNames } from '@/data/workers';
+import { getAccessibleKtxNames, normKtxText } from '@/lib/blockScope';
+import { useKtxStructure } from '@/lib/ktxStructure';
+import { resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
 import { isActiveResident, isAllKtxScope, matchesKtxScope } from '@/lib/operationalTruth';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
@@ -243,15 +246,58 @@ export default function Sidebar() {
     clearRecent,
   } = useWorkspace();
 
+  const { zones: ktxZones } = useKtxZones();
+  const { ktxNames: structureKtxNames } = useKtxStructure();
+
+  const accessibleKtxNames = React.useMemo(
+    () => getAccessibleKtxNames(currentUser?.assignedBlocks, isAdmin),
+    [currentUser?.assignedBlocks, isAdmin]
+  );
+
   const ktxOptions = React.useMemo(() => {
-    const unique = getUniqueKTX(allWorkers || []);
-    return [...unique].sort(compareKtxNames);
-  }, [allWorkers]);
+    const map = new Map<string, string>();
+    const add = (name?: string) => {
+      const clean = (name || '').trim();
+      if (!clean) return;
+      const key = normKtxText(clean);
+      if (!map.has(key)) map.set(key, clean);
+    };
+    ktxZones.forEach(z => {
+      if (z.status !== 'archived') add(z.name);
+    });
+    structureKtxNames.forEach(add);
+    getUniqueKTX(allWorkers || []).forEach(add);
+    if (accessibleKtxNames) accessibleKtxNames.forEach(add);
+
+    let list = Array.from(map.values()).sort(compareKtxNames);
+    if (accessibleKtxNames && accessibleKtxNames.length > 0) {
+      const allowedKeys = new Set(accessibleKtxNames.map(normKtxText));
+      const filtered = list.filter(k => allowedKeys.has(normKtxText(k)));
+      if (filtered.length > 0) list = filtered;
+    }
+    return list;
+  }, [ktxZones, structureKtxNames, allWorkers, accessibleKtxNames]);
+
+  const isSingleCampusLocked = Boolean(
+    !isAdmin && accessibleKtxNames && accessibleKtxNames.length === 1 && ktxOptions.length === 1
+  );
 
   const effectiveKtxScope =
-    selectedKtxScope !== 'all' && ktxOptions.length > 0 && !ktxOptions.includes(selectedKtxScope)
-      ? 'all'
-      : selectedKtxScope;
+    isSingleCampusLocked && ktxOptions[0]
+      ? ktxOptions[0]
+      : selectedKtxScope !== 'all' && ktxOptions.length > 0 && !ktxOptions.includes(selectedKtxScope)
+        ? 'all'
+        : selectedKtxScope;
+
+  const brandSubtitle = React.useMemo(() => {
+    if (!isAllKtxScope(effectiveKtxScope)) {
+      return effectiveKtxScope.replace(/^ktx\s*/i, '').toUpperCase();
+    }
+    if (ktxOptions.length > 1) {
+      return `MULTI-KTX · ${ktxOptions.length} KHU`;
+    }
+    return (ktxOptions[0] || 'PHƯỚC VĨNH TÂY').replace(/^ktx\s*/i, '').toUpperCase();
+  }, [effectiveKtxScope, ktxOptions]);
 
   // Single Source of Truth: always use KTX-scoped counts on sidebar badges
   const displayWorkerCount = isAllKtxScope(effectiveKtxScope) ? workerCount : scopedWorkerCount;
@@ -336,7 +382,7 @@ export default function Sidebar() {
           {!collapsed && (
             <div className="min-w-0">
               <span className="font-extrabold text-sm text-tx tracking-tight block leading-tight">KÝ TÚC XÁ</span>
-              <span className="text-[11px] text-lnk font-semibold tracking-wider">PHƯỚC VĨNH TÂY</span>
+              <span className="text-[11px] text-lnk font-semibold tracking-wider truncate block">{brandSubtitle}</span>
             </div>
           )}
         </div>
@@ -573,32 +619,35 @@ export default function Sidebar() {
             </div>
 
             <div className="p-3 space-y-2 overflow-y-auto">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedKtxScope('all');
-                  setMobileKtxOpen(false);
-                }}
-                className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-left transition-colors cursor-pointer ${
-                  effectiveKtxScope === 'all'
-                    ? 'bg-bdg/60 border-pri2/50 text-tx font-bold'
-                    : 'bg-bg/50 border-bdr text-nav hover:bg-act'
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center shrink-0">
-                    <Building2 size={16} className="text-lnk" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-tx truncate">Tất cả khu KTX</p>
-                    <p className="text-[11px] text-mu">{ktxOptions.length} khu · {workerCount.toLocaleString('vi-VN')} công nhân</p>
+              {!isSingleCampusLocked && ktxOptions.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedKtxScope('all');
+                    setMobileKtxOpen(false);
+                  }}
+                  className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                    effectiveKtxScope === 'all'
+                      ? 'bg-bdg/60 border-pri2/50 text-tx font-bold'
+                      : 'bg-bg/50 border-bdr text-nav hover:bg-act'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center shrink-0">
+                      <Building2 size={16} className="text-lnk" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-tx truncate">Tất cả khu KTX</p>
+                      <p className="text-[11px] text-mu">{ktxOptions.length} khu · {workerCount.toLocaleString('vi-VN')} công nhân</p>
+                    </div>
                   </div>
-                </div>
-                {effectiveKtxScope === 'all' && <Check size={18} className="text-lnk shrink-0" />}
-              </button>
+                  {effectiveKtxScope === 'all' && <Check size={18} className="text-lnk shrink-0" />}
+                </button>
+              )}
 
               {ktxOptions.map(ktx => {
                 const active = effectiveKtxScope === ktx;
+                const zoneMeta = resolveKtxZoneMeta(ktx, ktxZones);
                 const countInKtx = (allWorkers || []).filter(
                   w => isActiveResident(w) && matchesKtxScope(w.ktx, ktx)
                 ).length;
@@ -617,12 +666,22 @@ export default function Sidebar() {
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center shrink-0">
-                        <Building2 size={16} className={active ? 'text-lnk' : 'text-mu'} />
+                      <span className="w-9 h-9 rounded-xl bg-surf border border-bdr2 flex items-center justify-center shrink-0 text-[10px] font-extrabold font-mono text-lnk">
+                        {zoneMeta.code}
                       </span>
                       <div className="min-w-0">
-                        <p className="text-sm font-bold text-tx truncate">{ktx}</p>
-                        <p className="text-[11px] text-mu font-tabular">{countInKtx.toLocaleString('vi-VN')} công nhân đang ở</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-sm font-bold text-tx truncate">{ktx}</p>
+                          {zoneMeta.status === 'onboarding' && (
+                            <span className="px-1.5 py-0.5 rounded bg-wn/15 text-wn text-[9px] font-bold">
+                              Setup
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-mu font-tabular">
+                          {countInKtx.toLocaleString('vi-VN')} công nhân đang ở
+                          {zoneMeta.address ? ` · ${zoneMeta.address}` : ''}
+                        </p>
                       </div>
                     </div>
                     {active && <Check size={18} className="text-lnk shrink-0" />}
@@ -796,7 +855,7 @@ export default function Sidebar() {
                   <CraftIconBadge icon={Building2} badgeIcon={ShieldCheck} tone="blue" size="sm" interactive={false} />
                   <div>
                     <span className="font-extrabold text-sm text-tx tracking-tight block leading-tight">KÝ TÚC XÁ</span>
-                    <span className="text-[11px] text-lnk font-semibold tracking-wider">PHƯỚC VĨNH TÂY</span>
+                    <span className="text-[11px] text-lnk font-semibold tracking-wider truncate block">{brandSubtitle}</span>
                   </div>
                 </div>
                 <button

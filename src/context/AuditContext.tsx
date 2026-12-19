@@ -52,7 +52,9 @@ export type AuditAction =
   | 'WORKFLOW_PROPOSAL_APPROVE'
   | 'WORKFLOW_PROPOSAL_REJECT'
   | 'GATE_LOG_CREATE'
-  | 'PREVENTIVE_MAINT_UPDATE';
+  | 'PREVENTIVE_MAINT_UPDATE'
+  | 'CROSS_KTX_TRANSFER'
+  | 'FACILITY_BULK_UPDATE';
 
 export interface AuditEntry {
   id: string;

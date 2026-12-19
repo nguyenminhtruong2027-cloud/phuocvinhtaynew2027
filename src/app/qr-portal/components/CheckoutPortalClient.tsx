@@ -18,6 +18,8 @@ import { toast } from 'sonner';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { printQrBulletinPoster, PosterPaperSize } from '@/lib/qrPosterPrint';
 import { useKtxStructure } from '@/lib/ktxStructure';
+import { useOperations } from '@/context/OperationsContext';
+import { useKtxZones } from '@/lib/ktxZones';
 import { isDiningZoneLabel } from '@/lib/dayOrder';
 import { naturalSortCompare } from '@/data/workers';
 
@@ -29,9 +31,11 @@ export default function CheckoutPortalClient({
   embedded?: boolean;
 }) {
   const { ktxGroups } = useKtxStructure();
+  const { selectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
   const [isMounted, setIsMounted] = useState(false);
   const [origin, setOrigin] = useState('');
-  const [selectedKtx, setSelectedKtx] = useState('');
+  const [selectedKtx, setSelectedKtx] = useState(() => (selectedKtxScope !== 'all' ? selectedKtxScope : ''));
   const [selectedDay, setSelectedDay] = useState('');
   const [copied, setCopied] = useState(false);
   const [paperSize, setPaperSize] = useState<PosterPaperSize>('A4');
@@ -43,9 +47,19 @@ export default function CheckoutPortalClient({
     }
   }, []);
 
+  useEffect(() => {
+    if (selectedKtxScope !== 'all') {
+      setSelectedKtx(selectedKtxScope);
+      setSelectedDay('');
+    }
+  }, [selectedKtxScope]);
+
   const ktxOptions = useMemo(() => {
-    return Array.from(new Set(ktxGroups.map(g => g.ktx).filter(Boolean))).sort(naturalSortCompare);
-  }, [ktxGroups]);
+    const set = new Set<string>();
+    ktxGroups.forEach(g => { if (g.ktx) set.add(g.ktx); });
+    ktxZones.forEach(z => { if (z.name && z.status !== 'archived') set.add(z.name); });
+    return Array.from(set).sort(naturalSortCompare);
+  }, [ktxGroups, ktxZones]);
 
   const dayOptions = useMemo(() => {
     if (!selectedKtx) return [];
@@ -93,10 +107,13 @@ export default function CheckoutPortalClient({
     const ok = await printQrBulletinPoster({
       url: checkoutUrl,
       paperSize: size,
+      orgName: selectedKtx || undefined,
       badgeText: 'Thủ tục dọn ra & trả phòng',
       title: selectedDay
         ? `Khai Báo Check-out — ${selectedDay}`
-        : 'Khai Báo Check-out Ký Túc Xá',
+        : selectedKtx
+          ? `Khai Báo Check-out — ${selectedKtx}`
+          : 'Khai Báo Check-out Ký Túc Xá',
       subtitle:
         'Công nhân rời ký túc xá vui lòng quét mã QR bên dưới để khai báo trả phòng, hoàn trả giường và bàn giao cơ sở vật chất.',
       metaLine: selectedKtx ? `Khu vực áp dụng: ${scopeLabel} (điền sẵn khi quét)` : undefined,
@@ -117,8 +134,7 @@ export default function CheckoutPortalClient({
           detail: 'Bàn giao chìa khóa, nệm cho bảo vệ hoặc quản lý để hoàn tất giải phóng giường.',
         },
       ],
-      footerNote:
-        'Ban Quản Lý KTX Phước Vĩnh Tây · Vui lòng hoàn tất bàn giao chìa khóa & thiết bị trước khi rời khu lưu trú',
+      footerNote: `Ban Quản Lý ${selectedKtx || 'Hệ Thống KTX'} · Vui lòng hoàn tất bàn giao chìa khóa & thiết bị trước khi rời khu lưu trú`,
     });
     if (!ok) toast.error('Không thể tạo mẫu in Poster QR.');
   };

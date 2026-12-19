@@ -75,10 +75,67 @@ export function splitAssignedBlockEntry(entry: string): ParsedAssignedBlock {
   return { ktx: '', day: cleaned };
 }
 
+export function isCampusWildcardDay(raw?: string | null): boolean {
+  const cleaned = stripInvisibleAndCollapse(raw).toLowerCase();
+  return (
+    cleaned === '*' ||
+    cleaned === 'all' ||
+    cleaned === 'toàn khu' ||
+    cleaned === 'toan khu'
+  );
+}
+
+export function makeCampusWildcardEntry(ktxName: string): string {
+  return `${canonicalKtxDisplay(ktxName)} - *`;
+}
+
+export function hasCampusWildcard(
+  assignedBlocks: readonly string[] | null | undefined,
+  ktxName: string
+): boolean {
+  if (!assignedBlocks || assignedBlocks.length === 0) return false;
+  const targetKtx = normKtxText(ktxName);
+  if (!targetKtx) return false;
+  return assignedBlocks.some(rawEntry => {
+    if (typeof rawEntry !== 'string') return false;
+    const { ktx, day } = splitAssignedBlockEntry(rawEntry);
+    return isCampusWildcardDay(day) && normKtxText(ktx) === targetKtx;
+  });
+}
+
+/**
+ * Returns the deduplicated list of KTX campus names an account is scoped to,
+ * or `null` if the account has unrestricted / legacy-all-campus access.
+ */
+export function getAccessibleKtxNames(
+  assignedBlocks: readonly string[] | null | undefined,
+  isAdmin: boolean
+): string[] | null {
+  if (isAdmin) return null;
+  if (!assignedBlocks || assignedBlocks.length === 0) return null;
+  const names = new Map<string, string>();
+  let hasLegacyDayOnly = false;
+  for (const raw of assignedBlocks) {
+    if (typeof raw !== 'string') continue;
+    const { ktx } = splitAssignedBlockEntry(raw);
+    const norm = normKtxText(ktx);
+    if (!norm) {
+      hasLegacyDayOnly = true;
+      continue;
+    }
+    if (!names.has(norm)) {
+      names.set(norm, canonicalKtxDisplay(ktx));
+    }
+  }
+  if (hasLegacyDayOnly || names.size === 0) return null;
+  return Array.from(names.values());
+}
+
 /**
  * Checks whether `(blockName, ktxName)` falls within `assignedBlocks`.
  * Strictly enforces block scoping:
  * - Empty `assignedBlocks` or empty `blockName` always returns `false`.
+ * - Whole-campus wildcards ("KTX B - *") grant access to every block inside that KTX.
  * - Entries with a KTX prefix must match BOTH KTX and Day when `ktxName` is provided.
  * - Legacy block-only entries (no KTX prefix) match by normalized Day (exact parity with DB RLS).
  */
@@ -89,16 +146,25 @@ export function matchesAssignedBlock(
 ): boolean {
   if (!assignedBlocks || assignedBlocks.length === 0) return false;
   const targetDay = normDayText(blockName);
-  if (!targetDay) return false;
+  const targetIsWildcard = isCampusWildcardDay(blockName);
+  if (!targetDay && !targetIsWildcard) return false;
   const targetKtx = normKtxText(ktxName);
 
   return assignedBlocks.some(rawEntry => {
     if (typeof rawEntry !== 'string') return false;
     const { ktx: entryKtxRaw, day: entryDayRaw } = splitAssignedBlockEntry(rawEntry);
+    const entryKtx = normKtxText(entryKtxRaw);
+
+    // Whole-campus manager wildcard: "<KTX> - *"
+    if (isCampusWildcardDay(entryDayRaw)) {
+      if (!entryKtx) return true;
+      if (!targetKtx) return true;
+      return entryKtx === targetKtx;
+    }
+
     const entryDay = normDayText(entryDayRaw);
     if (!entryDay || entryDay !== targetDay) return false;
 
-    const entryKtx = normKtxText(entryKtxRaw);
     if (!entryKtx) {
       // Legacy block-only assignment (e.g. "Dãy 2")
       return true;
@@ -115,6 +181,7 @@ export function matchesAssignedBlock(
 function canonicalDayDisplay(raw: string): string {
   const cleaned = stripInvisibleAndCollapse(raw);
   if (!cleaned) return '';
+  if (isCampusWildcardDay(cleaned)) return 'Toàn khu';
   if (/^(dãy|day)\s+/i.test(cleaned)) {
     const rest = cleaned.replace(/^(dãy|day)\s+/i, '').trim();
     return `Dãy ${rest}`;
@@ -184,16 +251,19 @@ export function formatAssignedBlocksSummary(
   if (!assignedBlocks || assignedBlocks.length === 0) return 'Chưa được gán dãy phụ trách';
   const grouped = new Map<string, string[]>();
   for (const raw of assignedBlocks) {
-    if (typeof raw !== 'string') continue;
-    const { ktx, day } = splitAssignedBlockEntry(raw);
-    const kLabel = canonicalKtxDisplay(ktx) || 'Tất cả KTX';
-    const dLabel = canonicalDayDisplay(day);
-    if (!dLabel) continue;
-    const list = grouped.get(kLabel) ?? [];
-    if (!list.some(x => normDayText(x) === normDayText(dLabel))) {
-      list.push(dLabel);
+    if (typeof raw === 'string') {
+      const { ktx, day } = splitAssignedBlockEntry(raw);
+      const kLabel = canonicalKtxDisplay(ktx) || 'Tất cả KTX';
+      const dLabel = isCampusWildcardDay(day) ? 'Toàn khu' : canonicalDayDisplay(day);
+      if (!dLabel) continue;
+      const list = grouped.get(kLabel) ?? [];
+      if (dLabel === 'Toàn khu') {
+        grouped.set(kLabel, ['Toàn khu']);
+      } else if (!list.includes('Toàn khu') && !list.some(x => normDayText(x) === normDayText(dLabel))) {
+        list.push(dLabel);
+        grouped.set(kLabel, list);
+      }
     }
-    grouped.set(kLabel, list);
   }
   if (grouped.size === 0) return 'Chưa được gán dãy phụ trách';
   return Array.from(grouped.entries())

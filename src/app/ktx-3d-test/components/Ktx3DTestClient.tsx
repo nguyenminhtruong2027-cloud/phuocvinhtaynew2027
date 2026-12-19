@@ -64,6 +64,8 @@ import {
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
+import { useOperations } from '@/context/OperationsContext';
+import { inferFloorNumberFromRoom, useKtxZones } from '@/lib/ktxZones';
 import {
   fetchMaintenanceTickets,
   getTicketCategoryShortLabel,
@@ -250,6 +252,8 @@ export default function Ktx3DTestClient() {
   const { workers, loading: workersLoading, refreshWorkers } = useWorkers();
   const { currentUser, isAdmin, isStaff, isTechnician, canWriteBlock, canAccessMaintenanceBlock } = useAuth();
   const { addLog } = useAudit();
+  const { selectedKtxScope, setSelectedKtxScope } = useOperations();
+  const { zones: ktxZones } = useKtxZones();
 
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [capacities, setCapacities] = useState<RoomCapacityMap>({});
@@ -272,7 +276,35 @@ export default function Ktx3DTestClient() {
   // View & Theme state
   const [viewLevel, setViewLevel] = useState<ViewLevel>('campus');
   const [sceneTheme, setSceneTheme] = useState<SceneTheme>('dark');
-  const [selectedKtxFilter, setSelectedKtxFilter] = useState<string>('all');
+  const [selectedKtxFilter, setSelectedKtxFilter] = useState<string>(() => {
+    const qKtx = searchParams.get('ktx');
+    if (qKtx && qKtx.trim()) return qKtx.trim();
+    return selectedKtxScope || 'all';
+  });
+  const [activeFloorFilter, setActiveFloorFilter] = useState<number | null>(null);
+
+  useEffect(() => {
+    const qKtx = searchParams.get('ktx');
+    if (qKtx && qKtx.trim()) {
+      setSelectedKtxFilter(qKtx.trim());
+    } else if (selectedKtxScope) {
+      setSelectedKtxFilter(selectedKtxScope);
+    }
+  }, [searchParams, selectedKtxScope]);
+
+  const handleSwitchCampus3D = useCallback(
+    (nextKtx: string) => {
+      const value = nextKtx || 'all';
+      setSelectedKtxFilter(value);
+      setSelectedKtxScope(value);
+      setActiveFloorFilter(null);
+      setFocusedBuildingKey(null);
+      setFocusedRoomKey(null);
+      setHiddenBuildingKeys([]);
+    },
+    [setSelectedKtxScope]
+  );
+
   const [colorMode, setColorMode] = useState<CampusColorMode>(() =>
     searchParams.get('mode') === 'maintenance' ? 'maintenance' : 'occupancy'
   );
@@ -988,10 +1020,28 @@ export default function Ktx3DTestClient() {
     return allKtxNodes.filter(n => n.ktx === selectedKtxFilter);
   }, [allKtxNodes, selectedKtxFilter]);
 
+  const ktxSwitcherOptions = useMemo(() => {
+    const names = new Set<string>();
+    allKtxNodes.forEach(n => names.add(n.ktx));
+    ktxZones.forEach(z => {
+      if (z.name && z.status !== 'archived') names.add(z.name);
+    });
+    return Array.from(names).sort(compareKtxNames);
+  }, [allKtxNodes, ktxZones]);
+
   const visibleRoomsFlat = useMemo(() => {
     if (selectedKtxFilter === 'all') return allRoomsFlat;
     return allRoomsFlat.filter(r => r.ktx === selectedKtxFilter);
   }, [allRoomsFlat, selectedKtxFilter]);
+
+  const maxVisibleFloors = useMemo(() => {
+    let maxFloor = 1;
+    visibleRoomsFlat.forEach(r => {
+      const f = inferFloorNumberFromRoom(r.roomLabel || r.roomNorm);
+      if (f > maxFloor) maxFloor = f;
+    });
+    return maxFloor;
+  }, [visibleRoomsFlat]);
 
   const activeRoom = useMemo(
     () => (activeRoomKey ? roomByKeyMap.get(activeRoomKey) || null : null),
@@ -3070,6 +3120,7 @@ export default function Ktx3DTestClient() {
           focusedBuildingKey={focusedBuildingKey}
           swapSourceRoomKey={swapSourceRoomKey}
           hiddenBuildingKeys={hiddenBuildingKeys}
+          activeFloorFilter={activeFloorFilter}
           hideRoofs={hideRoofs}
           showRoofLabels={showRoofLabels}
           showFunctionalRooms={showFunctionalRooms}
@@ -3120,11 +3171,70 @@ export default function Ktx3DTestClient() {
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-sm font-bold tracking-tight truncate">
                   {viewLevel === 'campus'
-                    ? 'Bản Đồ 3D Toàn Khu KTX'
+                    ? selectedKtxFilter === 'all'
+                      ? 'Bản Đồ 3D Toàn Hệ Thống KTX'
+                      : `Bản Đồ 3D · ${selectedKtxFilter}`
                     : activeRoom
                       ? `${activeRoom.ktx} · ${activeRoom.day} · ${activeRoom.roomLabel}`
                       : 'Chi Tiết Phòng 3D'}
                 </h1>
+
+                {viewLevel === 'campus' && ktxSwitcherOptions.length > 0 && (
+                  <select
+                    value={selectedKtxFilter}
+                    onChange={e => handleSwitchCampus3D(e.target.value)}
+                    aria-label="Chuyển khu KTX trên bản đồ 3D"
+                    className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold cursor-pointer focus:outline-none ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-800 hover:border-blue-400'
+                        : 'bg-slate-900/80 border-slate-700 text-slate-100 hover:border-blue-500'
+                    }`}
+                  >
+                    <option value="all">Tất cả KTX ({ktxSwitcherOptions.length})</option>
+                    {ktxSwitcherOptions.map(k => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {viewLevel === 'campus' && maxVisibleFloors > 1 && (
+                  <div
+                    className={`inline-flex items-center rounded-lg border p-0.5 text-[10px] font-bold ${
+                      isLight
+                        ? 'bg-slate-100/90 border-slate-300 text-slate-700'
+                        : 'bg-slate-900/75 border-slate-700 text-slate-300'
+                    }`}
+                    title="Cắt lớp mặt bằng theo tầng"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActiveFloorFilter(null)}
+                      className={`px-1.5 py-0.5 rounded-md cursor-pointer transition-colors ${
+                        activeFloorFilter === null
+                          ? 'bg-blue-600 text-white'
+                          : 'hover:text-blue-400'
+                      }`}
+                    >
+                      Toàn tòa
+                    </button>
+                    {Array.from({ length: maxVisibleFloors }, (_, idx) => idx + 1).map(floor => (
+                      <button
+                        key={floor}
+                        type="button"
+                        onClick={() => setActiveFloorFilter(floor)}
+                        className={`px-1.5 py-0.5 rounded-md cursor-pointer transition-colors ${
+                          activeFloorFilter === floor
+                            ? 'bg-blue-600 text-white'
+                            : 'hover:text-blue-400'
+                        }`}
+                      >
+                        T{floor}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {viewLevel === 'room' && activeRoom?.customName && (
                   <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-400 truncate max-w-[160px]">

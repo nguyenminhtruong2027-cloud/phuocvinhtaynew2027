@@ -96,6 +96,12 @@ export function buildWorkerProfilePrintHtml(options: WorkerProfilePrintOptions):
     .toUpperCase();
   const dossierCode = `HS-${rawCode}/${nowVN.year}`;
 
+  const campusDisplayName = (w.ktx || '').trim() || 'Ký túc xá Phước Vĩnh Tây';
+  const campusUpper = campusDisplayName.toUpperCase();
+  const campusShortPlace = campusDisplayName
+    .replace(/^(ký\s*túc\s*xá|ky\s*tuc\s*xa|ktx)\s*/i, '')
+    .trim() || campusDisplayName;
+
   const ktxLocation = [
     w.ktx,
     w.day,
@@ -476,7 +482,7 @@ export function buildWorkerProfilePrintHtml(options: WorkerProfilePrintOptions):
       <div class="masthead">
         <div class="mh-left">
           <div class="org-top">CÔNG TY VINCONS</div>
-          <div class="org-sub">BAN QUẢN LÝ KÝ TÚC XÁ PHƯỚC VĨNH TÂY</div>
+          <div class="org-sub">BAN QUẢN LÝ ${escapeHtml(campusUpper)}</div>
           <div class="short-rule"></div>
           <div class="doc-meta">Số hồ sơ: <strong>${escapeHtml(dossierCode)}</strong></div>
         </div>
@@ -484,7 +490,7 @@ export function buildWorkerProfilePrintHtml(options: WorkerProfilePrintOptions):
           <div class="motto-top">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
           <div class="motto-sub">Độc lập – Tự do – Hạnh phúc</div>
           <div class="short-rule-wide"></div>
-          <div class="doc-meta">Phước Vĩnh Tây, ngày ${escapeHtml(nowVN.day)} tháng ${escapeHtml(nowVN.month)} năm ${escapeHtml(nowVN.year)}</div>
+          <div class="doc-meta">${escapeHtml(campusShortPlace)}, ngày ${escapeHtml(nowVN.day)} tháng ${escapeHtml(nowVN.month)} năm ${escapeHtml(nowVN.year)}</div>
         </div>
       </div>
 
@@ -631,7 +637,7 @@ export function buildWorkerProfilePrintHtml(options: WorkerProfilePrintOptions):
         <div class="pledge-title">IV. Cam kết của công nhân lưu trú</div>
         <p class="pledge-text">
           Tôi cam đoan toàn bộ thông tin cá nhân và giấy tờ tùy thân kê khai trong phiếu này là đúng sự thật và hoàn toàn chịu trách nhiệm trước pháp luật.
-          Trong thời gian lưu trú tại Ký túc xá Phước Vĩnh Tây, tôi cam kết chấp hành nghiêm Nội quy KTX, quy định về an ninh trật tự, phòng cháy chữa cháy,
+          Trong thời gian lưu trú tại ${escapeHtml(campusDisplayName)}, tôi cam kết chấp hành nghiêm Nội quy KTX, quy định về an ninh trật tự, phòng cháy chữa cháy,
           bảo quản tài sản trang cấp và thực hiện đầy đủ nghĩa vụ khai báo tạm trú, tạm vắng theo quy định hiện hành.
         </p>
       </div>
@@ -639,7 +645,7 @@ export function buildWorkerProfilePrintHtml(options: WorkerProfilePrintOptions):
       <!-- Mục V: Xác nhận & Chữ ký 3 bên -->
       <div class="sig-section">
         <div class="sig-date">
-          Phước Vĩnh Tây, ngày ${escapeHtml(nowVN.day)} tháng ${escapeHtml(nowVN.month)} năm ${escapeHtml(nowVN.year)}
+          ${escapeHtml(campusShortPlace)}, ngày ${escapeHtml(nowVN.day)} tháng ${escapeHtml(nowVN.month)} năm ${escapeHtml(nowVN.year)}
         </div>
         <div class="sig-grid">
           <div class="sig-col">
@@ -672,7 +678,7 @@ export function buildWorkerProfilePrintHtml(options: WorkerProfilePrintOptions):
 
     <!-- Chân trang nội bộ -->
     <div class="doc-footer">
-      <span>Ban Quản lý Ký túc xá Phước Vĩnh Tây · Mã HS: ${escapeHtml(dossierCode)}</span>
+      <span>Ban Quản lý ${escapeHtml(campusDisplayName)} · Mã HS: ${escapeHtml(dossierCode)}</span>
       <span>Xuất phiếu lúc ${escapeHtml(nowVN.timeHHMM)} ngày ${escapeHtml(nowVN.ddmmyyyy)} · Trang 1/1</span>
     </div>
   </div>

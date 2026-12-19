@@ -11,6 +11,7 @@ import WorkerPortalQrTab from './WorkerPortalQrTab';
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
+import { useOperations } from '@/context/OperationsContext';
 import {
   QrCode,
   ClipboardList,
@@ -36,6 +37,7 @@ const TECHNICIAN_TABS: readonly PortalTab[] = ['self_service', 'attendance_inspe
 
 export default function QRPortalTabsWrapper() {
   const { isAdmin, isTechnician, canWriteBlock } = useAuth();
+  const { setSelectedKtxScope } = useOperations();
   const [isMounted, setIsMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<PortalTab>('registration');
   const [attendanceSub, setAttendanceSub] = useState<'attendance' | 'bed_inspect'>('attendance');
@@ -56,11 +58,16 @@ export default function QRPortalTabsWrapper() {
     [isTechnician]
   );
 
-  // Respect ?tab=... deep links (fully backwards-compatible with all 6 legacy tab keys)
+  // Respect ?tab=... & ?ktx=... deep links (fully backwards-compatible with all 6 legacy tab keys)
   useEffect(() => {
     setIsMounted(true);
     try {
-      const rawTab = new URLSearchParams(window.location.search).get('tab');
+      const qs = new URLSearchParams(window.location.search);
+      const qKtx = qs.get('ktx');
+      if (qKtx && qKtx.trim()) {
+        setSelectedKtxScope(qKtx.trim());
+      }
+      const rawTab = qs.get('tab');
       if (!rawTab) return;
 
       let mapped: PortalTab | null = null;

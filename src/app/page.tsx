@@ -32,6 +32,7 @@ import type { MaintenanceBedItem } from './components/MaintenanceTrackerModal';
 import type { BulkRoomDescriptor } from './components/BulkGenderAndPrintModal';
 import RiskCommandRadar from './components/RiskCommandRadar';
 import ShiftActionInbox from './components/ShiftActionInbox';
+import MultiKtxComparisonCard from './components/MultiKtxComparisonCard';
 import { SpecialistWithDuty } from '@/lib/dutyRoster';
 import {
   getRoomGenderInfo,
@@ -637,6 +638,16 @@ export default function OccupancyDashboardPage() {
     () => (historicalTickets && historicalTickets.length >= opsAllActiveTickets.length ? historicalTickets : opsAllActiveTickets),
     [historicalTickets, opsAllActiveTickets]
   );
+  const openMaintenanceByKtx = useMemo<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const t of activeMaintenanceTickets) {
+      if (t.status === 'resolved') continue;
+      const k = (t.ktx || '').trim();
+      if (!k) continue;
+      map[k] = (map[k] || 0) + 1;
+    }
+    return map;
+  }, [activeMaintenanceTickets]);
   const disciplineRecords = useMemo<DisciplineRecord[]>(
     () => (opsAllDisciplines.length > 0 ? opsAllDisciplines : (cachedDashboardSupport?.disciplineRecords ?? [])),
     [opsAllDisciplines, cachedDashboardSupport]
@@ -2241,6 +2252,19 @@ export default function OccupancyDashboardPage() {
               })()}
             </StaggerItem>
           </StaggerGrid>
+
+          {selectedKTX === 'all' && (
+            <MultiKtxComparisonCard
+              workers={workers}
+              facilities={facilitiesList}
+              openMaintenanceByKtx={openMaintenanceByKtx}
+              isAdmin={isAdmin}
+              onSelectCampus={(ktx) => {
+                setSelectedKTX(ktx);
+                setSelectedBuilding(null);
+              }}
+            />
+          )}
 
           {/* ── Row 2: Above-the-Fold 2-Column Command Split (KTX Occupancy + Priority Action Inbox) ── */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start w-full">

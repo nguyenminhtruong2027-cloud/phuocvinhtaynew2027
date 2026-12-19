@@ -29,6 +29,9 @@ import { useOperations } from '@/context/OperationsContext';
 import { usePresence } from '@/context/PresenceContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { getUniqueKTX, compareKtxNames } from '@/data/workers';
+import { getAccessibleKtxNames, normKtxText } from '@/lib/blockScope';
+import { useKtxStructure } from '@/lib/ktxStructure';
+import { resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
 import NotificationCenter from '@/components/NotificationCenter';
 
@@ -54,8 +57,10 @@ const ROUTE_TITLES: Array<{ match: string; title: string; group: string }> = [
 export default function GlobalTopBar() {
   const pathname = usePathname() || '/';
   const router = useRouter();
-  const { currentUser, isTechnician } = useAuth();
+  const { currentUser, isAdmin, isTechnician } = useAuth();
   const { workers } = useWorkers();
+  const { zones: ktxZones } = useKtxZones();
+  const { ktxNames: structureKtxNames } = useKtxStructure();
   const {
     selectedKtxScope,
     setSelectedKtxScope,
@@ -114,16 +119,55 @@ export default function GlobalTopBar() {
     return found || { title: 'Ký Túc Xá', group: 'Hệ thống' };
   }, [pathname]);
 
-  const ktxOptions = useMemo(() => {
-    const unique = getUniqueKTX(workers);
-    return [...unique].sort(compareKtxNames);
-  }, [workers]);
+  const accessibleKtxNames = useMemo(
+    () => getAccessibleKtxNames(currentUser?.assignedBlocks, isAdmin),
+    [currentUser?.assignedBlocks, isAdmin]
+  );
 
-  // If saved scope doesn't exist in current worker catalog, keep 'all' safely when options exist
+  const ktxOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    const add = (name?: string) => {
+      const clean = (name || '').trim();
+      if (!clean) return;
+      const key = normKtxText(clean);
+      if (!map.has(key)) map.set(key, clean);
+    };
+    ktxZones.forEach(z => {
+      if (z.status !== 'archived') add(z.name);
+    });
+    structureKtxNames.forEach(add);
+    getUniqueKTX(workers).forEach(add);
+    if (accessibleKtxNames) {
+      accessibleKtxNames.forEach(add);
+    }
+
+    let list = Array.from(map.values()).sort(compareKtxNames);
+    if (accessibleKtxNames && accessibleKtxNames.length > 0) {
+      const allowedKeys = new Set(accessibleKtxNames.map(normKtxText));
+      const filtered = list.filter(k => allowedKeys.has(normKtxText(k)));
+      if (filtered.length > 0) list = filtered;
+    }
+    return list;
+  }, [ktxZones, structureKtxNames, workers, accessibleKtxNames]);
+
+  const isSingleCampusLocked = Boolean(
+    !isAdmin && accessibleKtxNames && accessibleKtxNames.length === 1 && ktxOptions.length === 1
+  );
+
+  // Auto-pin single-campus managers to their assigned campus
+  useEffect(() => {
+    if (isSingleCampusLocked && ktxOptions[0] && selectedKtxScope !== ktxOptions[0]) {
+      setSelectedKtxScope(ktxOptions[0]);
+    }
+  }, [isSingleCampusLocked, ktxOptions, selectedKtxScope, setSelectedKtxScope]);
+
+  // If saved scope doesn't exist in current catalog, keep 'all' safely when options exist
   const effectiveScope =
-    selectedKtxScope !== 'all' && ktxOptions.length > 0 && !ktxOptions.includes(selectedKtxScope)
-      ? 'all'
-      : selectedKtxScope;
+    isSingleCampusLocked && ktxOptions[0]
+      ? ktxOptions[0]
+      : selectedKtxScope !== 'all' && ktxOptions.length > 0 && !ktxOptions.includes(selectedKtxScope)
+        ? 'all'
+        : selectedKtxScope;
 
   if (!currentUser) return null;
 
@@ -142,23 +186,39 @@ export default function GlobalTopBar() {
           <span className="font-bold text-tx truncate">{routeMeta.title}</span>
         </nav>
 
-        {!isTechnician && ktxOptions.length > 1 && (
+        {!isTechnician && ktxOptions.length > 0 && (
           <div className="relative flex items-center shrink-0 pl-3 border-l border-bdr">
             <Building2 size={13} className="text-lnk absolute left-5 pointer-events-none" />
-            <select
-              value={effectiveScope}
-              onChange={e => setSelectedKtxScope(e.target.value)}
-              aria-label="Phạm vi KTX toàn hệ thống"
-              className="pl-7 pr-7 py-1 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx appearance-none cursor-pointer focus:outline-none focus:border-pri2 transition-colors max-w-[200px] truncate"
-            >
-              <option value="all">Tất cả KTX ({ktxOptions.length})</option>
-              {ktxOptions.map(k => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={13} className="text-mu absolute right-2 pointer-events-none" />
+            {isSingleCampusLocked ? (
+              <span
+                title={`Tài khoản được phân quyền chuyên trách tại ${ktxOptions[0]}`}
+                className="pl-7 pr-3 py-1 rounded-lg bg-surf border border-bdr2 text-xs font-semibold text-tx max-w-[230px] truncate"
+              >
+                [{resolveKtxZoneMeta(ktxOptions[0], ktxZones).code}] {ktxOptions[0]}
+              </span>
+            ) : (
+              <>
+                <select
+                  value={effectiveScope}
+                  onChange={e => setSelectedKtxScope(e.target.value)}
+                  aria-label="Phạm vi KTX toàn hệ thống"
+                  className="pl-7 pr-7 py-1 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx appearance-none cursor-pointer focus:outline-none focus:border-pri2 transition-colors max-w-[235px] truncate"
+                >
+                  {ktxOptions.length > 1 && (
+                    <option value="all">Tất cả KTX ({ktxOptions.length} khu)</option>
+                  )}
+                  {ktxOptions.map(k => {
+                    const meta = resolveKtxZoneMeta(k, ktxZones);
+                    return (
+                      <option key={k} value={k}>
+                        [{meta.code}] {k}
+                      </option>
+                    );
+                  })}
+                </select>
+                <ChevronDown size={13} className="text-mu absolute right-2 pointer-events-none" />
+              </>
+            )}
           </div>
         )}
       </div>

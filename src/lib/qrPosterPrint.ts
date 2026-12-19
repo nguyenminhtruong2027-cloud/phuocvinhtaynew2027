@@ -6,6 +6,7 @@ export type PosterPaperSize = 'A4' | 'A5';
 export interface QrPosterConfig {
   url: string;
   paperSize?: PosterPaperSize;
+  orgName?: string;
   badgeText: string;
   title: string;
   subtitle: string;
@@ -22,6 +23,7 @@ export async function printQrBulletinPoster(config: QrPosterConfig): Promise<boo
   const {
     url,
     paperSize = 'A4',
+    orgName,
     badgeText,
     title,
     subtitle,
@@ -30,6 +32,9 @@ export async function printQrBulletinPoster(config: QrPosterConfig): Promise<boo
     footerNote,
     metaLine,
   } = config;
+  const resolvedOrgHeader = orgName && orgName.trim()
+    ? `${orgName.trim()} · Hệ Thống Quản Lý Cư Trú`
+    : 'Hệ Thống Quản Lý Ký Túc Xá Tập Trung';
 
   const qrWidth = paperSize === 'A5' ? 480 : 640;
   const qrDataUrl = await generateQrDataUrl(url, { width: qrWidth, margin: 3 });
@@ -214,7 +219,7 @@ export async function printQrBulletinPoster(config: QrPosterConfig): Promise<boo
 <body>
   <div class="sheet">
     <div class="topbar">
-      <div class="org">Ký Túc Xá Phước Vĩnh Tây · Hệ Thống Quản Lý Cư Trú</div>
+      <div class="org">${escapeHtml(resolvedOrgHeader)}</div>
       <div class="badge">${escapeHtml(badgeText)}</div>
     </div>
     <div class="content">
@@ -276,7 +281,7 @@ export async function printBatchRoomIssueQrStickers(
           ({ item, qr }) => `
             <div class="sticker">
               <div class="st-top">
-                <span class="st-org">KTX PHƯỚC VĨNH TÂY</span>
+                <span class="st-org">${escapeHtml((item.ktx || 'KÝ TÚC XÁ').toUpperCase())}</span>
                 <span class="st-badge">BÁO HỎNG QR</span>
               </div>
               <div class="st-body">

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Box, Building2, CalendarCheck2, ExternalLink, Loader2, Wrench } from 'lucide-react';
+import { Box, Building2, CalendarCheck2, ExternalLink, Loader2, MapPin, Wrench } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import FacilitiesClient from './FacilitiesClient';
 
@@ -44,10 +44,20 @@ const Ktx3DTestClient = dynamic(
   }
 );
 
-type FacilitiesHubTab = 'maintenance' | 'preventive' | 'facilities' | '3d';
+const KtxZonesManagerTab = dynamic(() => import('./KtxZonesManagerTab'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 flex items-center justify-center gap-2 text-xs text-mu">
+      <Loader2 size={18} className="animate-spin text-pri2" />
+      <span>Đang tải Trung tâm Đa Khu KTX...</span>
+    </div>
+  ),
+});
+
+type FacilitiesHubTab = 'maintenance' | 'preventive' | 'facilities' | 'zones' | '3d';
 
 function isValidFacTab(v: string | null | undefined): v is FacilitiesHubTab {
-  return v === 'maintenance' || v === 'preventive' || v === 'facilities' || v === '3d';
+  return v === 'maintenance' || v === 'preventive' || v === 'facilities' || v === 'zones' || v === '3d';
 }
 
 export default function FacilitiesHubClient() {
@@ -90,6 +100,9 @@ export default function FacilitiesHubClient() {
               { id: 'maintenance' as FacilitiesHubTab, label: 'Kỹ thuật & Bảo trì', icon: Wrench },
               { id: 'preventive' as FacilitiesHubTab, label: 'Bảo dưỡng định kỳ', icon: CalendarCheck2 },
               { id: 'facilities' as FacilitiesHubTab, label: 'CSVC & Phòng', icon: Building2 },
+              ...(!isTechnician
+                ? [{ id: 'zones' as FacilitiesHubTab, label: 'Khu KTX (Multi-Hub)', icon: MapPin }]
+                : []),
               { id: '3d' as FacilitiesHubTab, label: 'Bản đồ 3D', icon: Box },
             ].map(tab => {
               const Icon = tab.icon;
@@ -125,6 +138,7 @@ export default function FacilitiesHubClient() {
       {activeTab === 'maintenance' && <MaintenanceCenterClient />}
       {activeTab === 'preventive' && <PreventiveMaintenanceTab />}
       {activeTab === 'facilities' && <FacilitiesClient />}
+      {activeTab === 'zones' && !isTechnician && <KtxZonesManagerTab />}
       {activeTab === '3d' && (
         <div className="p-2.5 sm:p-4">
           <div className="rounded-2xl overflow-hidden border border-bdr2 h-[calc(100dvh-13.5rem)] lg:h-[calc(100vh-10rem)]">

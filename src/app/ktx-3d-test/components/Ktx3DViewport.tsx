@@ -67,6 +67,7 @@ interface Ktx3DViewportProps {
   focusedBuildingKey: string | null;
   swapSourceRoomKey?: string | null;
   hiddenBuildingKeys: string[];
+  activeFloorFilter?: number | null;
   hideRoofs: boolean;
   showRoofLabels?: boolean;
   showFunctionalRooms: boolean;
@@ -185,6 +186,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     focusedBuildingKey,
     swapSourceRoomKey = null,
     hiddenBuildingKeys,
+    activeFloorFilter = null,
     hideRoofs,
     showRoofLabels = true,
     showFunctionalRooms,
@@ -1204,9 +1206,10 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
         stateRef.current.assignedOnlyFilter,
         showFunctionalRooms,
         showHiddenRooms,
-        hiddenBuildingKeys.length > 0 ? new Set(hiddenBuildingKeys) : undefined
+        hiddenBuildingKeys.length > 0 ? new Set(hiddenBuildingKeys) : undefined,
+        activeFloorFilter
       );
-      built.roofsGroup.visible = !stateRef.current.hideRoofs;
+      built.roofsGroup.visible = !stateRef.current.hideRoofs && !(activeFloorFilter && activeFloorFilter > 0);
       built.functionalGroup.visible = showFunctionalRooms;
       built.roofLabelMeshes.forEach(m => {
         m.visible = stateRef.current.showRoofLabels;
@@ -1336,6 +1339,7 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
     showFunctionalRooms,
     showHiddenRooms,
     hiddenBuildingKeys,
+    activeFloorFilter,
     restoreSeq,
   ]);
 
@@ -1343,9 +1347,9 @@ const Ktx3DViewport = forwardRef<Ktx3DViewportHandle, Ktx3DViewportProps>(functi
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng || viewLevel !== 'campus' || !eng.roofsGroup) return;
-    eng.roofsGroup.visible = !hideRoofs;
+    eng.roofsGroup.visible = !hideRoofs && !(activeFloorFilter && activeFloorFilter > 0);
     eng.requestRender();
-  }, [hideRoofs, viewLevel]);
+  }, [hideRoofs, activeFloorFilter, viewLevel]);
 
   useEffect(() => {
     const eng = engineRef.current;

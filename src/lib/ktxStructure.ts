@@ -7,6 +7,8 @@ import { fetchFacilitiesList } from '@/lib/facilityCapacity';
 import { fetchProfilesCached } from '@/lib/profilesCache';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
+import { isCampusWildcardDay } from '@/lib/blockScope';
+import { fetchKtxZones } from '@/lib/ktxZones';
 
 export interface KtxBlockGroup {
   ktx: string;
@@ -133,9 +135,9 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
         if (!ktxMap.has(ktx)) {
           ktxMap.set(ktx, new Set());
         }
-        if (rawDay) {
+        if (rawDay && !isCampusWildcardDay(rawDay)) {
           const day = normalizeDayLabel(rawDay);
-          if (day && !isSystemSentinel(day)) {
+          if (day && !isSystemSentinel(day) && !isCampusWildcardDay(day)) {
             ktxMap.get(ktx)!.add(day);
           }
         }
@@ -203,12 +205,19 @@ export async function fetchDynamicKtxStructure(forceRefresh = false): Promise<Kt
         return rows;
       };
 
-      const [facilityRows, roomRows, workerRows, profileRows] = await Promise.all([
+      const [registeredZones, facilityRows, roomRows, workerRows, profileRows] = await Promise.all([
+        fetchKtxZones(forceRefresh).catch(() => []),
         loadFacilities(),
         loadRoomUnits(),
         loadWorkerLocs(),
         fetchProfilesCached(forceRefresh),
       ]);
+
+      registeredZones.forEach(z => {
+        if (z.name && z.status !== 'archived') {
+          addEntry(z.name);
+        }
+      });
 
       facilityRows.forEach(row => {
         if ((row.room_type || 'accommodation') === 'accommodation' && row.is_visible !== false) {
@@ -334,7 +343,8 @@ function ensureSharedRealtimeSubscription() {
         if (ktxVal.startsWith('__') && ktxVal.endsWith('__')) return;
         scheduleSharedStructureReload();
       }),
-      subscribeTableChanges('profiles', () => scheduleSharedStructureReload())
+      subscribeTableChanges('profiles', () => scheduleSharedStructureReload()),
+      subscribeTableChanges('ktx_zones', () => scheduleSharedStructureReload())
     );
   } catch (err) {
     console.warn('[ktxStructure] Realtime subscribe failed (table may be missing):', err);
@@ -343,6 +353,7 @@ function ensureSharedRealtimeSubscription() {
   const onFacilitiesUpdated = () => scheduleSharedStructureReload();
   if (typeof window !== 'undefined') {
     window.addEventListener('ktx_facilities_updated', onFacilitiesUpdated);
+    window.addEventListener('ktx_zones_updated', onFacilitiesUpdated);
   }
 
   _sharedRealtimeCleanup = () => {
@@ -357,6 +368,7 @@ function ensureSharedRealtimeSubscription() {
     });
     if (typeof window !== 'undefined') {
       window.removeEventListener('ktx_facilities_updated', onFacilitiesUpdated);
+      window.removeEventListener('ktx_zones_updated', onFacilitiesUpdated);
     }
     _sharedRealtimeCleanup = null;
   };

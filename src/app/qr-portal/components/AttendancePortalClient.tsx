@@ -110,9 +110,15 @@ function QRCodeDisplay({ url, sessionDate, zoneLabel }: { url: string; sessionDa
   };
 
   const handlePrintPoster = async () => {
+    const firstZoneSegment = (zoneLabel || '').split('—')[0]?.trim();
+    const orgHeader =
+      firstZoneSegment && !/^toàn\s+(hệ\s+thống|khu|bộ)/i.test(firstZoneSegment)
+        ? firstZoneSegment
+        : undefined;
     const ok = await printQrBulletinPoster({
       url,
       paperSize: 'A4',
+      orgName: orgHeader,
       badgeText: 'Điểm danh quân số hàng ngày',
       title: 'QR Điểm Danh Công Nhân KTX',
       subtitle: 'Công nhân quét mã QR bằng Camera điện thoại hoặc Zalo để xác nhận có mặt trong ngày.',
@@ -123,7 +129,7 @@ function QRCodeDisplay({ url, sessionDate, zoneLabel }: { url: string; sessionDa
         { title: 'Nhập Mã NV / Họ tên', detail: 'Kiểm tra lại thông tin phòng ở đang cư trú.' },
         { title: 'Xác nhận điểm danh', detail: 'Hệ thống ghi nhận tức thì vào bảng kiểm soát quân số.' },
       ],
-      footerNote: `Ký Túc Xá Phước Vĩnh Tây · Phiên điểm danh ngày ${sessionDate} · ${zoneLabel}`,
+      footerNote: `${orgHeader || 'Hệ Thống Ký Túc Xá'} · Phiên điểm danh ngày ${sessionDate} · ${zoneLabel}`,
     });
     if (!ok) toast.error('Không thể tạo mẫu in Poster QR.');
   };
