@@ -200,7 +200,7 @@ export const DEFAULT_PRIMARY_ZONE: KtxZoneRecord = {
 
 const SETTINGS_FALLBACK_KEY = 'ktx_zones_registry_v1';
 const LOCAL_STORAGE_KEY = 'ktx_zones_registry_cache_v1';
-const ZONES_CACHE_TTL_MS = 45_000;
+const ZONES_CACHE_TTL_MS = 10 * 60_000;
 
 let _cachedZones: KtxZoneRecord[] | null = null;
 let _cachedZonesAt = 0;

@@ -315,7 +315,7 @@ export function resolveRoomCapacity(
   return fallback;
 }
 
-const FACILITIES_CACHE_TTL_MS = 15_000;
+const FACILITIES_CACHE_TTL_MS = 10 * 60_000;
 let _cachedFacilities: FacilityItem[] | null = null;
 let _cachedFacilitiesAt = 0;
 let _inflightFacilities: Promise<FacilityItem[]> | null = null;
@@ -357,7 +357,6 @@ export async function fetchFacilitiesList(forceRefresh = false): Promise<Facilit
     const PAGE_SIZE = 1000;
     const allRows: any[] = [];
     try {
-      const overridesPromise = fetchBunkOverridesMap();
       let from = 0;
       for (let page = 0; page < 30; page++) {
         const selectCols: string = _supportsNativeBunkCol
@@ -398,7 +397,10 @@ export async function fetchFacilitiesList(forceRefresh = false): Promise<Facilit
         from += PAGE_SIZE;
       }
 
-      const bunkOverrides = await overridesPromise;
+      const needsLegacyOverrides =
+        !_supportsNativeBunkCol ||
+        allRows.some((row: any) => row?.so_bo_giuong === undefined || row?.so_bo_giuong === null);
+      const bunkOverrides = needsLegacyOverrides ? await fetchBunkOverridesMap() : {};
       const byId = new Map<string, FacilityItem>();
       allRows.forEach((row: any, idx: number) => {
         const id = String(row?.id ?? `fac-${idx}`);

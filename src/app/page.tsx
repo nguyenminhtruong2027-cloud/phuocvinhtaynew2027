@@ -699,13 +699,13 @@ export default function OccupancyDashboardPage() {
     const saved = loadSavedRoomGenderMap();
     setRoomGenderMap(saved);
 
-    const syncLabels = () => {
-      fetchRoomLabelsAuthoritative().then(({ data: dbLabels, ok }) => {
+    const syncLabels = (force = false) => {
+      fetchRoomLabelsAuthoritative(force).then(({ data: dbLabels, ok }) => {
         if (!active || !ok) return;
         setRoomGenderMap(dbLabels);
         saveRoomGenderMap(dbLabels);
       });
-      fetchRoomOrderMap(true)
+      fetchRoomOrderMap(force)
         .then(orderMap => {
           if (active) setRoomOrderMap(orderMap);
         })
@@ -715,11 +715,11 @@ export default function OccupancyDashboardPage() {
     const scheduleSyncLabels = () => {
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
-        if (active) syncLabels();
-      }, 250);
+        if (active) syncLabels(true);
+      }, 450);
     };
 
-    syncLabels();
+    syncLabels(false);
 
     const onOrderUpdated = (e: Event) => {
       const detail = (e as CustomEvent<RoomOrderMap>).detail;
@@ -748,8 +748,27 @@ export default function OccupancyDashboardPage() {
     }
   }, [opsFacilitiesList]);
 
+  const opsSupportCacheRef = useRef({
+    allPendingRegCount,
+    allPendingCheckoutCount,
+    historicalTickets,
+    opsAllActiveTickets,
+    opsAllDisciplines,
+  });
+  opsSupportCacheRef.current = {
+    allPendingRegCount,
+    allPendingCheckoutCount,
+    historicalTickets,
+    opsAllActiveTickets,
+    opsAllDisciplines,
+  };
+  const lastSupportLoadAtRef = useRef<number>(0);
+
   // Load ONLY dashboard-specific slices (maintenance beds + blacklist) — OperationsContext already holds active tickets, QR & disciplines
-  const reloadOperationalSupportData = useCallback(async () => {
+  const reloadOperationalSupportData = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastSupportLoadAtRef.current < 10_000) return;
+    lastSupportLoadAtRef.current = now;
     try {
       const supabase = createClient();
       const [bedsRes, blRes] = await Promise.all([
@@ -776,17 +795,18 @@ export default function OccupancyDashboardPage() {
         setBlacklistRecords(nextBlacklist);
       }
 
+      const snap = opsSupportCacheRef.current;
       setCachedData(CACHE_KEYS.DASHBOARD_SUPPORT, {
         maintenanceBeds: nextMaintenanceBeds,
-        pendingQrSummary: { registrations: allPendingRegCount, checkouts: allPendingCheckoutCount },
-        allMaintenanceTickets: historicalTickets ?? opsAllActiveTickets,
-        disciplineRecords: opsAllDisciplines,
+        pendingQrSummary: { registrations: snap.allPendingRegCount, checkouts: snap.allPendingCheckoutCount },
+        allMaintenanceTickets: snap.historicalTickets ?? snap.opsAllActiveTickets,
+        disciplineRecords: snap.opsAllDisciplines,
         blacklistRecords: nextBlacklist,
       } satisfies DashboardSupportCache);
     } catch {
       // non-blocking
     }
-  }, [allPendingRegCount, allPendingCheckoutCount, historicalTickets, opsAllActiveTickets, opsAllDisciplines]);
+  }, []);
 
   // Lazy-load full historical maintenance tickets ONLY when user opens the Risk Radar tab
   useEffect(() => {
@@ -805,7 +825,7 @@ export default function OccupancyDashboardPage() {
   }, [dashboardTab, historicalTickets]);
 
   useEffect(() => {
-    void reloadOperationalSupportData();
+    void reloadOperationalSupportData(false);
     let timer: ReturnType<typeof setTimeout> | null = null;
     let dirtyWhileHidden = false;
     const schedule = () => {
@@ -815,13 +835,13 @@ export default function OccupancyDashboardPage() {
       }
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        void reloadOperationalSupportData();
-      }, 650);
+        void reloadOperationalSupportData(true);
+      }, 800);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && dirtyWhileHidden) {
         dirtyWhileHidden = false;
-        void reloadOperationalSupportData();
+        void reloadOperationalSupportData(true);
       }
     };
     // Only watch beds maintenance updates here; tickets/QR/disciplines are already watched in OperationsContext
@@ -1159,6 +1179,8 @@ export default function OccupancyDashboardPage() {
     setSpecialists(Array.from(listById.values()));
   }, []);
 
+  const bootstrapStatsAtRef = useRef<number>(0);
+
   useEffect(() => {
     let active = true;
     const bootstrapDashboard = async () => {
@@ -1181,6 +1203,7 @@ export default function OccupancyDashboardPage() {
             entered: Number(snap.today_fluctuation.entered || 0),
             left: Number(snap.today_fluctuation.left || 0),
           };
+          bootstrapStatsAtRef.current = Date.now();
           setTodayStats(nextStats);
           setCachedData(CACHE_KEYS.DASHBOARD_TODAY_STATS, nextStats, { persist: true });
         }
@@ -1191,17 +1214,23 @@ export default function OccupancyDashboardPage() {
     };
 
     const reloadProfilesOnly = () => {
+      void fetchProfilesCached(false).then(profs => {
+        if (active) applyProfilesToState(profs);
+      });
+    };
+    const forceReloadProfiles = () => {
       void fetchProfilesCached(true).then(profs => {
         if (active) applyProfilesToState(profs);
       });
     };
 
     void bootstrapDashboard();
-    window.addEventListener('ktx_profiles_updated', reloadProfilesOnly);
-    const unsubscribeProfiles = subscribeTableChangesDebounced('profiles', reloadProfilesOnly, 400);
+    window.addEventListener('ktx_profiles_updated', forceReloadProfiles);
+    // profilesCache already filters out preference-only Realtime updates before invalidating TTL
+    const unsubscribeProfiles = subscribeTableChangesDebounced('profiles', reloadProfilesOnly, 800);
     return () => {
       active = false;
-      window.removeEventListener('ktx_profiles_updated', reloadProfilesOnly);
+      window.removeEventListener('ktx_profiles_updated', forceReloadProfiles);
       unsubscribeProfiles();
     };
   }, [applyProfilesToState]);
@@ -1347,13 +1376,21 @@ export default function OccupancyDashboardPage() {
       }
     };
 
-    loadTodayStats();
+    const skipInitialFetch =
+      selectedKTX === 'all' &&
+      !selectedBuilding &&
+      bootstrapStatsAtRef.current > 0 &&
+      Date.now() - bootstrapStatsAtRef.current < 15_000;
+
+    if (!skipInitialFetch) {
+      void loadTodayStats();
+    }
 
     const scheduleReload = () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        if (active) loadTodayStats();
-      }, 250);
+        if (active) void loadTodayStats();
+      }, 600);
     };
 
     const unsubscribe = subscribeTableChanges('worker_deletion_log', scheduleReload);

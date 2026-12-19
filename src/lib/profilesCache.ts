@@ -12,7 +12,7 @@ export interface CachedProfileRow {
   assigned_blocks: string[];
 }
 
-const PROFILES_TTL_MS = 60_000;
+const PROFILES_TTL_MS = 10 * 60_000;
 let _profilesCache: CachedProfileRow[] | null = null;
 let _profilesLoadedAt = 0;
 let _inflightProfiles: Promise<CachedProfileRow[]> | null = null;
@@ -58,7 +58,27 @@ export function invalidateProfilesCache(): void {
 function ensureProfilesRealtime(): void {
   if (_realtimeBound || typeof window === 'undefined') return;
   _realtimeBound = true;
-  subscribeTableChanges('profiles', () => {
+  subscribeTableChanges('profiles', (payload) => {
+    const row = payload.new as Record<string, unknown> | undefined;
+    if (payload.eventType === 'UPDATE' && row && _profilesCache) {
+      const id = String(row.id ?? '');
+      const prev = _profilesCache.find(p => p.id === id);
+      if (prev) {
+        const nextName = String(row.full_name ?? row.name ?? '').trim();
+        const nextEmail = String(row.email ?? '').trim();
+        const nextRole = normalizeRole(row.role);
+        const nextBlocks = Array.isArray(row.assigned_blocks)
+          ? row.assigned_blocks.filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+          : [];
+        const blocksSame =
+          nextBlocks.length === prev.assigned_blocks.length &&
+          nextBlocks.every((b, idx) => b === prev.assigned_blocks[idx]);
+        if (nextName === prev.full_name && nextEmail === prev.email && nextRole === prev.role && blocksSame) {
+          // Only preferences/metadata changed — keep cached profiles fresh
+          return;
+        }
+      }
+    }
     _profilesLoadedAt = 0;
   });
   window.addEventListener('ktx_profiles_updated', () => {

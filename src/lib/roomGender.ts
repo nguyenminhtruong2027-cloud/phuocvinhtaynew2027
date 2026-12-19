@@ -201,7 +201,7 @@ export async function syncRoomGenderToSupabase(
   }
 }
 
-const ROOM_LABELS_TTL_MS = 30_000;
+const ROOM_LABELS_TTL_MS = 10 * 60_000;
 let _roomLabelsCache: Record<string, 'male' | 'female' | 'auto'> | null = null;
 let _roomLabelsCachedAt = 0;
 let _roomLabelsInflight: Promise<{ data: Record<string, 'male' | 'female' | 'auto'>; ok: boolean }> | null = null;

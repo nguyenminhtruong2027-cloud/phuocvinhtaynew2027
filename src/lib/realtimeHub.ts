@@ -26,10 +26,40 @@ interface TableHubEntry {
   isSubscribed: boolean;
 }
 
+const CORE_MULTIPLEX_TABLES = [
+  'workers',
+  'facilities',
+  'beds',
+  'room_units',
+  'profiles',
+  'maintenance_tickets',
+  'worker_registrations',
+  'shift_handover_logs',
+  'worker_disciplines',
+  'system_settings',
+  'ktx_zones',
+] as const;
+
+const CORE_MULTIPLEX_SET = new Set<string>(CORE_MULTIPLEX_TABLES);
+
 const tableHubs = new Map<string, TableHubEntry>();
 const reconnectListeners = new Set<ReconnectListener>();
-const CHANNEL_IDLE_TEARDOWN_MS = 2500;
-const MAX_RETRY_DELAY_MS = 30_000;
+const CHANNEL_IDLE_TEARDOWN_MS = 30_000;
+const MAX_RETRY_DELAY_MS = 60_000;
+
+// Shared multiplexed channel state for all core tables (1 WebSocket channel instead of 11)
+let coreChannel: RealtimeChannel | null = null;
+let coreIsSubscribed = false;
+let coreEverSubscribed = false;
+let coreRetryAttempt = 0;
+let coreRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let coreCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+let coreMultiplexDisabled = false;
+let visibilityResumeBound = false;
+
+function isTabHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
 
 function notifyStatusListeners(entry: TableHubEntry, connected: boolean) {
   entry.isSubscribed = connected;
@@ -38,6 +68,16 @@ function notifyStatusListeners(entry: TableHubEntry, connected: boolean) {
       fn(connected);
     } catch {
       // non-blocking
+    }
+  });
+}
+
+function notifyAllCoreStatus(connected: boolean) {
+  coreIsSubscribed = connected;
+  CORE_MULTIPLEX_TABLES.forEach(t => {
+    const entry = tableHubs.get(t);
+    if (entry) {
+      notifyStatusListeners(entry, connected);
     }
   });
 }
@@ -52,15 +92,177 @@ function notifyReconnectListeners() {
   });
 }
 
+function hasAnyCoreListeners(): boolean {
+  for (const t of CORE_MULTIPLEX_TABLES) {
+    const entry = tableHubs.get(t);
+    if (entry && entry.listeners.size > 0) return true;
+  }
+  return false;
+}
+
+function bindVisibilityResumeOnce() {
+  if (visibilityResumeBound || typeof document === 'undefined') return;
+  visibilityResumeBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!coreMultiplexDisabled && hasAnyCoreListeners() && !coreChannel && !coreRetryTimer) {
+      ensureCoreMultiplexChannel();
+    }
+    tableHubs.forEach((entry, table) => {
+      if (entry.listeners.size === 0) return;
+      if (!coreMultiplexDisabled && CORE_MULTIPLEX_SET.has(table)) return;
+      if (!entry.channel && !entry.retryTimer) {
+        ensureTableChannel(table, entry);
+      }
+    });
+  });
+}
+
+function dispatchToTableListeners(table: string, payload: RealtimeTablePayload) {
+  const entry = tableHubs.get(table);
+  if (!entry || entry.listeners.size === 0) return;
+  entry.listeners.forEach(fn => {
+    try {
+      fn(payload);
+    } catch (err) {
+      console.warn(`[realtimeHub] listener error on ${table}:`, err);
+    }
+  });
+}
+
+function teardownCoreMultiplexChannel() {
+  if (coreRetryTimer) {
+    clearTimeout(coreRetryTimer);
+    coreRetryTimer = null;
+  }
+  if (coreChannel) {
+    try {
+      const supabase = createClient();
+      void supabase.removeChannel(coreChannel);
+    } catch {
+      // non-blocking
+    }
+    coreChannel = null;
+  }
+  coreIsSubscribed = false;
+}
+
+function scheduleCoreReconnect() {
+  if (coreRetryTimer || !hasAnyCoreListeners()) return;
+  if (isTabHidden()) {
+    // Pause reconnect retries while tab is hidden; visibilitychange handler will resume once visible
+    teardownCoreMultiplexChannel();
+    return;
+  }
+  // If core multiplex fails twice before ever subscribing, gracefully fall back to per-table channels
+  if (!coreEverSubscribed && coreRetryAttempt >= 2) {
+    coreMultiplexDisabled = true;
+    teardownCoreMultiplexChannel();
+    CORE_MULTIPLEX_TABLES.forEach(t => {
+      const entry = tableHubs.get(t);
+      if (entry && entry.listeners.size > 0) {
+        ensureTableChannel(t, entry);
+      }
+    });
+    return;
+  }
+
+  const delay = Math.min(MAX_RETRY_DELAY_MS, 2000 * Math.pow(2, Math.min(coreRetryAttempt, 4)));
+  coreRetryAttempt += 1;
+
+  coreRetryTimer = setTimeout(() => {
+    coreRetryTimer = null;
+    if (!hasAnyCoreListeners()) return;
+    if (isTabHidden()) return;
+    teardownCoreMultiplexChannel();
+    ensureCoreMultiplexChannel();
+  }, delay);
+}
+
+function ensureCoreMultiplexChannel() {
+  bindVisibilityResumeOnce();
+  if (coreCleanupTimer) {
+    clearTimeout(coreCleanupTimer);
+    coreCleanupTimer = null;
+  }
+  if (coreChannel || coreMultiplexDisabled) return;
+
+  try {
+    const supabase = createClient();
+    let ch = supabase.channel('ktx_core_multiplex_v1');
+    for (const table of CORE_MULTIPLEX_TABLES) {
+      ch = ch.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table },
+        (payload: RealtimeTablePayload) => {
+          dispatchToTableListeners(table, payload);
+        }
+      );
+    }
+
+    ch.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        const wasReconnect = coreEverSubscribed && coreRetryAttempt > 0;
+        coreEverSubscribed = true;
+        coreRetryAttempt = 0;
+        notifyAllCoreStatus(true);
+        if (wasReconnect) {
+          notifyReconnectListeners();
+        }
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        notifyAllCoreStatus(false);
+        scheduleCoreReconnect();
+      } else if (status === 'CLOSED') {
+        notifyAllCoreStatus(false);
+      }
+    });
+
+    coreChannel = ch;
+  } catch (err) {
+    console.warn('[realtimeHub] failed to subscribe core multiplex channel:', err);
+    notifyAllCoreStatus(false);
+    scheduleCoreReconnect();
+  }
+}
+
+function scheduleCoreIdleTeardownIfUnused() {
+  if (hasAnyCoreListeners() || coreCleanupTimer) return;
+  coreCleanupTimer = setTimeout(() => {
+    coreCleanupTimer = null;
+    if (hasAnyCoreListeners()) return;
+    teardownCoreMultiplexChannel();
+    CORE_MULTIPLEX_TABLES.forEach(t => {
+      const entry = tableHubs.get(t);
+      if (entry && entry.listeners.size === 0) {
+        entry.isSubscribed = false;
+        tableHubs.delete(t);
+      }
+    });
+  }, CHANNEL_IDLE_TEARDOWN_MS);
+}
+
 function scheduleChannelReconnect(table: string, entry: TableHubEntry) {
   if (entry.retryTimer || entry.listeners.size === 0) return;
-  const delay = Math.min(MAX_RETRY_DELAY_MS, 1500 * Math.pow(2, Math.min(entry.retryAttempt, 4)));
+  if (isTabHidden()) {
+    if (entry.channel) {
+      try {
+        const supabase = createClient();
+        void supabase.removeChannel(entry.channel);
+      } catch {
+        // non-blocking
+      }
+      entry.channel = null;
+    }
+    return;
+  }
+  const delay = Math.min(MAX_RETRY_DELAY_MS, 2000 * Math.pow(2, Math.min(entry.retryAttempt, 4)));
   entry.retryAttempt += 1;
 
   entry.retryTimer = setTimeout(() => {
     entry.retryTimer = null;
     const latest = tableHubs.get(table);
     if (!latest || latest.listeners.size === 0) return;
+    if (isTabHidden()) return;
     if (latest.channel) {
       try {
         const supabase = createClient();
@@ -75,6 +277,7 @@ function scheduleChannelReconnect(table: string, entry: TableHubEntry) {
 }
 
 function ensureTableChannel(table: string, entry: TableHubEntry) {
+  bindVisibilityResumeOnce();
   if (entry.cleanupTimer) {
     clearTimeout(entry.cleanupTimer);
     entry.cleanupTimer = null;
@@ -89,13 +292,7 @@ function ensureTableChannel(table: string, entry: TableHubEntry) {
         'postgres_changes',
         { event: '*', schema: 'public', table },
         (payload: RealtimeTablePayload) => {
-          entry.listeners.forEach(fn => {
-            try {
-              fn(payload);
-            } catch (err) {
-              console.warn(`[realtimeHub] listener error on ${table}:`, err);
-            }
-          });
+          dispatchToTableListeners(table, payload);
         }
       )
       .subscribe((status) => {
@@ -124,9 +321,10 @@ function ensureTableChannel(table: string, entry: TableHubEntry) {
 }
 
 /**
- * Subscribe to Supabase postgres_changes for a table using a single shared channel
- * across the entire browser session. Prevents duplicate WebSocket channels when
- * Sidebar, NotificationCenter, Dashboard, and module pages watch the same table.
+ * Subscribe to Supabase postgres_changes for a table.
+ * Core operational tables share 1 multiplexed WebSocket channel across the entire session
+ * (drastically reducing Supabase Realtime log ingestion & connection overhead), while
+ * page-specific auxiliary tables use lazy, shared per-table channels with 30s idle retention.
  */
 export function subscribeTableChanges(
   table: string,
@@ -148,21 +346,28 @@ export function subscribeTableChanges(
       retryTimer: null,
       retryAttempt: 0,
       everSubscribed: false,
-      isSubscribed: false,
+      isSubscribed: !coreMultiplexDisabled && CORE_MULTIPLEX_SET.has(normalizedTable) ? coreIsSubscribed : false,
     };
     tableHubs.set(normalizedTable, entry);
   }
 
   entry.listeners.add(listener);
+  const useCoreMultiplex = !coreMultiplexDisabled && CORE_MULTIPLEX_SET.has(normalizedTable);
+
   if (options?.onStatus) {
     entry.statusListeners.add(options.onStatus);
     try {
-      options.onStatus(entry.isSubscribed);
+      options.onStatus(useCoreMultiplex ? coreIsSubscribed : entry.isSubscribed);
     } catch {
       // non-blocking
     }
   }
-  ensureTableChannel(normalizedTable, entry);
+
+  if (useCoreMultiplex) {
+    ensureCoreMultiplexChannel();
+  } else {
+    ensureTableChannel(normalizedTable, entry);
+  }
 
   let unsubscribed = false;
   return () => {
@@ -174,6 +379,13 @@ export function subscribeTableChanges(
     current.listeners.delete(listener);
     if (options?.onStatus) {
       current.statusListeners.delete(options.onStatus);
+    }
+
+    if (!coreMultiplexDisabled && CORE_MULTIPLEX_SET.has(normalizedTable)) {
+      if (current.listeners.size === 0) {
+        scheduleCoreIdleTeardownIfUnused();
+      }
+      return;
     }
 
     if (current.listeners.size === 0 && !current.cleanupTimer) {
@@ -208,7 +420,7 @@ export function subscribeTableChanges(
 export function subscribeTableChangesDebounced(
   table: string,
   onDebouncedChange: (lastPayload: RealtimeTablePayload) => void,
-  delayMs = 350
+  delayMs = 600
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pendingWhileHidden: RealtimeTablePayload | null = null;
@@ -275,9 +487,14 @@ export function onRealtimeReconnect(listener: ReconnectListener): () => void {
 
 /** Diagnostic count of currently active shared WebSocket table channels. */
 export function getActiveRealtimeChannelCount(): number {
-  let count = 0;
+  let count = coreChannel ? 1 : 0;
   tableHubs.forEach(entry => {
     if (entry.channel) count += 1;
   });
   return count;
+}
+
+/** True when core Realtime channel is live and subscribed (used to skip unnecessary polling/delta syncs). */
+export function isCoreRealtimeConnected(): boolean {
+  return coreIsSubscribed;
 }

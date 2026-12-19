@@ -59,8 +59,8 @@ export function normalizeDayLabel(raw: string): string {
   return trimmed;
 }
 
-// Module-level cache with 60s TTL + worker injection to avoid redundant full-table worker scans
-const KTX_STRUCTURE_TTL_MS = 60_000;
+// Module-level cache with 10-min TTL (invalidated immediately by Realtime) + worker injection
+const KTX_STRUCTURE_TTL_MS = 10 * 60_000;
 let _cachedKtxStructure: KtxBlockGroup[] | null = null;
 let _cachedKtxStructureAt = 0;
 let _inflightPromise: Promise<KtxBlockGroup[]> | null = null;
@@ -343,7 +343,23 @@ function ensureSharedRealtimeSubscription() {
         if (ktxVal.startsWith('__') && ktxVal.endsWith('__')) return;
         scheduleSharedStructureReload();
       }),
-      subscribeTableChanges('profiles', () => scheduleSharedStructureReload()),
+      subscribeTableChanges('profiles', payload => {
+        if (payload.eventType === 'UPDATE' && payload.new && _cachedKtxStructure) {
+          const blocks = Array.isArray(payload.new.assigned_blocks)
+            ? (payload.new.assigned_blocks as unknown[]).filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+            : [];
+          const allKnown = blocks.every(raw => {
+            const sep = raw.indexOf(' - ');
+            const ktx = sep > 0 ? normalizeKtxLabel(raw.slice(0, sep)) : '';
+            const day = sep > 0 ? normalizeDayLabel(raw.slice(sep + 3)) : '';
+            if (!ktx) return true;
+            const grp = _cachedKtxStructure?.find(g => g.ktx === ktx);
+            return Boolean(grp && (!day || grp.days.includes(day)));
+          });
+          if (allKnown) return;
+        }
+        scheduleSharedStructureReload();
+      }),
       subscribeTableChanges('ktx_zones', () => scheduleSharedStructureReload())
     );
   } catch (err) {

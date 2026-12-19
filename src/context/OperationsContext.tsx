@@ -199,13 +199,15 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const setSelectedKtxScope = useCallback(
     (ktx: string) => {
       const clean = (ktx || 'all').trim() || 'all';
-      setSelectedKtxScopeState(clean);
+      setSelectedKtxScopeState(prev => (prev === clean ? prev : clean));
       try {
         localStorage.setItem(GLOBAL_KTX_SCOPE_KEY, clean);
       } catch {}
-      void updatePreferences({ defaultKtxScope: clean });
+      if ((preferences.defaultKtxScope || '').trim() !== clean) {
+        void updatePreferences({ defaultKtxScope: clean });
+      }
     },
-    [updatePreferences]
+    [preferences.defaultKtxScope, updatePreferences]
   );
 
   const openIntegrityCenter = useCallback(() => setIntegrityModalOpen(true), []);
@@ -397,14 +399,43 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     }
   }, [shouldRun, isTechnician, isAdmin, canWriteBlock, policy.defenseDeadlineDays]);
 
+  const refreshInflightRef = useRef<Promise<void> | null>(null);
+  const lastRefreshAtRef = useRef<number>(0);
+
   const refreshOperations = useCallback(async () => {
-    await Promise.all([
+    if (refreshInflightRef.current) return refreshInflightRef.current;
+    const now = Date.now();
+    if (now - lastRefreshAtRef.current < 2_500) return;
+    lastRefreshAtRef.current = now;
+    const task = Promise.all([
       loadTicketsAndQr(),
       loadHandovers(),
       loadDepartedAndDisciplines(),
       loadFacilities(false),
-    ]);
+    ]).then(() => undefined);
+    refreshInflightRef.current = task;
+    try {
+      await task;
+    } finally {
+      refreshInflightRef.current = null;
+    }
   }, [loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines, loadFacilities]);
+
+  // Keep latest loaders in refs so realtime subscriptions never tear down on profile/callback churn
+  const loadersRef = useRef({
+    refreshOperations,
+    loadTicketsAndQr,
+    loadHandovers,
+    loadDepartedAndDisciplines,
+    loadFacilities,
+  });
+  loadersRef.current = {
+    refreshOperations,
+    loadTicketsAndQr,
+    loadHandovers,
+    loadDepartedAndDisciplines,
+    loadFacilities,
+  };
 
   // Reset on logout/public + visibility-aware realtime subscriptions
   useEffect(() => {
@@ -419,10 +450,11 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       setIntegrityModalOpen(false);
       initialTicketsLoadedRef.current = false;
       alertedUrgentIdsRef.current.clear();
+      lastRefreshAtRef.current = 0;
       return;
     }
 
-    void refreshOperations();
+    void loadersRef.current.refreshOperations();
 
     let ticketQrTimer: ReturnType<typeof setTimeout> | null = null;
     let handoverTimer: ReturnType<typeof setTimeout> | null = null;
@@ -443,7 +475,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         return;
       }
       if (ticketQrTimer) clearTimeout(ticketQrTimer);
-      ticketQrTimer = setTimeout(() => void loadTicketsAndQr(), 450);
+      ticketQrTimer = setTimeout(() => void loadersRef.current.loadTicketsAndQr(), 800);
     };
     const scheduleHandovers = () => {
       if (isHidden()) {
@@ -451,7 +483,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         return;
       }
       if (handoverTimer) clearTimeout(handoverTimer);
-      handoverTimer = setTimeout(() => void loadHandovers(), 450);
+      handoverTimer = setTimeout(() => void loadersRef.current.loadHandovers(), 900);
     };
     const scheduleDisc = () => {
       if (isHidden()) {
@@ -459,7 +491,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         return;
       }
       if (discTimer) clearTimeout(discTimer);
-      discTimer = setTimeout(() => void loadDepartedAndDisciplines(), 500);
+      discTimer = setTimeout(() => void loadersRef.current.loadDepartedAndDisciplines(), 900);
     };
     const scheduleFacilities = () => {
       if (isHidden()) {
@@ -467,26 +499,26 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         return;
       }
       if (facilitiesTimer) clearTimeout(facilitiesTimer);
-      facilitiesTimer = setTimeout(() => void loadFacilities(true), 350);
+      facilitiesTimer = setTimeout(() => void loadersRef.current.loadFacilities(true), 700);
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
       if (dirtyWhileHidden.ticketsQr) {
         dirtyWhileHidden.ticketsQr = false;
-        void loadTicketsAndQr();
+        void loadersRef.current.loadTicketsAndQr();
       }
       if (dirtyWhileHidden.handovers) {
         dirtyWhileHidden.handovers = false;
-        void loadHandovers();
+        void loadersRef.current.loadHandovers();
       }
       if (dirtyWhileHidden.disc) {
         dirtyWhileHidden.disc = false;
-        void loadDepartedAndDisciplines();
+        void loadersRef.current.loadDepartedAndDisciplines();
       }
       if (dirtyWhileHidden.facilities) {
         dirtyWhileHidden.facilities = false;
-        void loadFacilities(true);
+        void loadersRef.current.loadFacilities(true);
       }
     };
 
@@ -503,7 +535,10 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     const onHandoverLocal = () => scheduleHandovers();
     const onDepartedLocal = () => scheduleDisc();
     const onFacilitiesLocal = () => scheduleFacilities();
-    const onGlobalOpsRefresh = () => void refreshOperations();
+    const onGlobalOpsRefresh = () => {
+      lastRefreshAtRef.current = 0;
+      void loadersRef.current.refreshOperations();
+    };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('ktx_shift_handover_updated', onHandoverLocal);
@@ -526,7 +561,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       window.removeEventListener('ktx_facilities_updated', onFacilitiesLocal);
       window.removeEventListener(OPERATIONS_REFRESH_EVENT, onGlobalOpsRefresh);
     };
-  }, [shouldRun, isTechnician, refreshOperations, loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines, loadFacilities]);
+  }, [shouldRun, isTechnician, currentUser?.id]);
 
   // ── Reactive KTX-scoped derivations (instant 0ms switch, 100% consistent) ──
   const roomCapacities = useMemo<RoomCapacityMap>(

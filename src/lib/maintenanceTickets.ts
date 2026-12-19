@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/client';
 import { extractRoomNumber, normalizeRoomLabel } from '@/lib/facilityCapacity';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 
 export type TicketCategory =
   | 'ac'
@@ -116,32 +117,73 @@ export function formatTicketCodeClient(): string {
 const MAINTENANCE_TICKET_COLS =
   'id, ticket_code, ktx, day, phong_so, category, priority, description, reporter_name, reporter_phone, source, status, assigned_to_id, assigned_to_name, started_at, resolved_by_id, resolved_by_name, resolved_at, resolution_note, created_at, updated_at';
 
+const TICKETS_CACHE_TTL_MS = 30_000;
+const _ticketsCache = new Map<string, { data: { tickets: MaintenanceTicket[]; tableMissing: boolean }; at: number }>();
+const _ticketsInflight = new Map<string, Promise<{ tickets: MaintenanceTicket[]; tableMissing: boolean }>>();
+let _ticketsRealtimeBound = false;
+
+export function invalidateMaintenanceTicketsCache(): void {
+  _ticketsCache.clear();
+}
+
+function ensureTicketsRealtimeInvalidation(): void {
+  if (_ticketsRealtimeBound || typeof window === 'undefined') return;
+  _ticketsRealtimeBound = true;
+  subscribeTableChanges('maintenance_tickets', () => {
+    _ticketsCache.clear();
+  });
+}
+
 export async function fetchMaintenanceTickets(opts?: {
   activeOnly?: boolean;
+  forceRefresh?: boolean;
 }): Promise<{ tickets: MaintenanceTicket[]; tableMissing: boolean }> {
-  const supabase = createClient();
-  let query = supabase
-    .from('maintenance_tickets')
-    .select(MAINTENANCE_TICKET_COLS)
-    .order('created_at', { ascending: false })
-    .limit(1000);
-
-  if (opts?.activeOnly) {
-    query = query.in('status', ['open', 'in_progress']);
+  ensureTicketsRealtimeInvalidation();
+  const cacheKey = opts?.activeOnly ? 'active' : 'all';
+  const now = Date.now();
+  const cached = _ticketsCache.get(cacheKey);
+  if (!opts?.forceRefresh && cached && now - cached.at < TICKETS_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const inflight = _ticketsInflight.get(cacheKey);
+  if (!opts?.forceRefresh && inflight) {
+    return inflight;
   }
 
-  const { data, error } = await query;
-  if (error) {
-    if (isMaintenanceTableMissingError(error)) {
-      return { tickets: [], tableMissing: true };
+  const req = (async () => {
+    const supabase = createClient();
+    let query = supabase
+      .from('maintenance_tickets')
+      .select(MAINTENANCE_TICKET_COLS)
+      .order('created_at', { ascending: false })
+      .limit(1000);
+
+    if (opts?.activeOnly) {
+      query = query.in('status', ['open', 'in_progress']);
     }
-    throw new Error(error.message || 'Không thể tải danh sách phiếu bảo trì.');
-  }
 
-  return {
-    tickets: (data || []) as MaintenanceTicket[],
-    tableMissing: false,
-  };
+    const { data, error } = await query;
+    if (error) {
+      if (isMaintenanceTableMissingError(error)) {
+        const res = { tickets: [] as MaintenanceTicket[], tableMissing: true };
+        _ticketsCache.set(cacheKey, { data: res, at: Date.now() });
+        return res;
+      }
+      throw new Error(error.message || 'Không thể tải danh sách phiếu bảo trì.');
+    }
+
+    const res = {
+      tickets: (data || []) as MaintenanceTicket[],
+      tableMissing: false,
+    };
+    _ticketsCache.set(cacheKey, { data: res, at: Date.now() });
+    return res;
+  })().finally(() => {
+    _ticketsInflight.delete(cacheKey);
+  });
+
+  _ticketsInflight.set(cacheKey, req);
+  return req;
 }
 
 export interface PublicRoomActiveTicket {
@@ -328,6 +370,7 @@ export async function createInternalMaintenanceTicket(input: {
   if (error) {
     throw new Error(error.message || 'Không thể tạo phiếu báo hỏng.');
   }
+  invalidateMaintenanceTicketsCache();
   return data as MaintenanceTicket;
 }
 
@@ -352,6 +395,7 @@ export async function acceptMaintenanceTicket(
     .single();
 
   if (error) throw new Error(error.message || 'Không thể tiếp nhận phiếu.');
+  invalidateMaintenanceTicketsCache();
   return data as MaintenanceTicket;
 }
 
@@ -378,6 +422,7 @@ export async function resolveMaintenanceTicket(
     .single();
 
   if (error) throw new Error(error.message || 'Không thể hoàn thành phiếu.');
+  invalidateMaintenanceTicketsCache();
   return data as MaintenanceTicket;
 }
 
@@ -398,6 +443,7 @@ export async function reopenMaintenanceTicket(ticketId: string): Promise<Mainten
     .single();
 
   if (error) throw new Error(error.message || 'Không thể mở lại phiếu.');
+  invalidateMaintenanceTicketsCache();
   return data as MaintenanceTicket;
 }
 
@@ -411,6 +457,7 @@ export async function deleteMaintenanceTicket(ticketId: string): Promise<void> {
   if (error) {
     throw new Error(error.message || 'Không thể xóa phiếu bảo trì (kiểm tra quyền và trạng thái đã xử lý).');
   }
+  invalidateMaintenanceTicketsCache();
 }
 
 export async function bulkDeleteResolvedTickets(ticketIds: string[]): Promise<number> {
@@ -425,6 +472,7 @@ export async function bulkDeleteResolvedTickets(ticketIds: string[]): Promise<nu
   if (error) {
     throw new Error(error.message || 'Không thể xóa hàng loạt phiếu đã xử lý.');
   }
+  invalidateMaintenanceTicketsCache();
   return count ?? ticketIds.length;
 }
 

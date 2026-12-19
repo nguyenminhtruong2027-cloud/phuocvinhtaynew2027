@@ -1,6 +1,7 @@
 'use client';
 
 import { createClient } from '@/lib/supabase/client';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { getTodayDateVietnam, isTableMissingError } from '@/lib/dutyRoster';
 
 export type ShiftType = 'day' | 'night';
@@ -185,32 +186,80 @@ function normalizeDbRow(row: Record<string, unknown>): ShiftHandoverLog {
 const SHIFT_HANDOVER_COLS =
   'id, shift_date, shift_type, ktx_scope, handover_by_id, handover_by_name, handover_to_id, handover_to_name, status, snapshot_metrics, checklist, handover_notes, pending_tasks, incidents_summary, ack_notes, handed_over_at, acknowledged_at, created_at, updated_at';
 
-export async function fetchShiftHandovers(limit = 60): Promise<{
+const HANDOVERS_CACHE_TTL_MS = 30_000;
+let _handoversCache: { limit: number; data: ShiftHandoverLog[]; isTableMissing: boolean; at: number } | null = null;
+let _handoversInflight: Promise<{ data: ShiftHandoverLog[]; isTableMissing: boolean }> | null = null;
+let _handoversRealtimeBound = false;
+
+export function invalidateShiftHandoversCache(): void {
+  _handoversCache = null;
+}
+
+function ensureHandoversRealtimeInvalidation(): void {
+  if (_handoversRealtimeBound || typeof window === 'undefined') return;
+  _handoversRealtimeBound = true;
+  subscribeTableChanges('shift_handover_logs', () => {
+    _handoversCache = null;
+  });
+  window.addEventListener('ktx_shift_handover_updated', () => {
+    _handoversCache = null;
+  });
+}
+
+export async function fetchShiftHandovers(limit = 60, forceRefresh = false): Promise<{
   data: ShiftHandoverLog[];
   isTableMissing: boolean;
 }> {
-  const local = loadLocalShiftHandovers();
-  try {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('shift_handover_logs')
-      .select(SHIFT_HANDOVER_COLS)
-      .order('shift_date', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(limit);
-
-    if (error) {
-      const missing = isTableMissingError(error.message, error.code);
-      return { data: local, isTableMissing: missing };
-    }
-
-    const mapped = (data || []).map(r => normalizeDbRow(r as Record<string, unknown>));
-    saveLocalShiftHandovers(mapped);
-    return { data: mapped, isTableMissing: false };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '';
-    return { data: local, isTableMissing: isTableMissingError(msg) };
+  ensureHandoversRealtimeInvalidation();
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    _handoversCache &&
+    _handoversCache.limit >= limit &&
+    now - _handoversCache.at < HANDOVERS_CACHE_TTL_MS
+  ) {
+    return {
+      data: _handoversCache.data.slice(0, limit),
+      isTableMissing: _handoversCache.isTableMissing,
+    };
   }
+  if (!forceRefresh && _handoversInflight) {
+    return _handoversInflight;
+  }
+
+  _handoversInflight = (async () => {
+    const local = loadLocalShiftHandovers();
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('shift_handover_logs')
+        .select(SHIFT_HANDOVER_COLS)
+        .order('shift_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(limit);
+
+      if (error) {
+        const missing = isTableMissingError(error.message, error.code);
+        const res = { data: local, isTableMissing: missing };
+        if (missing) {
+          _handoversCache = { limit, ...res, at: Date.now() };
+        }
+        return res;
+      }
+
+      const mapped = (data || []).map(r => normalizeDbRow(r as Record<string, unknown>));
+      saveLocalShiftHandovers(mapped);
+      _handoversCache = { limit, data: mapped, isTableMissing: false, at: Date.now() };
+      return { data: mapped, isTableMissing: false };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      return { data: local, isTableMissing: isTableMissingError(msg) };
+    } finally {
+      _handoversInflight = null;
+    }
+  })();
+
+  return _handoversInflight;
 }
 
 export async function createShiftHandover(input: CreateShiftHandoverInput): Promise<{
@@ -242,6 +291,7 @@ export async function createShiftHandover(input: CreateShiftHandoverInput): Prom
   };
 
   // Persist immediately locally
+  invalidateShiftHandoversCache();
   const existing = loadLocalShiftHandovers();
   saveLocalShiftHandovers([localRecord, ...existing]);
 
@@ -308,6 +358,7 @@ export async function acknowledgeShiftHandover(
     };
     return updatedLocal;
   });
+  invalidateShiftHandoversCache();
   saveLocalShiftHandovers(nextLocal);
 
   try {
@@ -339,6 +390,7 @@ export async function acknowledgeShiftHandover(
 }
 
 export async function deleteShiftHandover(id: string): Promise<{ deletedRemote: boolean }> {
+  invalidateShiftHandoversCache();
   const nextLocal = loadLocalShiftHandovers().filter(x => x.id !== id);
   saveLocalShiftHandovers(nextLocal);
 

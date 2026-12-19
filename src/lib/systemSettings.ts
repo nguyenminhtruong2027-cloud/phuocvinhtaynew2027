@@ -14,11 +14,13 @@ export interface LegacySentinelSpec {
 let _systemSettingsMissing: boolean | null = null;
 
 // Single batched cache for ALL `public.system_settings` rows (turns 6-8 separate calls into 1!)
-const SETTINGS_TTL_MS = 60_000;
+// Live changes are pushed instantly via Realtime, so a 15-minute TTL eliminates redundant polling.
+const SETTINGS_TTL_MS = 15 * 60_000;
 let _allSettingsMap: Record<string, unknown> | null = null;
 let _allSettingsLoadedAt = 0;
 let _inflightAllSettings: Promise<Record<string, unknown> | null> | null = null;
 let _realtimeBound = false;
+const _legacySentinelCache = new Map<string, { found: boolean; value: unknown; checkedAt: number }>();
 
 function isMissingSystemSettingsError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -32,12 +34,14 @@ export function resetSystemSettingsAvailabilityFlag(): void {
   _allSettingsMap = null;
   _allSettingsLoadedAt = 0;
   _inflightAllSettings = null;
+  _legacySentinelCache.clear();
 }
 
 export function invalidateSystemSettingsCache(): void {
   _allSettingsMap = null;
   _allSettingsLoadedAt = 0;
   _inflightAllSettings = null;
+  _legacySentinelCache.clear();
   invalidateDomainCaches('settings');
 }
 
@@ -161,6 +165,15 @@ export async function fetchSystemSetting<T>(
   }
 
   if (legacySentinel) {
+    const sentinelKey = `${legacySentinel.ktx}|${legacySentinel.day_nha}|${legacySentinel.phong_so}`;
+    const cachedSentinel = _legacySentinelCache.get(sentinelKey);
+    if (!forceRefresh && cachedSentinel && Date.now() - cachedSentinel.checkedAt < SETTINGS_TTL_MS) {
+      if (cachedSentinel.found) {
+        return { found: true, value: cachedSentinel.value as T, source: 'room_units' };
+      }
+      return { found: false, value: null, source: 'none' };
+    }
+
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -173,10 +186,13 @@ export async function fetchSystemSetting<T>(
 
       if (!error && data && typeof data.room_label === 'string' && data.room_label.trim()) {
         const raw = data.room_label.trim();
-        if (raw.startsWith('{') || raw.startsWith('[')) {
-          return { found: true, value: JSON.parse(raw) as T, source: 'room_units' };
-        }
-        return { found: true, value: raw as unknown as T, source: 'room_units' };
+        const parsed =
+          raw.startsWith('{') || raw.startsWith('[') ? (JSON.parse(raw) as T) : (raw as unknown as T);
+        _legacySentinelCache.set(sentinelKey, { found: true, value: parsed, checkedAt: Date.now() });
+        return { found: true, value: parsed, source: 'room_units' };
+      }
+      if (!error) {
+        _legacySentinelCache.set(sentinelKey, { found: false, value: null, checkedAt: Date.now() });
       }
     } catch {
       // ignore fallback errors

@@ -5,6 +5,7 @@ import type { Worker } from '@/data/workers';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString, parseVNDateSafe } from '@/lib/vnDate';
 import { loadOperationalPolicy } from '@/lib/operationalConfig';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 
 export type DisciplineCategory =
   | 'alcohol'
@@ -652,34 +653,76 @@ export function isBlacklistRecordEffective(rec: BlacklistRecord): boolean {
   return true;
 }
 
-export async function fetchDisciplines(): Promise<{
+const DISCIPLINES_CACHE_TTL_MS = 30_000;
+let _disciplinesCache: { data: DisciplineRecord[]; tableMissing: boolean } | null = null;
+let _disciplinesCacheAt = 0;
+let _disciplinesInflight: Promise<{ data: DisciplineRecord[]; tableMissing: boolean }> | null = null;
+let _disciplinesRealtimeBound = false;
+
+export function invalidateDisciplinesCache(): void {
+  _disciplinesCache = null;
+  _disciplinesCacheAt = 0;
+}
+
+function ensureDisciplinesRealtimeInvalidation(): void {
+  if (_disciplinesRealtimeBound || typeof window === 'undefined') return;
+  _disciplinesRealtimeBound = true;
+  subscribeTableChanges('worker_disciplines', () => {
+    invalidateDisciplinesCache();
+  });
+}
+
+export async function fetchDisciplines(forceRefresh = false): Promise<{
   data: DisciplineRecord[];
   tableMissing: boolean;
 }> {
-  const supabase = createClient();
-  try {
-    const { data, error } = await supabase
-      .from('worker_disciplines')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(1000);
+  ensureDisciplinesRealtimeInvalidation();
+  const now = Date.now();
+  if (!forceRefresh && _disciplinesCache && now - _disciplinesCacheAt < DISCIPLINES_CACHE_TTL_MS) {
+    return _disciplinesCache;
+  }
+  if (!forceRefresh && _disciplinesInflight) {
+    return _disciplinesInflight;
+  }
 
-    if (error) {
+  _disciplinesInflight = (async () => {
+    const supabase = createClient();
+    try {
+      const { data, error } = await supabase
+        .from('worker_disciplines')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(1000);
+
+      if (error) {
+        const res = {
+          data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map(hydrateDisciplineRecord),
+          tableMissing: isMissingTableErr(error),
+        };
+        if (res.tableMissing) {
+          _disciplinesCache = res;
+          _disciplinesCacheAt = Date.now();
+        }
+        return res;
+      }
+
+      const list = ((data || []) as DisciplineRecord[]).map(hydrateDisciplineRecord);
+      writeLocal(LOCAL_DISCIPLINES_KEY, list);
+      const res = { data: list, tableMissing: false };
+      _disciplinesCache = res;
+      _disciplinesCacheAt = Date.now();
+      return res;
+    } catch {
       return {
         data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map(hydrateDisciplineRecord),
-        tableMissing: isMissingTableErr(error),
+        tableMissing: false,
       };
+    } finally {
+      _disciplinesInflight = null;
     }
+  })();
 
-    const list = ((data || []) as DisciplineRecord[]).map(hydrateDisciplineRecord);
-    writeLocal(LOCAL_DISCIPLINES_KEY, list);
-    return { data: list, tableMissing: false };
-  } catch {
-    return {
-      data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map(hydrateDisciplineRecord),
-      tableMissing: false,
-    };
-  }
+  return _disciplinesInflight;
 }
 
 function sanitizePostgrestValue(raw: string): string {
@@ -1039,34 +1082,66 @@ export async function deleteDisciplineRecord(id: string): Promise<{ ok: boolean;
   }
 }
 
-export async function fetchBlacklist(): Promise<{
+const BLACKLIST_CACHE_TTL_MS = 60_000;
+let _blacklistCache: { data: BlacklistRecord[]; tableMissing: boolean } | null = null;
+let _blacklistCacheAt = 0;
+let _blacklistInflight: Promise<{ data: BlacklistRecord[]; tableMissing: boolean }> | null = null;
+
+export function invalidateBlacklistCache(): void {
+  _blacklistCache = null;
+  _blacklistCacheAt = 0;
+}
+
+export async function fetchBlacklist(forceRefresh = false): Promise<{
   data: BlacklistRecord[];
   tableMissing: boolean;
 }> {
-  const supabase = createClient();
-  try {
-    const { data, error } = await supabase
-      .from('worker_blacklist')
-      .select('id, cccd, ma_nv, ho_va_ten, don_vi, reason, severity, banned_until, is_active, banned_by, banned_by_email, revoked_by, revoked_at, revoke_note, created_at')
-      .order('created_at', { ascending: false })
-      .limit(1000);
+  const now = Date.now();
+  if (!forceRefresh && _blacklistCache && now - _blacklistCacheAt < BLACKLIST_CACHE_TTL_MS) {
+    return _blacklistCache;
+  }
+  if (!forceRefresh && _blacklistInflight) {
+    return _blacklistInflight;
+  }
 
-    if (error) {
+  _blacklistInflight = (async () => {
+    const supabase = createClient();
+    try {
+      const { data, error } = await supabase
+        .from('worker_blacklist')
+        .select('id, cccd, ma_nv, ho_va_ten, don_vi, reason, severity, banned_until, is_active, banned_by, banned_by_email, revoked_by, revoked_at, revoke_note, created_at')
+        .order('created_at', { ascending: false })
+        .limit(1000);
+
+      if (error) {
+        const res = {
+          data: readLocal<BlacklistRecord>(LOCAL_BLACKLIST_KEY),
+          tableMissing: isMissingTableErr(error),
+        };
+        if (res.tableMissing) {
+          _blacklistCache = res;
+          _blacklistCacheAt = Date.now();
+        }
+        return res;
+      }
+
+      const list = (data || []) as BlacklistRecord[];
+      writeLocal(LOCAL_BLACKLIST_KEY, list);
+      const res = { data: list, tableMissing: false };
+      _blacklistCache = res;
+      _blacklistCacheAt = Date.now();
+      return res;
+    } catch {
       return {
         data: readLocal<BlacklistRecord>(LOCAL_BLACKLIST_KEY),
-        tableMissing: isMissingTableErr(error),
+        tableMissing: false,
       };
+    } finally {
+      _blacklistInflight = null;
     }
+  })();
 
-    const list = (data || []) as BlacklistRecord[];
-    writeLocal(LOCAL_BLACKLIST_KEY, list);
-    return { data: list, tableMissing: false };
-  } catch {
-    return {
-      data: readLocal<BlacklistRecord>(LOCAL_BLACKLIST_KEY),
-      tableMissing: false,
-    };
-  }
+  return _blacklistInflight;
 }
 
 export async function addToBlacklist(input: {
@@ -1121,6 +1196,7 @@ export async function addToBlacklist(input: {
     }
 
     const rec = data as BlacklistRecord;
+    invalidateBlacklistCache();
     const existing = readLocal<BlacklistRecord>(LOCAL_BLACKLIST_KEY);
     writeLocal(LOCAL_BLACKLIST_KEY, [rec, ...existing.filter(r => r.id !== rec.id)]);
     return { record: rec };
@@ -1163,6 +1239,7 @@ export async function revokeBlacklistRecord(
       .eq('id', id);
 
     if (error) return { ok: false, error: error.message };
+    invalidateBlacklistCache();
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Lỗi kết nối' };

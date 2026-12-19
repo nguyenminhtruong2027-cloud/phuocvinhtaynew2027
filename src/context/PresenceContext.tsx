@@ -79,6 +79,8 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
   const channelRef = useRef<RealtimeChannel | null>(null);
   const editingRef = useRef<{ key: string | null; label: string | null }>({ key: null, label: null });
   const joinedAtRef = useRef<string>(new Date().toISOString());
+  const lastTrackedSigRef = useRef<string>('');
+  const pendingHiddenTrackRef = useRef<boolean>(false);
 
   const [allPeers, setAllPeers] = useState<PresencePeer[]>([]);
   const [connected, setConnected] = useState(false);
@@ -98,27 +100,40 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
       editingLabel: editingRef.current.label,
       onlineAt: joinedAtRef.current,
     };
-  }, [currentUser, pathname, selectedKtxScope]);
+  }, [currentUser?.id, currentUser?.name, currentUser?.email, currentUser?.role, pathname, selectedKtxScope]);
 
-  const trackCurrentState = useCallback(async () => {
+  const trackCurrentState = useCallback(async (force = false) => {
     const ch = channelRef.current;
     const payload = buildPayload();
     if (!ch || !payload) return;
+    if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      pendingHiddenTrackRef.current = true;
+      return;
+    }
+    const sig = `${payload.userId}|${payload.name}|${payload.role}|${payload.route}|${payload.ktxScope}|${payload.editingKey ?? ''}|${payload.editingLabel ?? ''}`;
+    if (!force && sig === lastTrackedSigRef.current) return;
+    lastTrackedSigRef.current = sig;
+    pendingHiddenTrackRef.current = false;
     try {
       await ch.track(payload);
     } catch {
-      // non-blocking
+      lastTrackedSigRef.current = '';
     }
   }, [buildPayload]);
+
+  const trackCurrentStateRef = useRef(trackCurrentState);
+  trackCurrentStateRef.current = trackCurrentState;
 
   useEffect(() => {
     if (!shouldConnect || !currentUser?.id) {
       setAllPeers([]);
       setConnected(false);
+      lastTrackedSigRef.current = '';
       return;
     }
 
     joinedAtRef.current = new Date().toISOString();
+    lastTrackedSigRef.current = '';
     const channel = supabase.channel('ktx_presence_lobby_v1', {
       config: {
         presence: {
@@ -146,21 +161,29 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
+    // Supabase Realtime emits `sync` on every join, leave, and initial hydration
     channel
       .on('presence', { event: 'sync' }, syncPeersFromState)
-      .on('presence', { event: 'join' }, syncPeersFromState)
-      .on('presence', { event: 'leave' }, syncPeersFromState)
       .subscribe(status => {
         if (status === 'SUBSCRIBED') {
           setConnected(true);
-          void trackCurrentState();
+          void trackCurrentStateRef.current(true);
         } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           setConnected(false);
         }
       });
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && pendingHiddenTrackRef.current && channelRef.current) {
+        void trackCurrentStateRef.current(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
       channelRef.current = null;
+      lastTrackedSigRef.current = '';
       setConnected(false);
       try {
         void channel.untrack();
@@ -169,13 +192,16 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
         // non-blocking
       }
     };
-  }, [shouldConnect, currentUser?.id, supabase, trackCurrentState]);
+  }, [shouldConnect, currentUser?.id, supabase]);
 
-  // Re-track smoothly whenever route or KTX scope changes
+  // Re-track smoothly (debounced + deduplicated) whenever route, scope, or profile display info changes
   useEffect(() => {
     if (!connected) return;
-    void trackCurrentState();
-  }, [connected, pathname, selectedKtxScope, trackCurrentState]);
+    const timer = setTimeout(() => {
+      void trackCurrentStateRef.current(false);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [connected, pathname, selectedKtxScope, currentUser?.name, currentUser?.role]);
 
   const setEditingTarget = useCallback(
     (editingKey: string | null, editingLabel?: string | null) => {
@@ -184,10 +210,10 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
       if (editingRef.current.key === cleanKey && editingRef.current.label === cleanLabel) return;
       editingRef.current = { key: cleanKey, label: cleanLabel };
       if (channelRef.current) {
-        void trackCurrentState();
+        void trackCurrentStateRef.current(false);
       }
     },
-    [trackCurrentState]
+    []
   );
 
   // Deduplicate teammates by userId (excluding self)

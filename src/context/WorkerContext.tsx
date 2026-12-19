@@ -19,7 +19,7 @@ import {
   syncBedForWorkerSave,
 } from '@/lib/bedSync';
 import { useAuth } from '@/context/AuthContext';
-import { onRealtimeReconnect, subscribeTableChanges } from '@/lib/realtimeHub';
+import { isCoreRealtimeConnected, onRealtimeReconnect, subscribeTableChanges } from '@/lib/realtimeHub';
 import { isMissingColumnError } from '@/lib/cccdHelpers';
 import {
   CACHE_KEYS,
@@ -769,7 +769,9 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
-      if (deferredOverflowWhileHidden || Date.now() - lastFetchedAtRef.current > 45_000) {
+      // When Realtime is connected, live patches already arrive immediately; only delta-sync after 5+ min away or hidden overflow
+      const staleThresholdMs = isCoreRealtimeConnected() ? 5 * 60_000 : 60_000;
+      if (deferredOverflowWhileHidden || Date.now() - lastFetchedAtRef.current > staleThresholdMs) {
         deferredOverflowWhileHidden = false;
         pendingUpserts.clear();
         pendingDeletes.clear();

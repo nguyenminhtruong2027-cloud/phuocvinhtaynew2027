@@ -44,7 +44,7 @@ export interface WorkerHierarchyData {
 let cachedData: WorkerHierarchyData | null = null;
 let lastFetchTime = 0;
 let _inflightHierarchy: Promise<WorkerHierarchyData> | null = null;
-const CACHE_TTL_MS = 15000; // 15s
+const CACHE_TTL_MS = 5 * 60_000; // 5m
 
 export function invalidateWorkerHierarchyCache(): void {
   cachedData = null;

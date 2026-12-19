@@ -18,7 +18,7 @@ const REMOTE_SENTINEL = {
   phong_so: 'order_v1',
 };
 
-const CACHE_TTL_MS = 15_000;
+const CACHE_TTL_MS = 10 * 60_000;
 let _cachedOrder: DayOrderMap | null = null;
 let _cachedAt = 0;
 let _inflight: Promise<DayOrderMap> | null = null;

@@ -198,9 +198,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loadedUserIdRef = useRef<string | null>(null);
   const lastRefreshAttemptRef = useRef<number>(0);
   const lastProfileFetchAtRef = useRef<number>(0);
+  const lastFocusCheckAtRef = useRef<number>(0);
+  const currentUserRef = useRef<AppUser | null>(null);
+  currentUserRef.current = currentUser;
   const supportsExtendedProfileColsRef = useRef<boolean>(true);
   const prefSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPrefRef = useRef<UserCloudPreferences | null>(null);
+
+  const areUsersEquivalent = (a: AppUser | null, b: AppUser): boolean => {
+    if (!a) return false;
+    if (
+      a.id !== b.id ||
+      a.email !== b.email ||
+      a.name !== b.name ||
+      a.role !== b.role ||
+      a.status !== b.status
+    ) {
+      return false;
+    }
+    const aBlocks = a.assignedBlocks ?? [];
+    const bBlocks = b.assignedBlocks ?? [];
+    if (aBlocks.length !== bBlocks.length || aBlocks.some((v, i) => v !== bBlocks[i])) {
+      return false;
+    }
+    if (JSON.stringify(a.permissions ?? {}) !== JSON.stringify(b.permissions ?? {})) {
+      return false;
+    }
+    if (JSON.stringify(a.preferences ?? {}) !== JSON.stringify(b.preferences ?? {})) {
+      return false;
+    }
+    return true;
+  };
 
   const loadUserProfile = useCallback(async (userId: string, email: string, force = false) => {
     if (!force && (loadedUserIdRef.current === userId || loadingUserIdRef.current === userId)) {
@@ -253,7 +281,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loadedUserIdRef.current = userId;
         lastProfileFetchAtRef.current = Date.now();
         writeCachedProfile(resolvedUser);
-        setCurrentUserState(resolvedUser);
+        setCurrentUserState(prev => (areUsersEquivalent(prev, resolvedUser) ? prev : resolvedUser));
         return;
       }
 
@@ -430,17 +458,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Visibility-aware auto-refresh: prevents background tabs from racing on refresh token rotation
-    // and immediately refreshes expired tokens when waking from sleep or reconnecting.
+    // and deduplicates rapid visibilitychange + focus events into a single lightweight check.
     const handleVisibilityOrFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         void supabase.auth.stopAutoRefresh();
         return;
       }
+      const now = Date.now();
+      if (now - lastFocusCheckAtRef.current < 3_000) return;
+      lastFocusCheckAtRef.current = now;
+
       void supabase.auth.startAutoRefresh();
-      void ensureFreshSession(600);
-      // Periodically re-sync profile (role & assigned_blocks) on tab resume in case realtime paused while backgrounded
-      if (loadedUserIdRef.current && Date.now() - lastProfileFetchAtRef.current > 60_000) {
-        lastProfileFetchAtRef.current = Date.now();
+      void ensureFreshSession(300);
+      // Periodically re-sync profile (role & assigned_blocks) only after 10+ minutes away;
+      // live role/block changes already arrive instantaneously via Realtime.
+      if (loadedUserIdRef.current && now - lastProfileFetchAtRef.current > 10 * 60_000) {
+        lastProfileFetchAtRef.current = now;
         void supabase.auth.getSession().then(({ data }) => {
           if (data?.session?.user) {
             void loadUserProfile(data.session.user.id, data.session.user.email ?? '', true);
@@ -451,8 +484,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const handleOnline = () => {
       void supabase.auth.startAutoRefresh();
-      void ensureFreshSession(600);
-      if (loadedUserIdRef.current) {
+      void ensureFreshSession(300);
+      if (loadedUserIdRef.current && Date.now() - lastProfileFetchAtRef.current > 60_000) {
+        lastProfileFetchAtRef.current = Date.now();
         void supabase.auth.getSession().then(({ data }) => {
           if (data?.session?.user) {
             void loadUserProfile(data.session.user.id, data.session.user.email ?? '', true);
@@ -465,11 +499,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void supabase.auth.startAutoRefresh();
     }
 
+    // Supabase SDK handles native auto-refresh; keep a light 15-minute fallback guard for waking tabs
     const keepAliveTimer = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void ensureFreshSession(600);
+        void ensureFreshSession(300);
       }
-    }, 4 * 60 * 1000);
+    }, 15 * 60 * 1000);
 
     if (typeof window !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityOrFocus);
@@ -489,7 +524,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [supabase, loadUserProfile, ensureFreshSession]);
 
-  // Keep the current user's displayed name/role in sync with `profiles` in real time via shared realtimeHub.
+  // Keep the current user's displayed name/role/blocks in sync with `profiles` in real time,
+  // ignoring self-initiated preference-only updates to avoid feedback refetch loops.
   useEffect(() => {
     if (!currentUser?.id) return;
     const targetUserId = currentUser.id;
@@ -497,6 +533,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return subscribeTableChanges('profiles', payload => {
       const changedId = String(payload.new?.id ?? payload.old?.id ?? '');
       if (changedId && changedId !== targetUserId) return;
+      const cur = currentUserRef.current;
+      const row = payload.new as Record<string, unknown> | undefined;
+      if (cur && row && payload.eventType === 'UPDATE') {
+        const nextRole = normalizeUserRole(typeof row.role === 'string' ? row.role : null);
+        const nextName = String(row.full_name ?? cur.name);
+        const nextEmail = String(row.email ?? cur.email);
+        const nextBlocks = Array.isArray(row.assigned_blocks) ? (row.assigned_blocks as string[]) : cur.assignedBlocks ?? [];
+        const curBlocks = cur.assignedBlocks ?? [];
+        const blocksSame =
+          nextBlocks.length === curBlocks.length && nextBlocks.every((v, i) => v === curBlocks[i]);
+        const nextPerms = sanitizePermissionsMap(row.permissions);
+        const permsSame =
+          JSON.stringify(nextPerms) === JSON.stringify(cur.permissions ?? {});
+        if (
+          nextRole === cur.role &&
+          nextName === cur.name &&
+          nextEmail === cur.email &&
+          blocksSame &&
+          permsSame
+        ) {
+          // Only preferences/metadata changed (e.g. own KTX scope save) — skip DB round-trip
+          return;
+        }
+      }
       loadUserProfile(targetUserId, targetEmail, true);
     });
   }, [currentUser?.id, currentUser?.email, loadUserProfile]);
@@ -560,15 +620,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       currentUser
         ? resolveEffectiveCapabilities(currentUser.role, currentUser.permissions)
         : resolveEffectiveCapabilities('technician', { maintenance_operate: false }),
-    [currentUser]
+    [currentUser?.role, currentUser?.permissions]
   );
 
   const can = useCallback(
     (capability: CapabilityKey): boolean => {
-      if (!currentUser) return false;
-      return hasCapability(currentUser.role, currentUser.permissions, capability);
+      const u = currentUserRef.current;
+      if (!u) return false;
+      return hasCapability(u.role, u.permissions, capability);
     },
-    [currentUser]
+    [currentUser?.role, currentUser?.permissions]
   );
 
   const preferences = useMemo<UserCloudPreferences>(
@@ -578,9 +639,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updatePreferences = useCallback(
     async (patch: Partial<UserCloudPreferences>) => {
-      if (!currentUser) return;
+      const cur = currentUserRef.current;
+      if (!cur) return;
+      const basePrefs = pendingPrefRef.current ?? cur.preferences ?? {};
+      const hasRealChange = Object.entries(patch).some(([k, v]) => {
+        const prevVal = (basePrefs as Record<string, unknown>)[k];
+        return JSON.stringify(prevVal) !== JSON.stringify(v);
+      });
+      if (!hasRealChange) return;
+
       const merged: UserCloudPreferences = {
-        ...(pendingPrefRef.current ?? currentUser.preferences ?? {}),
+        ...basePrefs,
         ...patch,
         updatedAt: new Date().toISOString(),
       };
@@ -595,7 +664,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!supportsExtendedProfileColsRef.current) return;
       if (prefSyncTimerRef.current) clearTimeout(prefSyncTimerRef.current);
-      const userId = currentUser.id;
+      const userId = cur.id;
       prefSyncTimerRef.current = setTimeout(() => {
         prefSyncTimerRef.current = null;
         const payload = pendingPrefRef.current;
@@ -609,9 +678,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             supportsExtendedProfileColsRef.current = false;
           }
         })();
-      }, 900);
+      }, 2000);
     },
-    [currentUser, supabase]
+    [supabase]
   );
 
   const canOperateMaintenance = isAdmin || isTechnician || effectiveCapabilities.maintenance_operate;
@@ -673,9 +742,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const canWriteBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
-    if (!currentUser || !effectiveCapabilities.workers_write) return false;
-    return matchesAssignedBlock(currentUser.assignedBlocks, blockName, ktxName);
-  }, [isAdmin, currentUser, effectiveCapabilities.workers_write]);
+    const u = currentUserRef.current;
+    if (!u || !effectiveCapabilities.workers_write) return false;
+    return matchesAssignedBlock(u.assignedBlocks, blockName, ktxName);
+  }, [isAdmin, currentUser?.assignedBlocks, effectiveCapabilities.workers_write]);
 
   /**
    * Maintenance scope check:
@@ -685,11 +755,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const canAccessMaintenanceBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
-    if (!currentUser) return false;
-    const assigned = currentUser.assignedBlocks ?? [];
+    const u = currentUserRef.current;
+    if (!u) return false;
+    const assigned = u.assignedBlocks ?? [];
     if ((isTechnician || effectiveCapabilities.maintenance_operate) && assigned.length === 0) return true;
     return matchesAssignedBlock(assigned, blockName, ktxName);
-  }, [isAdmin, isTechnician, currentUser, effectiveCapabilities.maintenance_operate]);
+  }, [isAdmin, isTechnician, currentUser?.assignedBlocks, effectiveCapabilities.maintenance_operate]);
 
   const addUser = useCallback((_user: Omit<AppUser, 'id'>) => {}, []);
   const updateUser = useCallback((_id: string, _updates: Partial<AppUser>) => {}, []);
