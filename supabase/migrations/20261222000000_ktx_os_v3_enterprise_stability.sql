@@ -694,5 +694,99 @@ BEGIN
   END IF;
 END $$;
 
+-- ── 9. Harden can_access_block() (Preserve Multi-KTX wildcard + restore strict staff-only guard)
+CREATE OR REPLACE FUNCTION public.can_access_block(p_ktx TEXT, p_day TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_role TEXT;
+  v_blocks TEXT[];
+  v_entry TEXT;
+  v_entry_ktx TEXT;
+  v_entry_day TEXT;
+  v_target_ktx TEXT := LOWER(TRIM(COALESCE(p_ktx, '')));
+  v_target_day TEXT := LOWER(TRIM(COALESCE(p_day, '')));
+BEGIN
+  SELECT role, assigned_blocks
+    INTO v_role, v_blocks
+  FROM public.profiles
+  WHERE id = auth.uid();
+
+  IF v_role IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  IF v_role IN ('super_admin', 'admin') THEN
+    RETURN TRUE;
+  END IF;
+
+  -- Strictly block technician / non-staff roles from core table RLS bypass
+  IF v_role <> 'staff' THEN
+    RETURN FALSE;
+  END IF;
+
+  IF v_blocks IS NULL OR array_length(v_blocks, 1) IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  FOREACH v_entry IN ARRAY v_blocks LOOP
+    v_entry := TRIM(COALESCE(v_entry, ''));
+    IF v_entry = '' THEN
+      CONTINUE;
+    END IF;
+
+    IF position(' - ' IN v_entry) > 0 THEN
+      v_entry_ktx := LOWER(TRIM(split_part(v_entry, ' - ', 1)));
+      v_entry_day := LOWER(TRIM(substring(v_entry FROM position(' - ' IN v_entry) + 3)));
+
+      -- Wildcard toàn khu: "<Tên KTX> - *"
+      IF v_entry_day IN ('*', 'toàn khu', 'toan khu', 'all') THEN
+        IF v_target_ktx = '' OR v_entry_ktx = v_target_ktx THEN
+          RETURN TRUE;
+        END IF;
+      ELSIF (v_target_ktx = '' OR v_entry_ktx = v_target_ktx)
+        AND (v_target_day = '' OR v_entry_day = v_target_day) THEN
+        RETURN TRUE;
+      END IF;
+    ELSE
+      IF v_target_day <> '' AND LOWER(v_entry) = v_target_day THEN
+        RETURN TRUE;
+      END IF;
+    END IF;
+  END LOOP;
+
+  RETURN FALSE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.can_access_block(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.can_access_block(TEXT, TEXT) TO authenticated;
+
+-- Drop any lingering legacy permissive policies flagged by run_database_health_audit()
+DO $$
+BEGIN
+  IF to_regclass('public.beds') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "auth_all_beds" ON public.beds;
+  END IF;
+  IF to_regclass('public.facilities') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "auth_write_facilities" ON public.facilities;
+  END IF;
+  IF to_regclass('public.room_units') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "auth_all_room_units" ON public.room_units;
+  END IF;
+  IF to_regclass('public.duty_assignments') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "auth_all_duty_assignments" ON public.duty_assignments;
+  END IF;
+  IF to_regclass('public.workers') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "authenticated_insert_workers" ON public.workers;
+    DROP POLICY IF EXISTS "authenticated_update_workers" ON public.workers;
+    DROP POLICY IF EXISTS "authenticated_delete_workers" ON public.workers;
+  END IF;
+END $$;
+
 -- Reload PostgREST schema cache
 NOTIFY pgrst, 'reload schema';

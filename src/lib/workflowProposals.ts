@@ -297,7 +297,7 @@ export async function approveWorkflowProposal(
   // Primary atomic path: single DB transaction for cross_block_transfer & bed_reclaim (prevents double-approve)
   if (
     (proposal.proposal_type === 'cross_block_transfer' || proposal.proposal_type === 'bed_reclaim') &&
-    /^[0-9a-f-]{36}$/i.test(proposal.id)
+    Boolean(proposal.id && proposal.id.trim().length > 0)
   ) {
     const { data: rpcData, error: rpcErr } = await supabase.rpc('approve_workflow_proposal_atomic', {
       p_proposal_id: proposal.id,

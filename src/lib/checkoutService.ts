@@ -362,7 +362,7 @@ export async function approveCheckoutRequest(
   const checkoutDate = request.ngay_don_ra || getVNDateString();
 
   // Primary path: Single-transaction PostgreSQL RPC (locks row, clears worker, frees bed, closes request & writes audit)
-  if (request.id && /^[0-9a-f-]{36}$/i.test(request.id)) {
+  if (request.id && request.id.trim().length > 0) {
     const { data: rpcData, error: rpcErr } = await supabase.rpc('approve_checkout_request_atomic', {
       p_request_id: request.id,
       p_reviewer_name: reviewerName,
