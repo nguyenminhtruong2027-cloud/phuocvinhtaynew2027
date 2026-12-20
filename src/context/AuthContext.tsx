@@ -315,6 +315,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loadedUserIdRef.current = userId;
         setCurrentUserState(cached);
       } else {
+        // Retry once after brief backoff before ever falling back to restricted staff defaults
+        if (!isOffline) {
+          await new Promise(r => setTimeout(r, 600));
+          const retryRes = await supabase
+            .from('profiles')
+            .select(cols)
+            .eq('id', userId)
+            .single();
+          if (!retryRes.error && retryRes.data) {
+            const rd = retryRes.data as unknown as Record<string, unknown>;
+            const recoveredUser: AppUser = {
+              id: String(rd.id),
+              email: String(rd.email ?? email),
+              name: String(rd.full_name ?? email.split('@')[0]),
+              role: normalizeUserRole(typeof rd.role === 'string' ? rd.role : null),
+              status: 'active',
+              assignedBlocks: Array.isArray(rd.assigned_blocks) ? (rd.assigned_blocks as string[]) : [],
+              permissions: sanitizePermissionsMap(rd.permissions),
+              preferences: sanitizeUserPreferences(rd.preferences),
+            };
+            loadedUserIdRef.current = userId;
+            lastProfileFetchAtRef.current = Date.now();
+            writeCachedProfile(recoveredUser);
+            setCurrentUserState(prev => (areUsersEquivalent(prev, recoveredUser) ? prev : recoveredUser));
+            return;
+          }
+        }
         setCurrentUserState(prev =>
           prev && prev.id === userId
             ? prev

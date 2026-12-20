@@ -539,25 +539,42 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       const deltaSelectCols = supportsAddress2025SchemaRef.current
         ? WORKER_LIST_COLUMNS_FULL
         : WORKER_LIST_COLUMNS_EXTENDED;
-      const [deltaRes, countRes] = await Promise.all([
-        supabase
+      const countPromise = supabase
+        .from('workers')
+        .select('id', { count: 'exact', head: true })
+        .or('ngay_ra_ktx.is.null,ngay_ra_ktx.eq.');
+
+      // Multi-page delta fetch (up to 4 pages = 2,000 rows) so large Excel imports don't force a full reload
+      const deltaRaw: Record<string, unknown>[] = [];
+      let cursorIso = sinceIso;
+      const DELTA_PAGE = 500;
+      let hitHardCap = false;
+      for (let page = 0; page < 4; page++) {
+        const { data: pageData, error: pageErr } = await supabase
           .from('workers')
           .select(deltaSelectCols)
-          .gt('updated_at', sinceIso)
+          .gt('updated_at', cursorIso)
           .order('updated_at', { ascending: true })
-          .limit(500),
-        supabase
-          .from('workers')
-          .select('id', { count: 'exact', head: true })
-          .or('ngay_ra_ktx.is.null,ngay_ra_ktx.eq.'),
-      ]);
+          .limit(DELTA_PAGE);
+        if (pageErr) return false;
+        const rows = (pageData ?? []) as unknown as Record<string, unknown>[];
+        if (rows.length === 0) break;
+        deltaRaw.push(...rows);
+        if (rows.length < DELTA_PAGE) break;
+        const lastTs = String(rows[rows.length - 1]?.updated_at || '');
+        if (!lastTs || lastTs === cursorIso) {
+          hitHardCap = true;
+          break;
+        }
+        cursorIso = lastTs;
+        if (page === 3) hitHardCap = true;
+      }
 
+      const countRes = await countPromise;
       if (seq !== fetchSeqRef.current) return true;
-      if (deltaRes.error || countRes.error) return false;
+      if (countRes.error || hitHardCap) return false;
 
-      const deltaRows = ((deltaRes.data ?? []) as unknown as Record<string, unknown>[]).map(dbRowToWorker);
-      // If too many rows changed at once, fall back to full paginated sync
-      if (deltaRows.length >= 500) return false;
+      const deltaRows = deltaRaw.map(dbRowToWorker);
 
       const nextMap = new Map(workerMetaByIdRef.current);
       pruneRecentlyDeleted();
@@ -1779,7 +1796,58 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     if (updates.length === 0) return;
     const updateMap = new Map(updates.map(u => [u.id, u]));
 
-    // Process in small concurrent waves to stay responsive without overloading Supabase
+    // Fast path: single atomic RPC call (reduces N parallel HTTP updates to 1 request, cutting Supabase Log Ingestion)
+    if (supportsAddress2025SchemaRef.current) {
+      let usedBulkRpc = true;
+      const RPC_CHUNK = 500;
+      for (let i = 0; i < updates.length; i += RPC_CHUNK) {
+        const chunk = updates.slice(i, i + RPC_CHUNK).map(u => ({
+          id: u.id,
+          ho_khau_moi: u.hoKhauMoi,
+          ...(u.queQuanMoi !== undefined ? { que_quan_moi: u.queQuanMoi } : {}),
+          dia_chi_status: u.diaChiStatus || 'da_chuan_hoa_day_du',
+        }));
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('bulk_update_addresses_atomic', {
+          p_updates: chunk,
+        });
+        const missingRpc =
+          rpcErr &&
+          (rpcErr.code === 'PGRST202' ||
+            rpcErr.code === '42883' ||
+            String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
+        if (missingRpc) {
+          usedBulkRpc = false;
+          break;
+        }
+        if (rpcErr) throw new Error(rpcErr.message);
+        const res = rpcData as { ok?: boolean; error?: string } | null;
+        if (res && res.ok === false) throw new Error(res.error || 'Không thể cập nhật địa chỉ hàng loạt.');
+      }
+      if (usedBulkRpc) {
+        const nowIso = new Date().toISOString();
+        setWorkers(prev => {
+          const next = prev.map(w => {
+            const patch = updateMap.get(w.id);
+            if (!patch) return w;
+            const updated: Worker = {
+              ...w,
+              hoKhauMoi: patch.hoKhauMoi,
+              ...(patch.queQuanMoi !== undefined ? { queQuanMoi: patch.queQuanMoi } : {}),
+              diaChiStatus: patch.diaChiStatus || 'da_chuan_hoa_day_du',
+              updatedAt: nowIso,
+            };
+            workerMetaByIdRef.current.set(w.id, updated);
+            return updated;
+          });
+          persistWorkersSnapshot(next);
+          return next;
+        });
+        invalidateWorkersDownstream();
+        return;
+      }
+    }
+
+    // Process in small concurrent waves if RPC migration hasn't been deployed yet
     const WAVE = 12;
     for (let i = 0; i < updates.length; i += WAVE) {
       const slice = updates.slice(i, i + WAVE);

@@ -109,6 +109,17 @@ export interface PreventiveMaintenanceTask {
 const SETTING_KEY = 'preventive_maintenance_v1';
 const LOCAL_KEY = 'ktx_preventive_maintenance_v1';
 let _tableMissing: boolean | null = null;
+let _tableMissingCheckedAt = 0;
+const TABLE_MISSING_RETRY_MS = 60_000;
+
+function shouldTryTable(): boolean {
+  if (_tableMissing !== true) return true;
+  if (Date.now() - _tableMissingCheckedAt > TABLE_MISSING_RETRY_MS) {
+    _tableMissing = null;
+    return true;
+  }
+  return false;
+}
 
 function isMissingTableErr(err?: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -176,7 +187,7 @@ function writeLocal(list: PreventiveMaintenanceTask[]): void {
 }
 
 export async function fetchPreventiveTasks(): Promise<PreventiveMaintenanceTask[]> {
-  if (_tableMissing !== true) {
+  if (shouldTryTable()) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -192,7 +203,7 @@ export async function fetchPreventiveTasks(): Promise<PreventiveMaintenanceTask[
         return rows;
       }
       if (isMissingTableErr(error)) {
-        _tableMissing = true;
+        _tableMissing = true; _tableMissingCheckedAt = Date.now();
       }
     } catch {
       // fallback
@@ -221,7 +232,7 @@ export async function createPreventiveTask(
     updated_at: nowIso,
   };
 
-  if (_tableMissing !== true) {
+  if (shouldTryTable()) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -251,7 +262,7 @@ export async function createPreventiveTask(
         writeLocal([...local.filter(t => t.id !== created.id), created]);
         return created;
       }
-      if (isMissingTableErr(error)) _tableMissing = true;
+      if (isMissingTableErr(error)) { _tableMissing = true; _tableMissingCheckedAt = Date.now(); }
     } catch {
       // fallback
     }
@@ -293,7 +304,7 @@ export async function completePreventiveTask(
     updated_at: nowIso,
   };
 
-  if (_tableMissing !== true && !task.id.startsWith('pm-')) {
+  if (shouldTryTable() && !task.id.startsWith('pm-')) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -316,7 +327,7 @@ export async function completePreventiveTask(
         writeLocal(readLocal().map(t => (t.id === task.id ? updated : t)));
         return updated;
       }
-      if (isMissingTableErr(error)) _tableMissing = true;
+      if (isMissingTableErr(error)) { _tableMissing = true; _tableMissingCheckedAt = Date.now(); }
     } catch {
       // fallback
     }
@@ -329,7 +340,7 @@ export async function completePreventiveTask(
 }
 
 export async function deletePreventiveTask(id: string): Promise<boolean> {
-  if (_tableMissing !== true && !id.startsWith('pm-')) {
+  if (shouldTryTable() && !id.startsWith('pm-')) {
     try {
       const supabase = createClient();
       const { error } = await supabase
@@ -341,7 +352,7 @@ export async function deletePreventiveTask(id: string): Promise<boolean> {
         writeLocal(readLocal().filter(t => t.id !== id));
         return true;
       }
-      if (isMissingTableErr(error)) _tableMissing = true;
+      if (isMissingTableErr(error)) { _tableMissing = true; _tableMissingCheckedAt = Date.now(); }
     } catch {
       // fallback
     }

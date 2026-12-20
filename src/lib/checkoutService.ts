@@ -361,72 +361,93 @@ export async function approveCheckoutRequest(
   const now = new Date().toISOString();
   const checkoutDate = request.ngay_don_ra || getVNDateString();
 
-  // 1. Locate and free up worker from room/bed in `workers`
-  try {
-    const workerCols = 'id, ho_va_ten, ma_nv, cccd, ktx, day, phong_so, giuong, ghi_chu';
-    let workerRow: any = null;
-    if (request.worker_id) {
-      const { data } = await supabase.from('workers').select(workerCols).eq('id', request.worker_id).maybeSingle();
-      workerRow = data;
-    }
-    if (!workerRow && request.ma_nv) {
-      const { data } = await supabase.from('workers').select(workerCols).eq('ma_nv', request.ma_nv).maybeSingle();
-      workerRow = data;
-    }
-    if (!workerRow && request.so_cccd) {
-      const { data } = await supabase.from('workers').select(workerCols).eq('cccd', request.so_cccd).maybeSingle();
-      workerRow = data;
-    }
-    if (!workerRow && request.ho_va_ten && request.phong_so) {
-      const { data } = await supabase.from('workers').select(workerCols)
-        .eq('ho_va_ten', request.ho_va_ten)
-        .eq('phong_so', request.phong_so)
-        .maybeSingle();
-      workerRow = data;
-    }
+  // Primary path: Single-transaction PostgreSQL RPC (locks row, clears worker, frees bed, closes request & writes audit)
+  if (request.id && /^[0-9a-f-]{36}$/i.test(request.id)) {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('approve_checkout_request_atomic', {
+      p_request_id: request.id,
+      p_reviewer_name: reviewerName,
+    });
+    const isMissingRpc =
+      rpcErr &&
+      (rpcErr.code === 'PGRST202' ||
+        rpcErr.code === '42883' ||
+        String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
 
-    if (workerRow) {
-      const cleanGhiChu = stripCheckoutTag(workerRow.ghi_chu || '');
-      const noteAppended = `[Đã Check-out ngày ${checkoutDate} - Lý do: ${request.ly_do}]${cleanGhiChu ? `\n${cleanGhiChu}` : ''}`;
-
-      // CLEAR day, phong_so, giuong to return bed to vacant status!
-      const { error: updateErr } = await supabase
-        .from('workers')
-        .update({
-          day: '',
-          phong_so: '',
-          giuong: '',
-          ngay_ra_ktx: checkoutDate,
-          tam_tru_status: 'unregistered',
-          ghi_chu: noteAppended,
-        })
-        .eq('id', workerRow.id);
-
-      if (updateErr) {
-        console.error('[checkoutService] Failed to clear worker room in database:', updateErr);
-      } else {
-        await releaseBedsForWorkers(supabase, [workerRow.id]);
+    if (!isMissingRpc) {
+      if (rpcErr) {
+        throw new Error(rpcErr.message || 'Không thể duyệt yêu cầu check-out.');
       }
+      const res = rpcData as { ok?: boolean; error?: string } | null;
+      if (res && res.ok === false) {
+        throw new Error(res.error || 'Yêu cầu check-out không hợp lệ hoặc đã được xử lý.');
+      }
+      return;
     }
-  } catch (err) {
-    console.error('[checkoutService] Error updating worker room:', err);
   }
 
-  // 2. Update `checkout_requests` table if exists
-  try {
-    await supabase
-      .from('checkout_requests')
+  // Fallback path (strictly non-silent: throws if worker update fails so request is never falsely closed)
+  const workerCols = 'id, ho_va_ten, ma_nv, cccd, ktx, day, phong_so, giuong, ghi_chu';
+  let workerRow: any = null;
+  if (request.worker_id) {
+    const { data } = await supabase.from('workers').select(workerCols).eq('id', request.worker_id).maybeSingle();
+    workerRow = data;
+  }
+  if (!workerRow && request.ma_nv) {
+    const { data } = await supabase.from('workers').select(workerCols).eq('ma_nv', request.ma_nv).maybeSingle();
+    workerRow = data;
+  }
+  if (!workerRow && request.so_cccd) {
+    const { data } = await supabase.from('workers').select(workerCols).eq('cccd', request.so_cccd).maybeSingle();
+    workerRow = data;
+  }
+  if (!workerRow && request.ho_va_ten && request.phong_so) {
+    const { data } = await supabase.from('workers').select(workerCols)
+      .eq('ho_va_ten', request.ho_va_ten)
+      .eq('phong_so', request.phong_so)
+      .maybeSingle();
+    workerRow = data;
+  }
+
+  if (workerRow) {
+    const cleanGhiChu = stripCheckoutTag(workerRow.ghi_chu || '');
+    const noteAppended = `[Đã Check-out ngày ${checkoutDate} - Lý do: ${request.ly_do}]${cleanGhiChu ? `\n${cleanGhiChu}` : ''}`;
+    const { error: updateErr } = await supabase
+      .from('workers')
       .update({
-        status: 'approved',
-        reviewed_by: reviewerName,
-        reviewed_at: now,
+        day: '',
+        phong_so: '',
+        giuong: '',
+        ngay_ra_ktx: checkoutDate,
+        tam_tru_status: 'unregistered',
+        ghi_chu: noteAppended,
       })
-      .eq('id', request.id);
-  } catch {
-    // Ignore if table does not exist
+      .eq('id', workerRow.id);
+    if (updateErr) {
+      throw new Error(`Không thể giải phóng phòng công nhân: ${updateErr.message}`);
+    }
+    await releaseBedsForWorkers(supabase, [workerRow.id]);
   }
 
-  // 3. Log to `audit_logs`
+  // Update `checkout_requests` only if still pending (prevents concurrent double-approval)
+  const { data: closedRows, error: reqErr } = await supabase
+    .from('checkout_requests')
+    .update({
+      status: 'approved',
+      reviewed_by: reviewerName,
+      reviewed_at: now,
+    })
+    .eq('id', request.id)
+    .eq('status', 'pending')
+    .select('id');
+
+  if (reqErr && !String(reqErr.message || '').toLowerCase().includes('does not exist')) {
+    throw new Error(`Không thể cập nhật trạng thái phiếu check-out: ${reqErr.message}`);
+  }
+  if (Array.isArray(closedRows) && closedRows.length === 0 && !reqErr) {
+    throw new Error('Yêu cầu check-out này vừa được tài khoản khác xử lý.');
+  }
+
+  // Log to `audit_logs`
   try {
     const logId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `00000000-0000-0000-0000-${Date.now().toString(16).padStart(12, '0')}`;
     await supabase.from('audit_logs').insert({

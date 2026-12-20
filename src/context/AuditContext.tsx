@@ -93,11 +93,12 @@ const AUDIT_LOG_COLUMNS = 'id, timestamp, account, action, detail';
 const AuditContext = createContext<AuditContextValue | null>(null);
 
 export function AuditProvider({ children }: { children: React.ReactNode }) {
-  const { currentUser, isAdmin, loading: authLoading } = useAuth();
+  const { currentUser, isAdmin, can, loading: authLoading } = useAuth();
   const pathname = usePathname();
   const isPublicPath = PUBLIC_PATHS.some(p => pathname?.startsWith(p));
   const isAuditPage = Boolean(pathname?.startsWith('/audit-log'));
-  const shouldLoadAudit = !authLoading && Boolean(currentUser) && isAdmin && !isPublicPath;
+  const canViewAudit = isAdmin || can('audit_view');
+  const shouldLoadAudit = !authLoading && Boolean(currentUser) && canViewAudit && !isPublicPath;
 
   const [logs, setLogs] = useState<AuditEntry[]>([]);
   const [totalLogCount, setTotalLogCount] = useState(0);
@@ -250,19 +251,34 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
     };
     setLogs(prev => [entry, ...prev].slice(0, 600));
     setTotalLogCount(prev => prev + 1);
-    try {
-      const { error } = await supabase.from('audit_logs').insert({
-        account,
-        action,
-        detail,
-      });
-      if (error) {
-        console.warn('[AuditContext] Ghi nhật ký thất bại:', error.message);
+    const payload = {
+      account,
+      action,
+      detail,
+      ...(currentUser?.id ? { actor_id: currentUser.id } : {}),
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { error } = await supabase.from('audit_logs').insert(payload);
+        if (!error) return;
+        // Graceful fallback if actor_id migration hasn't been executed yet
+        if (attempt === 0 && String(error.message || '').toLowerCase().includes('actor_id')) {
+          const fallback = await supabase.from('audit_logs').insert({ account, action, detail });
+          if (!fallback.error) return;
+        }
+        if (attempt === 1) {
+          console.warn('[AuditContext] Ghi nhật ký thất bại sau thử lại:', error.message);
+        }
+      } catch (err) {
+        if (attempt === 1) {
+          console.warn('[AuditContext] Ghi nhật ký gặp sự cố sau thử lại:', err);
+        }
       }
-    } catch (err) {
-      console.warn('[AuditContext] Ghi nhật ký gặp sự cố:', err);
+      if (attempt === 0) {
+        await new Promise(r => setTimeout(r, 800));
+      }
     }
-  }, [supabase]);
+  }, [supabase, currentUser?.id]);
 
   const contextValue = useMemo<AuditContextValue>(
     () => ({

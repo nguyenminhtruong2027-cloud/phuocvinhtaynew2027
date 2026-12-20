@@ -12,6 +12,7 @@ import { PresenceProvider } from '@/context/PresenceContext';
 import { WorkspaceProvider } from '@/context/WorkspaceContext';
 import { MotionProvider } from '@/components/ui/MotionPrimitives';
 import AppShell from '@/components/AppShell';
+import AppErrorBoundary from '@/components/AppErrorBoundary';
 
 const jakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin', 'vietnamese'],
@@ -64,19 +65,21 @@ export default function RootLayout({
       <body className={jakartaSans.className} suppressHydrationWarning>
         <script dangerouslySetInnerHTML={{ __html: THEME_NO_FLASH_SCRIPT }} />
         <MotionProvider>
-          <AuthProvider>
-            <AuditProvider>
-              <WorkerProvider>
-                <OperationsProvider>
-                  <PresenceProvider>
-                    <WorkspaceProvider>
-                      <AppShell>{children}</AppShell>
-                    </WorkspaceProvider>
-                  </PresenceProvider>
-                </OperationsProvider>
-              </WorkerProvider>
-            </AuditProvider>
-          </AuthProvider>
+          <AppErrorBoundary>
+            <AuthProvider>
+              <AuditProvider>
+                <WorkerProvider>
+                  <OperationsProvider>
+                    <PresenceProvider>
+                      <WorkspaceProvider>
+                        <AppShell>{children}</AppShell>
+                      </WorkspaceProvider>
+                    </PresenceProvider>
+                  </OperationsProvider>
+                </WorkerProvider>
+              </AuditProvider>
+            </AuthProvider>
+          </AppErrorBoundary>
         </MotionProvider>
         <ResponsiveToaster />
       </body>

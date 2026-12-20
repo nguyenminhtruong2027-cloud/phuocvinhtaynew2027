@@ -53,6 +53,7 @@ import {
 import DailyBriefingModal from '@/app/components/DailyBriefingModal';
 import TamTruExportModal from '@/app/components/TamTruExportModal';
 import FluctuationBaselineModal from './FluctuationBaselineModal';
+import MultiZoneAnalyticsTab from './MultiZoneAnalyticsTab';
 import { DailyBriefingInput } from '@/lib/dailyBriefing';
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
 
@@ -61,7 +62,7 @@ type GenderFilter = 'all' | 'male' | 'female';
 type UnitFilter = 'all' | 'xd' | 'me' | 'vincons' | 'other';
 type TamTruFilter = 'all' | 'registered' | 'unregistered' | 'overdue';
 type KtxFilter = string;
-type ActiveTab = 'tong-quan' | 'bien-dong';
+type ActiveTab = 'toan-khu' | 'tong-quan' | 'bien-dong';
 type FluctuationType = 'all' | 'tang' | 'giam' | 'rong';
 type CutoffMode = FluctuationCutoffMode;
 
@@ -163,7 +164,8 @@ export default function ReportDashboard() {
   const { isAdmin } = useAuth();
   const { selectedKtxScope, policy } = useOperations();
   const overdueDays = policy.tamTruOverdueDays;
-  const [activeTab, setActiveTab] = useState<ActiveTab>('tong-quan');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('toan-khu');
+  const [initialZoneParam, setInitialZoneParam] = useState<string | null>(null);
 
   // ── Tổng quan filters ──
   const [filters, setFilters] = useState<FilterState>(() => ({
@@ -299,8 +301,11 @@ export default function ReportDashboard() {
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const tabParam = new URLSearchParams(window.location.search).get('tab');
-      if (tabParam === 'bien-dong' || tabParam === 'tong-quan') {
+      const sp = new URLSearchParams(window.location.search);
+      const tabParam = sp.get('tab');
+      const ktxParam = sp.get('ktx');
+      if (ktxParam) setInitialZoneParam(ktxParam);
+      if (tabParam === 'bien-dong' || tabParam === 'tong-quan' || tabParam === 'toan-khu') {
         setActiveTab(tabParam);
         if (tabParam === 'bien-dong') setVisitedBienDong(true);
       }
@@ -1256,10 +1261,18 @@ export default function ReportDashboard() {
           value={activeTab}
           onChange={handleTabChange}
           tabs={[
+            { id: 'toan-khu', label: 'Toàn khu & Từng khu', icon: Building2 },
             { id: 'tong-quan', label: 'Tổng quan đa chiều', icon: BarChart2 },
             { id: 'bien-dong', label: 'Biến động vào / ra', icon: ArrowRightLeft },
           ]}
         />
+
+        {/* ══════════════════════════════════════════════════════════════════════ */}
+        {/* TAB 0: TOÀN KHU & TỪNG KHU                                            */}
+        {/* ══════════════════════════════════════════════════════════════════════ */}
+        {activeTab === 'toan-khu' && (
+          <MultiZoneAnalyticsTab initialZoneParam={initialZoneParam} />
+        )}
 
         {/* ══════════════════════════════════════════════════════════════════════ */}
         {/* TAB 1: TỔNG QUAN                                                      */}

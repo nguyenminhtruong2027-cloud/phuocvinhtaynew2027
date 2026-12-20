@@ -47,6 +47,17 @@ const LOCAL_KEY = 'ktx_workflow_proposals_v1';
 export const WORKFLOW_PROPOSALS_UPDATED_EVENT = 'ktx_workflow_proposals_updated';
 
 let _tableMissing: boolean | null = null;
+let _tableMissingCheckedAt = 0;
+const TABLE_MISSING_RETRY_MS = 60_000;
+
+function shouldTryTable(): boolean {
+  if (_tableMissing !== true) return true;
+  if (Date.now() - _tableMissingCheckedAt > TABLE_MISSING_RETRY_MS) {
+    _tableMissing = null;
+    return true;
+  }
+  return false;
+}
 
 function isMissingTableErr(err?: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -82,7 +93,7 @@ function writeLocal(list: WorkflowProposalRecord[]): void {
 }
 
 export async function fetchWorkflowProposals(): Promise<WorkflowProposalRecord[]> {
-  if (_tableMissing !== true) {
+  if (shouldTryTable()) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -97,7 +108,10 @@ export async function fetchWorkflowProposals(): Promise<WorkflowProposalRecord[]
         writeLocal(rows);
         return rows;
       }
-      if (isMissingTableErr(error)) _tableMissing = true;
+      if (isMissingTableErr(error)) {
+        _tableMissing = true;
+        _tableMissingCheckedAt = Date.now();
+      }
     } catch {
       // fallback
     }
@@ -129,7 +143,7 @@ export async function createWorkflowProposal(
     review_note: null,
   };
 
-  if (_tableMissing !== true) {
+  if (shouldTryTable()) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -164,8 +178,12 @@ export async function createWorkflowProposal(
         writeLocal([created, ...local.filter(p => p.id !== created.id)]);
         return created;
       }
-      if (isMissingTableErr(error)) _tableMissing = true;
-      else if (error) throw new Error(error.message);
+      if (isMissingTableErr(error)) {
+        _tableMissing = true;
+        _tableMissingCheckedAt = Date.now();
+      } else if (error) {
+        throw new Error(error.message);
+      }
     } catch (err) {
       if (_tableMissing !== true) throw err;
     }
@@ -274,6 +292,49 @@ export async function approveWorkflowProposal(
         proposal.target_room
       )} (Đề xuất: ${proposal.requested_by_name} | Duyệt: ${reviewerName})`,
     };
+  }
+
+  // Primary atomic path: single DB transaction for cross_block_transfer & bed_reclaim (prevents double-approve)
+  if (
+    (proposal.proposal_type === 'cross_block_transfer' || proposal.proposal_type === 'bed_reclaim') &&
+    /^[0-9a-f-]{36}$/i.test(proposal.id)
+  ) {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('approve_workflow_proposal_atomic', {
+      p_proposal_id: proposal.id,
+      p_reviewer_name: reviewerName,
+      p_review_note: reviewNote,
+    });
+    const isMissingRpc =
+      rpcErr &&
+      (rpcErr.code === 'PGRST202' ||
+        rpcErr.code === '42883' ||
+        String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
+    if (!isMissingRpc) {
+      if (rpcErr) {
+        return { ok: false, error: rpcErr.message || 'Không thể duyệt đề xuất.', auditSummary: '' };
+      }
+      const res = rpcData as { ok?: boolean; error?: string } | null;
+      if (!res || res.ok === false) {
+        return { ok: false, error: res?.error || 'Đề xuất đã được xử lý hoặc không hợp lệ.', auditSummary: '' };
+      }
+      const local = readLocal();
+      const updatedRec: WorkflowProposalRecord = {
+        ...proposal,
+        status: 'approved',
+        reviewed_by_name: reviewerName,
+        reviewed_at: new Date().toISOString(),
+        review_note: reviewNote,
+      };
+      writeLocal(local.map(p => (p.id === proposal.id ? updatedRec : p)));
+      return {
+        ok: true,
+        updated: updatedRec,
+        auditSummary:
+          proposal.proposal_type === 'cross_block_transfer'
+            ? `Duyệt chuyển liên dãy: ${proposal.worker_name} → ${proposal.target_day} · ${formatRoomDisplay(proposal.target_room)}${proposal.target_bed ? ` (G${proposal.target_bed})` : ''} (Đề xuất: ${proposal.requested_by_name} | Duyệt: ${reviewerName})`
+            : `Duyệt thu hồi giường trống: ${proposal.worker_name} tại ${proposal.source_day} · ${formatRoomDisplay(proposal.source_room)} G${proposal.source_bed || '—'} (Đề xuất: ${proposal.requested_by_name} | Duyệt: ${reviewerName})`,
+      };
+    }
   }
 
   if (proposal.proposal_type === 'cross_block_transfer') {

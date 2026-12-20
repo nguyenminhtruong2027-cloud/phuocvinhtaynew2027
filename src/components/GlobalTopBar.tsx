@@ -192,131 +192,89 @@ export default function GlobalTopBar() {
 
   const inlinePins = pinnedItems.slice(0, 2);
 
+  const combinedWorkBadge = totalActionInboxCount + (isTechnician ? 0 : scopedIntegrityAlertCount);
+
   return (
     <header
       aria-label="Thanh điều hướng nhanh toàn hệ thống"
       className="hidden lg:flex relative z-30 h-12 shrink-0 items-center justify-between gap-4 px-5 bg-side border-b border-bdr"
     >
-      {/* Zone 1: Contextual Breadcrumb + Global KTX Scope */}
-      <div className="flex items-center gap-3 min-w-0">
-        <nav aria-label="Vị trí hiện tại" className="flex items-center gap-1.5 text-xs min-w-0 whitespace-nowrap">
-          <span className="text-mu font-medium truncate">{routeMeta.group}</span>
-          <span className="text-ic" aria-hidden="true">/</span>
-          <span className="font-bold text-tx truncate">{routeMeta.title}</span>
-        </nav>
-
-        {!isTechnician && ktxOptions.length > 0 && (
-          <div className="relative flex items-center gap-2 shrink-0 pl-3 border-l border-bdr">
-            <div className="relative flex items-center">
-              {activeZoneAccent ? (
-                <span
-                  aria-hidden="true"
-                  className={`w-2 h-2 rounded-full absolute left-2.5 pointer-events-none ${activeZoneAccent.dotClass}`}
-                />
-              ) : (
-                <Building2 size={13} className="text-lnk absolute left-2.5 pointer-events-none" />
-              )}
-              {isSingleCampusLocked ? (
-                <span
-                  title={`Tài khoản được phân quyền chuyên trách tại ${ktxOptions[0]}`}
-                  className={`pl-6 pr-3 py-1 rounded-lg bg-surf border text-xs font-semibold text-tx max-w-[230px] truncate ${
+      {/* Zone 1: Single Clean KTX Scope Switcher + Compact Route Context */}
+      <div className="flex items-center gap-3 min-w-0 shrink-0">
+        {!isTechnician && ktxOptions.length > 0 ? (
+          <div className="relative flex items-center shrink-0">
+            {activeZoneAccent ? (
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full absolute left-2.5 pointer-events-none ${activeZoneAccent.dotClass}`}
+              />
+            ) : (
+              <Building2 size={13} className="text-lnk absolute left-2.5 pointer-events-none" />
+            )}
+            {isSingleCampusLocked ? (
+              <span
+                title={`Tài khoản được phân quyền chuyên trách tại ${ktxOptions[0]}`}
+                className={`pl-6 pr-3 py-1.5 rounded-lg bg-surf border text-xs font-semibold text-tx max-w-[220px] truncate ${
+                  activeZoneAccent ? activeZoneAccent.borderClass : 'border-bdr2'
+                }`}
+              >
+                [{resolveKtxZoneMeta(ktxOptions[0], ktxZones).code}] {ktxOptions[0]}
+              </span>
+            ) : (
+              <>
+                <select
+                  value={effectiveScope}
+                  onChange={e => setSelectedKtxScope(e.target.value)}
+                  aria-label="Phạm vi KTX toàn hệ thống"
+                  className={`pl-6 pr-7 py-1.5 rounded-lg bg-surf hover:bg-act border text-xs font-semibold text-tx appearance-none cursor-pointer focus:outline-none focus:border-pri2 transition-colors max-w-[230px] truncate ${
                     activeZoneAccent ? activeZoneAccent.borderClass : 'border-bdr2'
                   }`}
                 >
-                  [{resolveKtxZoneMeta(ktxOptions[0], ktxZones).code}] {ktxOptions[0]}
-                </span>
-              ) : (
-                <>
-                  <select
-                    value={effectiveScope}
-                    onChange={e => setSelectedKtxScope(e.target.value)}
-                    aria-label="Phạm vi KTX toàn hệ thống"
-                    className={`pl-6 pr-7 py-1 rounded-lg bg-surf hover:bg-act border text-xs font-semibold text-tx appearance-none cursor-pointer focus:outline-none focus:border-pri2 transition-colors max-w-[235px] truncate ${
-                      activeZoneAccent ? activeZoneAccent.borderClass : 'border-bdr2'
-                    }`}
-                  >
-                    {ktxOptions.length > 1 && (
-                      <option value="all">Tất cả KTX ({ktxOptions.length} khu)</option>
-                    )}
-                    {ktxOptions.map(k => {
-                      const meta = resolveKtxZoneMeta(k, ktxZones);
-                      return (
-                        <option key={k} value={k}>
-                          [{meta.code}] {k}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  <ChevronDown size={13} className="text-mu absolute right-2 pointer-events-none" />
-                </>
-              )}
-            </div>
-            {effectiveScope === 'all' && ktxOptions.length > 1 && (
-              <span className="hidden xl:inline text-[11px] font-medium text-mu whitespace-nowrap">
-                Hợp nhất · <strong className="font-mono tabular-nums text-tx">{ktxOptions.length}</strong> khu
-              </span>
+                  {ktxOptions.length > 1 && (
+                    <option value="all">Tất cả KTX ({ktxOptions.length} khu)</option>
+                  )}
+                  {ktxOptions.map(k => {
+                    const meta = resolveKtxZoneMeta(k, ktxZones);
+                    return (
+                      <option key={k} value={k}>
+                        [{meta.code}] {k}
+                      </option>
+                    );
+                  })}
+                </select>
+                <ChevronDown size={13} className="text-mu absolute right-2 pointer-events-none" />
+              </>
             )}
           </div>
+        ) : (
+          <span className="font-bold text-xs text-tx truncate">{routeMeta.title}</span>
         )}
+        <span className="hidden 2xl:inline text-xs font-medium text-mu whitespace-nowrap pl-3 border-l border-bdr truncate">
+          {routeMeta.title}
+        </span>
       </div>
 
-      {/* Zone 2: Prominent Global Search Trigger (Ctrl + K) */}
+      {/* Zone 2: Wide, Untruncated Global Search Trigger (Ctrl + K) */}
       <button
         type="button"
         onClick={openCommandPalette}
-        className="flex-1 max-w-md flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-page/75 hover:bg-act border border-bdr2 text-xs text-mu hover:text-tx transition-colors cursor-pointer min-w-0"
+        className="flex-1 max-w-lg flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-page/75 hover:bg-act border border-bdr2 text-xs text-mu hover:text-tx transition-colors cursor-pointer min-w-0"
         title="Tìm kiếm toàn hệ thống (Ctrl + K)"
       >
         <Search size={14} className="text-lnk shrink-0" />
         <span className="flex-1 text-left truncate">
           {isTechnician
             ? 'Tìm phòng KTX, phiếu bảo trì, bản đồ 3D...'
-            : 'Tìm công nhân, phòng 360°, 274 Quy định NBC...'}
+            : 'Tìm công nhân, phòng, đơn vị, quy định...'}
         </span>
         <kbd className="px-1.5 py-0.5 rounded bg-act border border-bdr text-[10px] font-mono font-semibold text-ic shrink-0">
           Ctrl K
         </kbd>
       </button>
 
-      {/* Zone 3: Multitasking Pin Dock + Notification Center + Primary Quick-Action Menu */}
+      {/* Zone 3 & 4: Unified Work Center + Subtle Presence + Primary Quick-Action */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* Inline Pinned Shortcuts on Ultra-Wide Screens */}
-        {inlinePins.length > 0 && (
-          <div className="hidden 2xl:flex items-center gap-1.5 pr-1 border-r border-bdr">
-            {inlinePins.map(item => (
-              <div
-                key={item.key}
-                className="group inline-flex items-center rounded-lg border border-bdr2 bg-surf hover:bg-act transition-colors max-w-[138px]"
-              >
-                <button
-                  type="button"
-                  onClick={() => openItem360(item)}
-                  title={`${item.label}${item.sublabel ? ` — ${item.sublabel}` : ''}`}
-                  className="inline-flex items-center gap-1.5 pl-2 pr-1 py-1 text-[11px] font-semibold text-tx truncate cursor-pointer"
-                >
-                  {item.type === 'room' ? (
-                    <DoorOpen size={12} className="text-ok shrink-0" />
-                  ) : item.type === 'unit' ? (
-                    <Briefcase size={12} className="text-wn shrink-0" />
-                  ) : (
-                    <User size={12} className="text-lnk shrink-0" />
-                  )}
-                  <span className="truncate">{item.label}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => unpinByKey(item.key)}
-                  aria-label={`Bỏ ghim ${item.label}`}
-                  className="p-1 text-ic hover:text-dgr transition-colors cursor-pointer shrink-0"
-                >
-                  <X size={11} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Live Online Teammates Presence Strip */}
+        {/* Live Online Teammates Presence Strip (only when peers online) */}
         {onlineTeammates.length > 0 && (
           <div ref={presenceRef} className="relative">
             <button
@@ -328,7 +286,7 @@ export default function GlobalTopBar() {
               }}
               aria-expanded={presenceOpen}
               title={`${onlineTeammates.length} đồng đội đang trực tuyến`}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <span className="flex -space-x-1.5">
                 {onlineTeammates.slice(0, 3).map(peer => {
@@ -392,7 +350,106 @@ export default function GlobalTopBar() {
           </div>
         )}
 
-        {/* Unified Action Inbox Trigger */}
+        {/* Auto-hidden Pin Dock: Only appears when operator has actively pinned items */}
+        {(pinnedItems.length > 0 || dockOpen) && (
+          <div ref={dockRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setQuickOpen(false);
+                setPresenceOpen(false);
+                setDockOpen(v => !v);
+              }}
+              aria-expanded={dockOpen}
+              title="Hồ sơ đang ghim & Vừa xem gần đây"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-pri2/40 bg-surf hover:bg-act text-xs font-semibold text-tx transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Pin size={13} className="text-lnk" />
+              <span className="font-mono tabular-nums text-[11px] font-bold text-lnk">
+                {pinnedItems.length}
+              </span>
+            </button>
+
+            {dockOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-80 rounded-xl border border-bdr2 bg-surf shadow-xl z-50 overflow-hidden">
+                <div className="p-2.5 border-b border-bdr">
+                  <div className="flex items-center justify-between px-1.5 mb-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-mu">
+                      <Pin size={11} className="text-lnk" />
+                      Đang ghim ({pinnedItems.length}/6)
+                    </span>
+                    <span className="text-[10px] text-ic">Bấm để mở 360°</span>
+                  </div>
+                  {pinnedItems.length === 0 ? (
+                    <p className="px-2 py-3 text-xs text-mu text-center">Chưa ghim hồ sơ nào.</p>
+                  ) : (
+                    <div className="space-y-1 max-h-44 overflow-y-auto scrollbar-thin">
+                      {pinnedItems.map(item => (
+                        <div key={item.key} className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-act transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDockOpen(false);
+                              openItem360(item);
+                            }}
+                            className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-bdr ${item.type === 'room' ? 'bg-ok/10 text-ok' : item.type === 'unit' ? 'bg-wn/10 text-wn' : 'bg-pri/10 text-lnk'}`}>
+                              {item.type === 'room' ? <DoorOpen size={13} /> : item.type === 'unit' ? <Briefcase size={13} /> : <User size={13} />}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-tx truncate">{item.label}</p>
+                              {item.sublabel && <p className="text-[11px] text-mu truncate">{item.sublabel}</p>}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => unpinByKey(item.key)}
+                            title="Bỏ ghim"
+                            className="p-1 rounded-md text-ic hover:text-dgr hover:bg-surf transition-colors cursor-pointer shrink-0"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {recentItems.length > 0 && (
+                  <div className="p-2.5 bg-act/30">
+                    <div className="flex items-center justify-between px-1.5 mb-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-mu">
+                        <Clock size={11} className="text-ic" />
+                        Vừa xem ({recentItems.length})
+                      </span>
+                      <button type="button" onClick={clearRecent} className="inline-flex items-center gap-1 text-[10px] font-semibold text-mu hover:text-dgr cursor-pointer">
+                        <Trash2 size={10} /> Xóa
+                      </button>
+                    </div>
+                    <div className="space-y-0.5 max-h-40 overflow-y-auto scrollbar-thin">
+                      {recentItems.map(item => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => {
+                            setDockOpen(false);
+                            openItem360(item);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-surf text-left cursor-pointer"
+                        >
+                          {item.type === 'room' ? <DoorOpen size={13} className="text-ok shrink-0" /> : item.type === 'unit' ? <Briefcase size={13} className="text-wn shrink-0" /> : <User size={13} className="text-lnk shrink-0" />}
+                          <span className="text-xs font-medium text-tx truncate">{item.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Single Unified "Việc cần làm" Center */}
         <button
           type="button"
           onClick={() => {
@@ -401,217 +458,42 @@ export default function GlobalTopBar() {
             setPresenceOpen(false);
             openActionInbox();
           }}
-          title="Hộp thư công việc thống nhất (Duyệt đề xuất, QR, Bảo trì khẩn, Kỷ luật, Bàn giao ca)"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            totalActionInboxCount > 0
-              ? 'bg-surf border-pri2/50 text-tx hover:bg-act'
-              : 'bg-surf border-bdr2 text-mu hover:text-tx hover:bg-act'
+          title="Việc cần làm (Đề xuất, QR chờ, Bảo trì khẩn, Giao ca & Cảnh báo dữ liệu)"
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            scopedIntegrityAlertCount > 0 && !isTechnician
+              ? 'bg-surf border-wn/50 text-wn hover:bg-act'
+              : totalActionInboxCount > 0
+                ? 'bg-surf border-pri2/50 text-tx hover:bg-act'
+                : 'bg-surf border-bdr2 text-mu hover:text-tx hover:bg-act'
           }`}
         >
-          <Inbox size={13} className={totalActionInboxCount > 0 ? 'text-lnk' : 'text-mu'} />
-          <span className="hidden xl:inline">Hộp việc</span>
-          {totalActionInboxCount > 0 && (
-            <span className="font-mono tabular-nums text-[11px] font-extrabold text-lnk">
-              {totalActionInboxCount}
+          <Inbox size={14} className={scopedIntegrityAlertCount > 0 && !isTechnician ? 'text-wn' : totalActionInboxCount > 0 ? 'text-lnk' : 'text-mu'} />
+          <span>Việc cần làm</span>
+          {combinedWorkBadge > 0 && (
+            <span className={`font-mono tabular-nums text-[11px] font-extrabold px-1.5 rounded-md ${
+              scopedIntegrityAlertCount > 0 && !isTechnician ? 'tint-wn text-wn' : 'bg-pri/15 text-lnk'
+            }`}>
+              {combinedWorkBadge}
             </span>
           )}
         </button>
 
-        {/* 1-Click System Integrity Scanner Trigger */}
-        {!isTechnician && (
-          <button
-            type="button"
-            onClick={() => {
-              setDockOpen(false);
-              setQuickOpen(false);
-              setPresenceOpen(false);
-              openIntegrityCenter();
-            }}
-            title="Quét & Tự sửa lệch dữ liệu 1 chạm (Giường, Công nhân, Địa chỉ 2025)"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              scopedIntegrityAlertCount > 0
-                ? 'bg-surf border-wn/45 text-wn hover:bg-act'
-                : 'bg-surf border-bdr2 text-mu hover:text-tx hover:bg-act'
-            }`}
-          >
-            <ShieldCheck
-              size={13}
-              className={scopedIntegrityAlertCount > 0 ? 'text-wn' : 'text-ok'}
-            />
-            <span className="hidden 2xl:inline">Kiểm dữ liệu</span>
-            {scopedIntegrityAlertCount > 0 && (
-              <span className="font-mono tabular-nums text-[11px] font-extrabold text-wn">
-                {scopedIntegrityAlertCount}
-              </span>
-            )}
-          </button>
-        )}
-
-        {/* Multitasking Dock Popover Trigger (Pinned + Recent) */}
-        <div ref={dockRef} className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setQuickOpen(false);
-              setDockOpen(v => !v);
-            }}
-            aria-expanded={dockOpen}
-            title="Khay ghim & Vừa xem gần đây (đa nhiệm 360°)"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              dockOpen || pinnedItems.length > 0
-                ? 'bg-surf border-pri2/40 text-tx hover:bg-act'
-                : 'bg-surf border-bdr2 text-mu hover:text-tx hover:bg-act'
-            }`}
-          >
-            <Pin size={13} className={pinnedItems.length > 0 ? 'text-lnk' : 'text-mu'} />
-            <span className="hidden xl:inline">Đang ghim</span>
-            <span
-              className={`font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded ${
-                pinnedItems.length > 0 ? 'bg-pri/15 text-lnk font-bold' : 'bg-act text-mu'
-              }`}
-            >
-              {pinnedItems.length}
-            </span>
-          </button>
-
-          {dockOpen && (
-            <div className="absolute right-0 top-full mt-1.5 w-80 rounded-xl border border-bdr2 bg-surf shadow-xl z-50 overflow-hidden">
-              {/* Pinned Section */}
-              <div className="p-2.5 border-b border-bdr">
-                <div className="flex items-center justify-between px-1.5 mb-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-mu">
-                    <Pin size={11} className="text-lnk" />
-                    Đang ghim ({pinnedItems.length}/6)
-                  </span>
-                  <span className="text-[10px] text-ic">Bấm để mở 360°</span>
-                </div>
-                {pinnedItems.length === 0 ? (
-                  <p className="px-2 py-3 text-xs text-mu text-center">
-                    Chưa ghim hồ sơ nào. Bấm nút <span className="font-semibold text-tx">Ghim</span> trong ngăn kéo 360° để giữ lại khi chuyển trang.
-                  </p>
-                ) : (
-                  <div className="space-y-1 max-h-44 overflow-y-auto scrollbar-thin">
-                    {pinnedItems.map(item => (
-                      <div
-                        key={item.key}
-                        className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-act transition-colors group"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDockOpen(false);
-                            openItem360(item);
-                          }}
-                          className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
-                        >
-                          <span
-                            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-bdr ${
-                              item.type === 'room'
-                                ? 'bg-ok/10 text-ok'
-                                : item.type === 'unit'
-                                ? 'bg-wn/10 text-wn'
-                                : 'bg-pri/10 text-lnk'
-                            }`}
-                          >
-                            {item.type === 'room' ? (
-                              <DoorOpen size={13} />
-                            ) : item.type === 'unit' ? (
-                              <Briefcase size={13} />
-                            ) : (
-                              <User size={13} />
-                            )}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-semibold text-tx truncate">{item.label}</p>
-                            {item.sublabel && (
-                              <p className="text-[11px] text-mu truncate">{item.sublabel}</p>
-                            )}
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => unpinByKey(item.key)}
-                          title="Bỏ ghim"
-                          className="p-1 rounded-md text-ic hover:text-dgr hover:bg-surf transition-colors cursor-pointer shrink-0"
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Recent Section */}
-              <div className="p-2.5 bg-act/30">
-                <div className="flex items-center justify-between px-1.5 mb-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-mu">
-                    <Clock size={11} className="text-ic" />
-                    Vừa xem gần đây ({recentItems.length})
-                  </span>
-                  {recentItems.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearRecent}
-                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-mu hover:text-dgr transition-colors cursor-pointer"
-                    >
-                      <Trash2 size={10} />
-                      Xóa
-                    </button>
-                  )}
-                </div>
-                {recentItems.length === 0 ? (
-                  <p className="px-2 py-2.5 text-xs text-mu text-center">
-                    Lịch sử phòng &amp; công nhân bạn mở xem sẽ tự lưu tại đây.
-                  </p>
-                ) : (
-                  <div className="space-y-0.5 max-h-48 overflow-y-auto scrollbar-thin">
-                    {recentItems.map(item => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => {
-                          setDockOpen(false);
-                          openItem360(item);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-surf text-left transition-colors cursor-pointer"
-                      >
-                        {item.type === 'room' ? (
-                          <DoorOpen size={13} className="text-ok shrink-0" />
-                        ) : item.type === 'unit' ? (
-                          <Briefcase size={13} className="text-wn shrink-0" />
-                        ) : (
-                          <User size={13} className="text-lnk shrink-0" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-medium text-tx truncate">{item.label}</p>
-                          {item.sublabel && (
-                            <p className="text-[10px] text-mu truncate">{item.sublabel}</p>
-                          )}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
         <NotificationCenter compact />
 
+        {/* Clean Primary Quick-Action Menu */}
         <div ref={quickRef} className="relative">
           <button
             type="button"
             onClick={() => {
               setDockOpen(false);
+              setPresenceOpen(false);
               setQuickOpen(v => !v);
             }}
             aria-expanded={quickOpen}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pri hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus size={14} strokeWidth={2.5} />
-            <span>Thao tác nhanh</span>
+            <span>Tạo nhanh</span>
             <ChevronDown size={13} className={`transition-transform ${quickOpen ? 'rotate-180' : ''}`} />
           </button>
 
@@ -650,7 +532,7 @@ export default function GlobalTopBar() {
                     className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                   >
                     <UserMinus size={14} className="text-wn shrink-0" />
-                    <span>Check-out &amp; Đối soát hàng loạt</span>
+                    <span>Check-out hàng loạt</span>
                   </button>
                   <button
                     type="button"
@@ -663,16 +545,36 @@ export default function GlobalTopBar() {
                     <ClipboardCheck size={14} className="text-ok shrink-0" />
                     <span>Đi kiểm phòng hành lang</span>
                   </button>
+                  <div className="my-1 border-t border-bdr" />
                   <button
                     type="button"
                     onClick={() => {
                       setQuickOpen(false);
                       openIntegrityCenter();
                     }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
                   >
-                    <ShieldCheck size={14} className="text-lnk shrink-0" />
-                    <span>Quét &amp; Tự sửa lệch dữ liệu 1 chạm</span>
+                    <span className="inline-flex items-center gap-2.5">
+                      <ShieldCheck size={14} className={scopedIntegrityAlertCount > 0 ? 'text-wn' : 'text-ok'} />
+                      <span>Kiểm tra &amp; Sửa lệch dữ liệu</span>
+                    </span>
+                    {scopedIntegrityAlertCount > 0 && (
+                      <span className="font-mono text-[11px] font-bold text-wn">{scopedIntegrityAlertCount}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickOpen(false);
+                      setDockOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Pin size={14} className="text-lnk" />
+                      <span>Khay ghim &amp; Vừa xem</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-mu">{pinnedItems.length}</span>
                   </button>
                   <div className="my-1 border-t border-bdr" />
                 </>
@@ -686,7 +588,7 @@ export default function GlobalTopBar() {
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
               >
                 <Wrench size={14} className="text-wn shrink-0" />
-                <span>Tạo / Xử lý phiếu bảo trì CSVC</span>
+                <span>Tạo / Xử lý phiếu bảo trì</span>
               </button>
             </div>
           )}

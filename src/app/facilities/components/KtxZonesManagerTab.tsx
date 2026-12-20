@@ -4,13 +4,17 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowRightLeft,
+  BarChart3,
   Box,
   Building2,
   Check,
+  CheckCircle2,
   GitMerge,
   Loader2,
   MapPin,
+  MoreHorizontal,
   Pencil,
   Plus,
   PlusSquare,
@@ -21,6 +25,7 @@ import {
   Tag,
   Trash2,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -61,7 +66,7 @@ export default function KtxZonesManagerTab() {
   const router = useRouter();
   const { currentUser, isAdmin } = useAuth();
   const { workers, refreshWorkers } = useWorkers();
-  const { selectedKtxScope, setSelectedKtxScope } = useOperations();
+  const { selectedKtxScope, setSelectedKtxScope, allActiveTickets } = useOperations();
   const { addLog } = useAudit();
   const { zones, loading: zonesLoading, refresh: refreshZones } = useKtxZones();
 
@@ -69,6 +74,7 @@ export default function KtxZonesManagerTab() {
   const [facLoading, setFacLoading] = useState(true);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [expandingZone, setExpandingZone] = useState<KtxZoneRecord | null>(null);
+  const [openMenuZone, setOpenMenuZone] = useState<string | null>(null);
 
   // Edit / Rename / Merge / Delete modal state
   const [editingZone, setEditingZone] = useState<KtxZoneRecord | null>(null);
@@ -110,6 +116,20 @@ export default function KtxZonesManagerTab() {
     void loadFacilities(false);
   }, [loadFacilities]);
 
+  useEffect(() => {
+    if (!openMenuZone) return;
+    const handleClickOutside = () => setOpenMenuZone(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuZone(null);
+    };
+    window.addEventListener('click', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('click', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuZone]);
+
   const campusCards = useMemo(() => {
     const names = new Set<string>();
     zones.forEach(z => {
@@ -124,7 +144,14 @@ export default function KtxZonesManagerTab() {
 
     const facByKtx = new Map<
       string,
-      { days: Set<string>; accRooms: number; funcRooms: number; capacity: number; maxFloor: number }
+      {
+        days: Set<string>;
+        accRooms: number;
+        funcRooms: number;
+        capacity: number;
+        maxFloor: number;
+        lockedRooms: number;
+      }
     >();
     facilities.forEach(f => {
       if (f.is_visible === false) return;
@@ -136,6 +163,7 @@ export default function KtxZonesManagerTab() {
         funcRooms: 0,
         capacity: 0,
         maxFloor: 1,
+        lockedRooms: 0,
       };
       if (f.day) entry.days.add(f.day.trim());
       if ((f.room_type || 'accommodation') === 'functional') {
@@ -143,6 +171,10 @@ export default function KtxZonesManagerTab() {
       } else {
         entry.accRooms++;
         entry.capacity += Number(f.giuong || f.suc_chua || 0);
+      }
+      const rawStatus = String(f.trang_thai || f.status || '').toLowerCase();
+      if (f.is_locked === true || rawStatus === 'locked' || rawStatus === 'maintenance' || rawStatus === 'khoa') {
+        entry.lockedRooms++;
       }
       const fl = inferFloorNumberFromRoom(f.phong_khu_vuc);
       if (fl > entry.maxFloor) entry.maxFloor = fl;
@@ -157,6 +189,17 @@ export default function KtxZonesManagerTab() {
       workersByKtx.set(k, (workersByKtx.get(k) || 0) + 1);
     });
 
+    const ticketsByKtx = new Map<string, { open: number; urgent: number }>();
+    allActiveTickets.forEach(t => {
+      if (t.status === 'resolved') return;
+      const k = (t.ktx || '').trim();
+      if (!k) return;
+      const entry = ticketsByKtx.get(k) || { open: 0, urgent: 0 };
+      entry.open++;
+      if (t.priority === 'urgent') entry.urgent++;
+      ticketsByKtx.set(k, entry);
+    });
+
     return Array.from(names)
       .sort(compareKtxNames)
       .map(name => {
@@ -167,8 +210,10 @@ export default function KtxZonesManagerTab() {
           funcRooms: 0,
           capacity: 0,
           maxFloor: 1,
+          lockedRooms: 0,
         };
         const activeWorkers = workersByKtx.get(name) || 0;
+        const ticketStats = ticketsByKtx.get(name) || { open: 0, urgent: 0 };
         const vacant = Math.max(0, fStats.capacity - activeWorkers);
         const fillPct =
           fStats.capacity > 0 ? Math.min(100, Math.round((activeWorkers / fStats.capacity) * 100)) : 0;
@@ -184,10 +229,13 @@ export default function KtxZonesManagerTab() {
           vacant,
           fillPct,
           maxFloor: fStats.maxFloor,
+          lockedRooms: fStats.lockedRooms,
+          openTickets: ticketStats.open,
+          urgentTickets: ticketStats.urgent,
           isVincons: isVinconsZone(name, zones),
         };
       });
-  }, [zones, facilities, workers]);
+  }, [zones, facilities, workers, allActiveTickets]);
 
   const openEditModal = useCallback(
     (meta: KtxZoneRecord, initialTab: EditModalTab = 'info') => {
@@ -495,15 +543,18 @@ export default function KtxZonesManagerTab() {
                 ? `3D Tự động (${card.maxFloor} tầng)`
                 : '3D Tự động đa khu';
 
+            const menuOpen = openMenuZone === meta.name;
+            const hasHotSignal = card.openTickets > 0 || card.lockedRooms > 0;
+
             return (
               <div
                 key={meta.name}
-                className={`rounded-2xl bg-surf border border-bdr2 p-5 flex flex-col justify-between gap-4 hover:border-pri2/50 transition-colors ${
+                className={`rounded-2xl bg-surf border border-bdr2 p-5 flex flex-col justify-between gap-4 hover:border-pri2/50 transition-colors relative ${
                   meta.status === 'archived' ? 'opacity-75' : ''
                 }`}
               >
                 <div className="space-y-3">
-                  {/* Top Title + Actions */}
+                  {/* Top Title + Clean Overflow Menu */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -517,56 +568,105 @@ export default function KtxZonesManagerTab() {
                         <h3 className="text-base font-extrabold text-tx truncate">{meta.name}</h3>
                       </div>
                       {meta.address ? (
-                        <p className="text-xs text-mu mt-1 flex items-start gap-1">
-                          <MapPin size={12} className="shrink-0 mt-0.5 text-ic" />
-                          <span className="line-clamp-2">{meta.address}</span>
+                        <p className="text-xs text-mu mt-1 flex items-center gap-1 min-w-0">
+                          <MapPin size={12} className="shrink-0 text-ic" />
+                          <span className="truncate">{meta.address}</span>
                         </p>
                       ) : (
                         <p className="text-xs text-mu/70 italic mt-1">Chưa cập nhật địa chỉ khu</p>
                       )}
                     </div>
 
-                    {isAdmin && (
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setExpandingZone(meta)}
-                          className="p-1.5 rounded-lg text-mu hover:text-pri2 hover:bg-act cursor-pointer"
-                          title="Mở rộng thêm dãy / phòng hàng loạt"
-                          aria-label={`Mở rộng phòng cho ${meta.name}`}
-                        >
-                          <PlusSquare size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(meta, 'info')}
-                          className="p-1.5 rounded-lg text-mu hover:text-tx hover:bg-act cursor-pointer"
-                          title="Chỉnh sửa, đổi tên hoặc gộp khu"
-                          aria-label={`Chỉnh sửa ${meta.name}`}
-                        >
-                          <Pencil size={14} />
-                        </button>
-                        {!card.isVincons && (
+                    <div className="relative shrink-0" onClick={e => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => setOpenMenuZone(menuOpen ? null : meta.name)}
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                          menuOpen
+                            ? 'bg-act border-pri2 text-tx'
+                            : 'border-transparent text-mu hover:text-tx hover:bg-act'
+                        }`}
+                        title="Tác vụ khác cho khu KTX"
+                        aria-label={`Tác vụ khác cho ${meta.name}`}
+                        aria-expanded={menuOpen}
+                      >
+                        <MoreHorizontal size={16} />
+                      </button>
+
+                      {menuOpen && (
+                        <div className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-surf border border-bdr2 shadow-xl py-1.5 z-30 text-xs">
                           <button
                             type="button"
-                            onClick={() => openEditModal(meta, 'delete')}
-                            className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                              card.activeWorkers === 0
-                                ? 'text-mu hover:text-dgr hover:bg-dgrbg/40'
-                                : 'text-mu/45 hover:text-wn hover:bg-act'
-                            }`}
-                            title={
-                              card.activeWorkers === 0
-                                ? `Xóa an toàn khu ${meta.name} (0 công nhân — xem trước dữ liệu bị dọn)`
-                                : `Đang có ${card.activeWorkers} công nhân lưu trú — bấm để xem điều kiện xóa hoặc lưu trữ`
-                            }
-                            aria-label={`Xóa khu ${meta.name}`}
+                            onClick={() => {
+                              setOpenMenuZone(null);
+                              setSelectedKtxScope(meta.name);
+                              router.push(`/ktx-3d?ktx=${encodeURIComponent(meta.name)}`);
+                            }}
+                            className="w-full px-3 py-2 flex items-center gap-2 text-left text-tx hover:bg-act cursor-pointer"
                           >
-                            <Trash2 size={14} />
+                            <Box size={14} className="text-ok shrink-0" />
+                            <span>Bản đồ 3D khu này</span>
                           </button>
-                        )}
-                      </div>
-                    )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenMenuZone(null);
+                              setSelectedKtxScope(meta.name);
+                              router.push(`/qr-portal?ktx=${encodeURIComponent(meta.name)}`);
+                            }}
+                            className="w-full px-3 py-2 flex items-center gap-2 text-left text-tx hover:bg-act cursor-pointer"
+                          >
+                            <QrCode size={14} className="text-wn shrink-0" />
+                            <span>Bộ mã QR khu này</span>
+                          </button>
+
+                          {isAdmin && (
+                            <>
+                              <div className="my-1 border-t border-bdr" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuZone(null);
+                                  setExpandingZone(meta);
+                                }}
+                                className="w-full px-3 py-2 flex items-center gap-2 text-left text-tx hover:bg-act cursor-pointer"
+                              >
+                                <PlusSquare size={14} className="text-pri2 shrink-0" />
+                                <span>Mở rộng dãy / phòng</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuZone(null);
+                                  openEditModal(meta, 'info');
+                                }}
+                                className="w-full px-3 py-2 flex items-center gap-2 text-left text-tx hover:bg-act cursor-pointer"
+                              >
+                                <Pencil size={14} className="text-lnk shrink-0" />
+                                <span>Sửa, đổi tên / gộp khu</span>
+                              </button>
+                              {!card.isVincons && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuZone(null);
+                                    openEditModal(meta, 'delete');
+                                  }}
+                                  className={`w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-dgrbg/40 cursor-pointer ${
+                                    card.activeWorkers === 0 ? 'text-dgr' : 'text-wn'
+                                  }`}
+                                >
+                                  <Trash2 size={14} className="shrink-0" />
+                                  <span>
+                                    {card.activeWorkers === 0 ? 'Xóa an toàn khu' : 'Điều kiện xóa / Lưu trữ'}
+                                  </span>
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Clean Metadata Line (Zero-Pill Discipline) */}
@@ -632,42 +732,56 @@ export default function KtxZonesManagerTab() {
                       />
                     </div>
                   </div>
+
+                  {/* Live Hot-Signal Strip */}
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] pt-0.5">
+                    {hasHotSignal ? (
+                      <div className="flex items-center gap-1.5 text-wn font-semibold truncate">
+                        <Wrench
+                          size={12}
+                          className={card.urgentTickets > 0 ? 'text-dgr shrink-0' : 'text-wn shrink-0'}
+                        />
+                        <span className={card.urgentTickets > 0 ? 'text-dgr truncate' : 'truncate'}>
+                          {card.openTickets > 0
+                            ? `${card.openTickets} sự cố mở${card.urgentTickets > 0 ? ` (${card.urgentTickets} khẩn)` : ''}`
+                            : ''}
+                          {card.openTickets > 0 && card.lockedRooms > 0 ? ' · ' : ''}
+                          {card.lockedRooms > 0 ? `${card.lockedRooms} phòng khóa` : ''}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-ok font-medium">
+                        <CheckCircle2 size={12} className="shrink-0" />
+                        <span>Ổn định · Không có sự cố mở</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* Quick Actions */}
-                <div className="pt-3 border-t border-bdr grid grid-cols-3 gap-2">
+                {/* Simplified Primary + Analytics Footer */}
+                <div className="pt-3 border-t border-bdr flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedKtxScope(meta.name);
+                      router.push(`/report-dashboard?tab=toan-khu&ktx=${encodeURIComponent(meta.name)}`);
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-page hover:bg-act border border-bdr text-xs font-bold text-tx cursor-pointer transition-colors"
+                  >
+                    <BarChart3 size={13} className="text-lnk shrink-0" />
+                    <span>Thống kê</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedKtxScope(meta.name);
                       router.push('/facilities?tab=facilities');
                     }}
-                    className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-page hover:bg-act border border-bdr text-[11px] font-bold text-tx cursor-pointer"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-pri hover:bg-pri2 text-white text-xs font-bold cursor-pointer transition-colors"
                   >
-                    <Users size={13} className="text-lnk" />
+                    <Users size={13} className="shrink-0" />
                     <span>Vào khu</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedKtxScope(meta.name);
-                      router.push(`/ktx-3d?ktx=${encodeURIComponent(meta.name)}`);
-                    }}
-                    className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-page hover:bg-act border border-bdr text-[11px] font-bold text-tx cursor-pointer"
-                  >
-                    <Box size={13} className="text-ok" />
-                    <span>Bản đồ 3D</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedKtxScope(meta.name);
-                      router.push(`/qr-portal?ktx=${encodeURIComponent(meta.name)}`);
-                    }}
-                    className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-page hover:bg-act border border-bdr text-[11px] font-bold text-tx cursor-pointer"
-                  >
-                    <QrCode size={13} className="text-wn" />
-                    <span>Bộ mã QR</span>
+                    <ArrowRight size={13} className="shrink-0" />
                   </button>
                 </div>
               </div>

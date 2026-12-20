@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { analyzeVietnameseAddress, VN_PROVINCES_34 } from '@/lib/vnAddress2025';
+import { createClient as createServerSupabase } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 
@@ -24,6 +25,46 @@ export interface ResolvedAddressItem {
 
 const MAX_BATCH_SIZE = 15;
 const MAX_ADDRESS_LENGTH = 320;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQ = 20;
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 300;
+
+const _rateBuckets = new Map<string, number[]>();
+const _addressCache = new Map<string, { at: number; result: ResolvedAddressItem }>();
+
+function checkRateLimit(key: string): boolean {
+  const now = Date.now();
+  const prev = _rateBuckets.get(key) || [];
+  const active = prev.filter(ts => now - ts < RATE_LIMIT_WINDOW_MS);
+  if (active.length >= RATE_LIMIT_MAX_REQ) {
+    _rateBuckets.set(key, active);
+    return false;
+  }
+  active.push(now);
+  _rateBuckets.set(key, active);
+  return true;
+}
+
+function getCachedAddress(addr: string): ResolvedAddressItem | null {
+  const key = addr.trim().toLowerCase();
+  const hit = _addressCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > CACHE_TTL_MS) {
+    _addressCache.delete(key);
+    return null;
+  }
+  return hit.result;
+}
+
+function setCachedAddress(addr: string, result: ResolvedAddressItem): void {
+  const key = addr.trim().toLowerCase();
+  if (_addressCache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = _addressCache.keys().next().value;
+    if (oldestKey) _addressCache.delete(oldestKey);
+  }
+  _addressCache.set(key, { at: Date.now(), result });
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -68,6 +109,24 @@ function normalizeConfidence(val: unknown): 'high' | 'medium' | 'low' {
 
 export async function POST(req: NextRequest) {
   try {
+    // ── Auth gate: require valid Supabase user session ──
+    const supabase = await createServerSupabase();
+    const { data: authData, error: authErr } = await supabase.auth.getUser();
+    const userId = authData?.user?.id;
+    if (authErr || !userId) {
+      return NextResponse.json(
+        { ok: false, code: 'UNAUTHORIZED', error: 'Vui lòng đăng nhập để sử dụng tra cứu địa chỉ AI.' },
+        { status: 401 }
+      );
+    }
+
+    if (!checkRateLimit(userId)) {
+      return NextResponse.json(
+        { ok: false, code: 'RATE_LIMITED', error: 'Bạn thao tác quá nhanh (tối đa 20 lượt/phút). Vui lòng chờ ít giây.' },
+        { status: 429 }
+      );
+    }
+
     const body = (await req.json().catch(() => null)) as {
       address?: unknown;
       items?: unknown;
@@ -95,6 +154,11 @@ export async function POST(req: NextRequest) {
       const address = body.address.trim().slice(0, MAX_ADDRESS_LENGTH);
       if (address.length < 3) {
         return NextResponse.json({ ok: false, error: 'Vui lòng nhập địa chỉ cần tra cứu.' }, { status: 400 });
+      }
+
+      const cached = getCachedAddress(address);
+      if (cached) {
+        return NextResponse.json({ ok: true, result: cached, cached: true });
       }
 
       const analysis = analyzeVietnameseAddress(address);
@@ -188,6 +252,7 @@ export async function POST(req: NextRequest) {
         ...(sources.length > 0 ? { sources } : {}),
       };
 
+      setCachedAddress(address, result);
       return NextResponse.json({ ok: true, result });
     }
 

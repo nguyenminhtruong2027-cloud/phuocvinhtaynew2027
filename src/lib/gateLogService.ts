@@ -39,6 +39,17 @@ const LOCAL_KEY = 'ktx_gate_activity_logs_v1';
 export const GATE_LOGS_UPDATED_EVENT = 'ktx_gate_logs_updated';
 
 let _tableMissing: boolean | null = null;
+let _tableMissingCheckedAt = 0;
+const TABLE_MISSING_RETRY_MS = 60_000;
+
+function shouldTryTable(): boolean {
+  if (_tableMissing !== true) return true;
+  if (Date.now() - _tableMissingCheckedAt > TABLE_MISSING_RETRY_MS) {
+    _tableMissing = null;
+    return true;
+  }
+  return false;
+}
 
 function isMissingTableErr(err?: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -85,7 +96,7 @@ function shiftDateYMD(baseYmd: string, deltaDays: number): string {
 export async function fetchGateLogs(daysBack = 31): Promise<GateLogRecord[]> {
   const minDate = shiftDateYMD(getVNDateString(), -Math.max(1, daysBack));
 
-  if (_tableMissing !== true) {
+  if (shouldTryTable()) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -102,7 +113,7 @@ export async function fetchGateLogs(daysBack = 31): Promise<GateLogRecord[]> {
         return rows;
       }
       if (isMissingTableErr(error)) {
-        _tableMissing = true;
+        _tableMissing = true; _tableMissingCheckedAt = Date.now();
       }
     } catch {
       // fall through
@@ -132,7 +143,7 @@ export async function createGateLog(
     created_at: nowIso,
   };
 
-  if (_tableMissing !== true) {
+  if (shouldTryTable()) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -170,12 +181,12 @@ export async function createGateLog(
         return created;
       }
       if (isMissingTableErr(error)) {
-        _tableMissing = true;
+        _tableMissing = true; _tableMissingCheckedAt = Date.now();
       } else if (error) {
         throw new Error(error.message);
       }
     } catch (err) {
-      if (_tableMissing !== true) throw err;
+      if (shouldTryTable()) throw err;
     }
   }
 
@@ -191,7 +202,7 @@ export async function createGateLog(
 export async function checkoutVisitorGateLog(id: string): Promise<GateLogRecord | null> {
   const nowIso = new Date().toISOString();
 
-  if (_tableMissing !== true && !id.startsWith('gate-')) {
+  if (shouldTryTable() && !id.startsWith('gate-')) {
     try {
       const supabase = createClient();
       const { data, error } = await supabase
@@ -209,7 +220,7 @@ export async function checkoutVisitorGateLog(id: string): Promise<GateLogRecord 
         return updated;
       }
       if (isMissingTableErr(error)) {
-        _tableMissing = true;
+        _tableMissing = true; _tableMissingCheckedAt = Date.now();
       }
     } catch {
       // fallback
@@ -229,7 +240,7 @@ export async function checkoutVisitorGateLog(id: string): Promise<GateLogRecord 
 }
 
 export async function deleteGateLog(id: string): Promise<boolean> {
-  if (_tableMissing !== true && !id.startsWith('gate-')) {
+  if (shouldTryTable() && !id.startsWith('gate-')) {
     try {
       const supabase = createClient();
       const { error } = await supabase.from('gate_activity_logs').delete().eq('id', id);
@@ -239,7 +250,7 @@ export async function deleteGateLog(id: string): Promise<boolean> {
         return true;
       }
       if (isMissingTableErr(error)) {
-        _tableMissing = true;
+        _tableMissing = true; _tableMissingCheckedAt = Date.now();
       }
     } catch {
       // fallback
