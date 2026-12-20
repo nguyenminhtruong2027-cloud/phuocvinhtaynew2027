@@ -38,6 +38,7 @@ import {
   MaintenanceTicket,
 } from '@/lib/maintenanceTickets';
 import { getTodayDateVietnam } from '@/lib/dutyRoster';
+import { formatDraftAgeVN, useFormDraft } from '@/lib/useFormDraft';
 import {
   ShiftHandoverLog,
   ShiftSnapshotMetrics,
@@ -187,6 +188,27 @@ export default function ShiftHandoverClient() {
   const [receiverId, setReceiverId] = useState<string>('');
   const [receiverCustomName, setReceiverCustomName] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+
+  const {
+    hasDraft: hasHandoverDraft,
+    draftSavedAt: handoverDraftSavedAt,
+    saveDraft: saveHandoverDraft,
+    consumeDraft: consumeHandoverDraft,
+    clearDraft: clearHandoverDraft,
+  } = useFormDraft<{
+    handoverNotes: string;
+    pendingTasks: string;
+    incidentsSummary: string;
+  }>('shift_handover_create');
+
+  useEffect(() => {
+    if (!handoverNotes.trim() && !pendingTasks.trim() && !incidentsSummary.trim()) return;
+    saveHandoverDraft({
+      handoverNotes,
+      pendingTasks,
+      incidentsSummary,
+    });
+  }, [handoverNotes, pendingTasks, incidentsSummary, saveHandoverDraft]);
 
   // Acknowledgement & feedback state
   const [ackName, setAckName] = useState('');
@@ -471,6 +493,10 @@ export default function ShiftHandoverClient() {
       });
 
       if (missing) setIsTableMissing(true);
+      clearHandoverDraft();
+      setHandoverNotes('');
+      setPendingTasks('');
+      setIncidentsSummary('');
       setLogs(prev => [record, ...prev.filter(x => x.id !== record.id)]);
       setSelectedId(record.id);
       setPanelMode('detail');
@@ -927,6 +953,37 @@ export default function ShiftHandoverClient() {
 
               {/* Structured Notes */}
               <div className="space-y-3.5">
+                {hasHandoverDraft && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-wn/35 bg-wn/10 px-3 py-2 text-xs">
+                    <span className="text-tx">
+                      Phát hiện bản nháp bàn giao chưa gửi ({formatDraftAgeVN(handoverDraftSavedAt)}).
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const draft = consumeHandoverDraft();
+                          if (draft) {
+                            setHandoverNotes(draft.handoverNotes || '');
+                            setPendingTasks(draft.pendingTasks || '');
+                            setIncidentsSummary(draft.incidentsSummary || '');
+                            showToast('ok', 'Đã khôi phục bản nháp bàn giao ca.');
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-surf border border-bdr2 font-semibold text-tx hover:bg-act cursor-pointer"
+                      >
+                        Khôi phục
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => clearHandoverDraft()}
+                        className="px-2 py-1 rounded-lg text-mu hover:text-dgr hover:bg-surf cursor-pointer"
+                      >
+                        Bỏ qua
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <label className="block text-xs font-bold text-tx">

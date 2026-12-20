@@ -8,7 +8,7 @@ import { createClient } from '@/lib/supabase/client';
 import { useAuth, getRoleDisplayLabel, type UserRole } from '@/context/AuthContext';
 import { useOperations } from '@/context/OperationsContext';
 
-const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
+const PUBLIC_PATHS = ['/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 
 const ROUTE_LABELS: Array<{ match: string; label: string }> = [
   { match: '/worker-management', label: 'Quản lý Công nhân' },

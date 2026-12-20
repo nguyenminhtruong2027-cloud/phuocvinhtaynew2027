@@ -110,7 +110,7 @@ export async function getCheckoutRequests(): Promise<CheckoutRequest[]> {
   try {
     const { data, error } = await supabase
       .from('checkout_requests')
-      .select('*')
+      .select('id, worker_id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ktx, day, phong_so, giuong, ly_do, ngay_don_ra, ghi_chu, status, reviewed_by, reviewed_at, created_at')
       .order('created_at', { ascending: false });
 
     if (!error && Array.isArray(data)) {

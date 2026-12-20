@@ -3,7 +3,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChanges, subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { QrCode, Calendar, Play, Square, Users, UserCheck, UserX, Download, RefreshCw, Loader2, CheckCircle2, Clock, Edit3, Save, X, AlertCircle, Search, Trash2, Filter, MapPin, Bell, BellRing, UserPlus, Copy, Check, Printer, History, ArrowUpRight } from 'lucide-react';
-import * as XLSX from 'xlsx';
+
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -891,7 +891,7 @@ export default function AttendancePortalClient() {
   });
 
   // ─── Excel export helpers ─────────────────────────────────────────────────
-  const handleExportCheckedIn = () => {
+  const handleExportCheckedIn = async () => {
     const data = filteredRecords.map((rec, i) => {
       const workerInfo = allWorkers.find(w => w.ma_nv === rec.ma_nv);
       const displayKtx = rec.ktx || workerInfo?.ktx || '';
@@ -914,13 +914,14 @@ export default function AttendancePortalClient() {
         'Thời gian điểm danh': new Date(rec.checked_in_at).toLocaleString('vi-VN'),
       };
     });
+    const XLSX = await import('xlsx');
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Đã điểm danh');
     XLSX.writeFile(wb, `DaDiemDanh_${selectedDate}.xlsx`);
   };
 
-  const handleExportAbsent = () => {
+  const handleExportAbsent = async () => {
     const data = filteredAbsent.map((w, i) => ({
       'STT': i + 1,
       'Họ và tên': w.ho_va_ten,
@@ -937,13 +938,14 @@ export default function AttendancePortalClient() {
       'Trạng thái': 'Vắng mặt',
       'Thời gian điểm danh': '',
     }));
+    const XLSX = await import('xlsx');
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Vắng mặt');
     XLSX.writeFile(wb, `VangMat_${selectedDate}.xlsx`);
   };
 
-  const handleExportAlerts = () => {
+  const handleExportAlerts = async () => {
     const data = absenceAlerts.map((a, i) => ({
       'STT': i + 1,
       'Họ và tên': a.ho_va_ten,
@@ -954,6 +956,7 @@ export default function AttendancePortalClient() {
       'Số ngày vắng liên tiếp': a.absent_days,
       'Lần cuối có mặt': a.last_seen_date || 'Không rõ',
     }));
+    const XLSX = await import('xlsx');
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Cảnh báo vắng');

@@ -76,10 +76,13 @@ function readLocal(): GateLogRecord[] {
   }
 }
 
+const GATE_LOG_COLUMNS =
+  'id, log_type, log_date, ktx, day, phong_so, worker_id, worker_name, ma_nv, cccd, don_vi, curfew_hour_applied, visitor_name, visitor_id_number, visitor_phone, purpose, host_name, check_in_at, check_out_at, note, recorded_by, created_at';
+
 function writeLocal(list: GateLogRecord[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(list.slice(0, 800)));
+    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(list.slice(0, 150)));
     window.dispatchEvent(new CustomEvent(GATE_LOGS_UPDATED_EVENT));
   } catch {}
 }
@@ -101,7 +104,7 @@ export async function fetchGateLogs(daysBack = 31): Promise<GateLogRecord[]> {
       const supabase = createClient();
       const { data, error } = await supabase
         .from('gate_activity_logs')
-        .select('*')
+        .select(GATE_LOG_COLUMNS)
         .gte('log_date', minDate)
         .order('check_in_at', { ascending: false })
         .limit(800);
@@ -170,7 +173,7 @@ export async function createGateLog(
           note: input.note || '',
           recorded_by: input.recorded_by,
         })
-        .select('*')
+        .select(GATE_LOG_COLUMNS)
         .single();
 
       if (!error && data) {
@@ -209,7 +212,7 @@ export async function checkoutVisitorGateLog(id: string): Promise<GateLogRecord 
         .from('gate_activity_logs')
         .update({ check_out_at: nowIso })
         .eq('id', id)
-        .select('*')
+        .select(GATE_LOG_COLUMNS)
         .single();
 
       if (!error && data) {

@@ -179,6 +179,9 @@ function readLocal(): PreventiveMaintenanceTask[] {
   }
 }
 
+const PREVENTIVE_TASK_COLUMNS =
+  'id, title, category, ktx, day, location_label, interval_days, last_done_date, next_due_date, last_done_by, estimated_cost, notes, status, updated_at';
+
 function writeLocal(list: PreventiveMaintenanceTask[]): void {
   if (typeof window === 'undefined') return;
   try {
@@ -192,7 +195,7 @@ export async function fetchPreventiveTasks(): Promise<PreventiveMaintenanceTask[
       const supabase = createClient();
       const { data, error } = await supabase
         .from('preventive_maintenance_schedules')
-        .select('*')
+        .select(PREVENTIVE_TASK_COLUMNS)
         .order('next_due_date', { ascending: true })
         .limit(500);
 
@@ -252,7 +255,7 @@ export async function createPreventiveTask(
           status: input.status || 'active',
           updated_at: nowIso,
         })
-        .select('*')
+        .select(PREVENTIVE_TASK_COLUMNS)
         .single();
 
       if (!error && data) {
@@ -318,7 +321,7 @@ export async function completePreventiveTask(
           updated_at: nowIso,
         })
         .eq('id', task.id)
-        .select('*')
+        .select(PREVENTIVE_TASK_COLUMNS)
         .single();
 
       if (!error && data) {

@@ -45,7 +45,7 @@ import {
   type ScopedOperationalTruth,
 } from '@/lib/operationalTruth';
 
-const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
+const PUBLIC_PATHS = ['/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 const SOUND_PREF_KEY = 'ktx_urgent_sound_enabled';
 const GLOBAL_KTX_SCOPE_KEY = 'ktx_global_scope_v1';
 export const OPERATIONS_REFRESH_EVENT = 'ktx_operations_refresh';

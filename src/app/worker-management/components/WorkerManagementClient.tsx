@@ -9,7 +9,6 @@ import BulkActionBar from './BulkActionBar';
 import TamTruBatchPanel, { type TamTruCardFilterType } from './TamTruBatchPanel';
 import Link from 'next/link';
 import { Plus, Download, Upload, X, FileText, AlertCircle, AlertTriangle, FileCheck, ChevronDown, ChevronLeft, ChevronRight, Trash2, Building2, CheckSquare, Filter, Users, ArrowRightLeft, ShieldAlert, UserMinus, MoreHorizontal, Sparkles, Clock, BedDouble, CheckCircle2, CalendarCheck, Columns3, Bookmark, BookmarkPlus, RotateCcw, Rows3, MapPin } from 'lucide-react';
-import * as XLSX from 'xlsx';
 import { exportToExcel, exportFormattedSheetToExcel } from '@/lib/exportExcel';
 import {
   buildFullTamTruExportRows,
@@ -415,9 +414,10 @@ function ExcelImportModal({
     setHasKtxColumn(false);
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
         const data = e.target?.result;
+        const XLSX = await import('xlsx');
         const wb = XLSX.read(data, { type: 'array', cellText: true, cellDates: true });
         const ws = wb.Sheets[wb.SheetNames[0]];
         const rawAoA: unknown[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as unknown[][];

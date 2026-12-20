@@ -38,7 +38,7 @@ import {
 } from '@/lib/vnAddress2025';
 import { buildWorkerIndex, type WorkerIndex } from '@/lib/workerIndex';
 
-const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
+const PUBLIC_PATHS = ['/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 const WORKER_BROADCAST_CHANNEL = 'ktx_workers_delta_v2';
 
 const EXTENDED_WORKER_DB_KEYS = [

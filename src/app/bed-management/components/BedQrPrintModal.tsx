@@ -174,7 +174,7 @@ export default function BedQrPrintModal({ open, onClose, lockedBed = null }: Pro
               : '(Giường trống)';
           return `
             <div class="label">
-              <div class="hd">KTX Phước Vĩnh Tây</div>
+              <div class="hd">${escapeHtml(bed?.ktx || 'Khu ký túc xá')}</div>
               <div class="qr"><img src="${qrSrc}" alt="QR" /></div>
               <div class="meta">
                 <div class="loc">${escapeHtml([bed?.ktx, bed?.day].filter(Boolean).join(' · '))}</div>
@@ -307,7 +307,7 @@ export default function BedQrPrintModal({ open, onClose, lockedBed = null }: Pro
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {labelBeds.map(bed => (
                     <label key={bed?.id} className="qr-label block rounded-xl border border-bdr bg-white p-2.5 text-[#0B0F17] shadow-lg aspect-[5/8] flex flex-col overflow-hidden">
-                      <p className="text-[9px] font-bold text-center text-mu uppercase tracking-wider">KTX Phước Vĩnh Tây</p>
+                      <p className="text-[9px] font-bold text-center text-mu uppercase tracking-wider">{bed?.ktx || 'Khu ký túc xá'}</p>
                       <div className="flex-1 min-h-0 flex items-center justify-center">
                         <QrCodeImage
                           value={bedQrUrl(bed)}

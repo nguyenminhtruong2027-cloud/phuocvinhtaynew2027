@@ -125,7 +125,7 @@ function readLocalStore(): DepartedWorkerRecord[] {
 function writeLocalStore(records: DepartedWorkerRecord[]) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(records.slice(0, MAX_STORED_RECORDS)));
+    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(records.slice(0, 150)));
     window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
   } catch {
     // non-blocking

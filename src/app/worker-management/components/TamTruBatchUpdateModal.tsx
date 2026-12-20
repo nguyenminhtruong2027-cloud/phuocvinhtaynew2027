@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import * as XLSX from 'xlsx';
+
 import {
   X,
   CheckCircle2,
@@ -209,7 +209,7 @@ export default function TamTruBatchUpdateModal({
     setFileError('');
 
     try {
-      const buf = await file.arrayBuffer();
+      const [buf, XLSX] = await Promise.all([file.arrayBuffer(), import('xlsx')]);
       const wb = XLSX.read(buf, { type: 'array' });
       const firstSheetName = wb.SheetNames[0];
       if (!firstSheetName) {

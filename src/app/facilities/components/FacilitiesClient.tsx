@@ -29,7 +29,6 @@ import AddDiningHallsModal, {
 } from './AddDiningHallsModal';
 import DayOrderModal, { type DaySummaryItem } from './DayOrderModal';
 import { cascadeRenameRooms, type RoomRenameOp } from '@/lib/roomRenameSync';
-import * as XLSX from 'xlsx';
 import {
   useKtxStructure,
   invalidateKtxStructureCache,
@@ -1566,7 +1565,7 @@ export default function FacilitiesClient() {
     setImporting(true);
     setImportResult(null);
     try {
-      const arrayBuffer = await file.arrayBuffer();
+      const [arrayBuffer, XLSX] = await Promise.all([file.arrayBuffer(), import('xlsx')]);
       const workbook = XLSX.read(arrayBuffer, { type: 'array' });
       const parsed = parseFacilityWorkbook(workbook, activeKtx || 'KTX Phước Vĩnh Tây');
 

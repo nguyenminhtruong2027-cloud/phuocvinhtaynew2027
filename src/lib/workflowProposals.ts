@@ -84,10 +84,13 @@ function readLocal(): WorkflowProposalRecord[] {
   }
 }
 
+const WORKFLOW_PROPOSAL_COLUMNS =
+  'id, proposal_type, status, worker_id, worker_name, worker_ma_nv, worker_gender, source_ktx, source_day, source_room, source_bed, target_ktx, target_day, target_room, target_bed, reason, requested_by_id, requested_by_name, requested_at, reviewed_by_name, reviewed_at, review_note';
+
 function writeLocal(list: WorkflowProposalRecord[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(list.slice(0, 300)));
+    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(list.slice(0, 80)));
     window.dispatchEvent(new CustomEvent(WORKFLOW_PROPOSALS_UPDATED_EVENT));
   } catch {}
 }
@@ -98,7 +101,7 @@ export async function fetchWorkflowProposals(): Promise<WorkflowProposalRecord[]
       const supabase = createClient();
       const { data, error } = await supabase
         .from('workflow_proposals')
-        .select('*')
+        .select(WORKFLOW_PROPOSAL_COLUMNS)
         .order('requested_at', { ascending: false })
         .limit(300);
 
@@ -168,7 +171,7 @@ export async function createWorkflowProposal(
           requested_by_name: input.requested_by_name,
           requested_at: nowIso,
         })
-        .select('*')
+        .select(WORKFLOW_PROPOSAL_COLUMNS)
         .single();
 
       if (!error && data) {
@@ -219,7 +222,7 @@ async function persistProposalStatus(
           review_note: reviewNote,
         })
         .eq('id', id)
-        .select('*')
+        .select(WORKFLOW_PROPOSAL_COLUMNS)
         .single();
 
       if (!error && data) {

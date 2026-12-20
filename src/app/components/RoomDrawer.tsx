@@ -337,7 +337,7 @@ export default function RoomDrawer({
     const bodyHtml = `
       <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #1e293b;padding-bottom:10px;margin-bottom:14px">
         <div>
-          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#475569">Ký túc xá Phước Vĩnh Tây</div>
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#475569">${escapeHtml(ktx || 'Khu ký túc xá')}</div>
           <h1 style="font-size:18px;font-weight:800;margin:4px 0 0;color:#0f172a">DANH SÁCH NHÂN KHẨU PHÒNG — ${escapeHtml(roomTitle)}</h1>
           <div style="font-size:12px;color:#334155;margin-top:4px">
             <strong>Khu vực:</strong> ${escapeHtml(ktx)} · ${escapeHtml(dayLabel)} · <strong>Phân loại:</strong> ${escapeHtml(genderInfo.label)}

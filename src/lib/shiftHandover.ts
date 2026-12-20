@@ -124,10 +124,13 @@ export function loadLocalShiftHandovers(): ShiftHandoverLog[] {
   }
 }
 
+const SHIFT_HANDOVER_COLUMNS =
+  'id, shift_date, shift_type, ktx_scope, handover_by_id, handover_by_name, handover_to_id, handover_to_name, status, snapshot_metrics, checklist, handover_notes, pending_tasks, incidents_summary, ack_notes, handed_over_at, acknowledged_at, created_at, updated_at';
+
 export function saveLocalShiftHandovers(logs: ShiftHandoverLog[]) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(logs.slice(0, 120)));
+    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(logs.slice(0, 30)));
     window.dispatchEvent(new CustomEvent('ktx_shift_handover_updated'));
   } catch {}
 }
@@ -316,7 +319,7 @@ export async function createShiftHandover(input: CreateShiftHandoverInput): Prom
         incidents_summary: localRecord.incidents_summary,
         handed_over_at: nowIso,
       })
-      .select('*')
+      .select(SHIFT_HANDOVER_COLUMNS)
       .single();
 
     if (error) {
@@ -374,7 +377,7 @@ export async function acknowledgeShiftHandover(
         updated_at: nowIso,
       })
       .eq('id', id)
-      .select('*')
+      .select(SHIFT_HANDOVER_COLUMNS)
       .single();
 
     if (error || !data) {

@@ -50,7 +50,7 @@ export default function PreventiveMaintenanceTab() {
   // New task form
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<PreventiveCategory>('fire_safety');
-  const [ktx, setKtx] = useState(() => (selectedKtxScope !== 'all' ? selectedKtxScope : 'KTX Phước Vĩnh Tây'));
+  const [ktx, setKtx] = useState(() => (selectedKtxScope !== 'all' ? selectedKtxScope : ''));
   const [day, setDay] = useState('Toàn khu');
   const [locationLabel, setLocationLabel] = useState('');
   const [intervalDays, setIntervalDays] = useState(30);
@@ -68,7 +68,7 @@ export default function PreventiveMaintenanceTab() {
     facilityKtxList.forEach(k => {
       if (k) set.add(k);
     });
-    if (set.size === 0) set.add('KTX Phước Vĩnh Tây');
+    if (set.size === 0) set.add('KTX Chính');
     return Array.from(set);
   }, [ktxZones, facilityKtxList]);
 
@@ -130,7 +130,7 @@ export default function PreventiveMaintenanceTab() {
   const handleSeedTemplates = async () => {
     setSeeding(true);
     try {
-      const targetKtx = selectedKtxScope !== 'all' ? selectedKtxScope : ktxList[0] || 'KTX Phước Vĩnh Tây';
+      const targetKtx = selectedKtxScope !== 'all' ? selectedKtxScope : ktxList[0] || 'KTX Chính';
       const created = await seedDefaultPreventiveTemplates(targetKtx, actorLabel);
       setTasks(prev => [...prev, ...created]);
       addLog(actorLabel, 'PREVENTIVE_MAINT_UPDATE', `Khởi tạo ${created.length} lịch bảo dưỡng định kỳ mẫu tại ${targetKtx}`);

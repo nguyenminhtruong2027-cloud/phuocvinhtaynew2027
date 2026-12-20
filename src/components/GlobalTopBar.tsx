@@ -11,6 +11,7 @@ import {
   DoorOpen,
   FileWarning,
   Inbox,
+  Keyboard,
   Pin,
   Plus,
   Search,
@@ -34,6 +35,8 @@ import { useKtxStructure } from '@/lib/ktxStructure';
 import { getKtxAccentToken, resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
 import { openCommandPalette } from '@/components/ui/CommandPalette';
 import NotificationCenter from '@/components/NotificationCenter';
+import ZaloSummaryMenuItem from '@/components/ZaloSummaryButton';
+import QuickShortcutsModal from '@/components/QuickShortcutsModal';
 
 const ROUTE_TITLES: Array<{ match: string; title: string; group: string }> = [
   { match: '/worker-management', title: 'Quản Lý Công Nhân', group: 'Nhân sự & Lưu trú' },
@@ -81,6 +84,7 @@ export default function GlobalTopBar() {
   const [quickOpen, setQuickOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(false);
   const [presenceOpen, setPresenceOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const quickRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const presenceRef = useRef<HTMLDivElement>(null);
@@ -112,6 +116,27 @@ export default function GlobalTopBar() {
       window.removeEventListener('keydown', onKey);
     };
   }, [quickOpen, dockOpen, presenceOpen]);
+
+  useEffect(() => {
+    const onShortcutKey = (e: KeyboardEvent) => {
+      if (e.key !== '?' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setQuickOpen(false);
+      setShortcutsOpen(prev => !prev);
+    };
+    window.addEventListener('keydown', onShortcutKey);
+    return () => window.removeEventListener('keydown', onShortcutKey);
+  }, []);
 
   const routeMeta = useMemo(() => {
     if (pathname === '/') return { title: 'Tổng Quan Điều Hành', group: 'Điều hành' };
@@ -590,10 +615,27 @@ export default function GlobalTopBar() {
                 <Wrench size={14} className="text-wn shrink-0" />
                 <span>Tạo / Xử lý phiếu bảo trì</span>
               </button>
+              <div className="my-1 border-t border-bdr" />
+              <ZaloSummaryMenuItem onDone={() => setQuickOpen(false)} />
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickOpen(false);
+                  setShortcutsOpen(true);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Keyboard size={14} className="text-mu shrink-0" />
+                  <span>Phím tắt &amp; mẹo nhanh</span>
+                </span>
+                <kbd className="px-1.5 py-0.5 rounded border border-bdr2 bg-bg font-mono text-[10px] text-mu">?</kbd>
+              </button>
             </div>
           )}
         </div>
       </div>
+      <QuickShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </header>
   );
 }

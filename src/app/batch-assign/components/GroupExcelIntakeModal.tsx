@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
+
 import {
   AlertTriangle,
   CheckCircle2,
@@ -75,7 +75,7 @@ export default function GroupExcelIntakeModal({
   const [fileName, setFileName] = useState('');
   const [candidates, setCandidates] = useState<ParsedCandidate[]>([]);
 
-  const handleDownloadSample = () => {
+  const handleDownloadSample = async () => {
     const sample = [
       {
         'Họ và tên': 'Nguyễn Văn An',
@@ -91,6 +91,7 @@ export default function GroupExcelIntakeModal({
         'Hộ khẩu / Tỉnh': 'Long An',
       },
     ];
+    const XLSX = await import('xlsx');
     const ws = XLSX.utils.json_to_sheet(sample);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'DoanMoi');
@@ -109,6 +110,7 @@ export default function GroupExcelIntakeModal({
         fetchAllDepartedWorkers(existingWorkers).catch(() => []),
       ]);
 
+      const XLSX = await import('xlsx');
       const wb = XLSX.read(buf, { type: 'array' });
       const firstSheet = wb.Sheets[wb.SheetNames[0]];
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
