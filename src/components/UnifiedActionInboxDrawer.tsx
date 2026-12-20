@@ -114,6 +114,38 @@ export default function UnifiedActionInboxDrawer() {
     );
   }, [proposals, selectedKtxScope]);
 
+  const slaSummary = useMemo(() => {
+    const now = Date.now();
+    const ticketThresholdMs = 24 * 60 * 60 * 1000;
+    const proposalThresholdMs = 12 * 60 * 60 * 1000;
+    const ownerCounts = new Map<string, number>();
+    let overdueTicketCount = 0;
+
+    for (const t of activeTickets) {
+      const ts = t.created_at ? new Date(t.created_at).getTime() : NaN;
+      if (!Number.isFinite(ts) || now - ts < ticketThresholdMs) continue;
+      overdueTicketCount += 1;
+      const owner = (t.assigned_to_name || '').trim() || 'Chưa phân công';
+      ownerCounts.set(owner, (ownerCounts.get(owner) || 0) + 1);
+    }
+
+    let overdueProposalCount = 0;
+    if (canApproveProposals) {
+      for (const p of scopedProposals) {
+        const ts = p.requested_at ? new Date(p.requested_at).getTime() : NaN;
+        if (!Number.isFinite(ts) || now - ts < proposalThresholdMs) continue;
+        overdueProposalCount += 1;
+      }
+    }
+
+    const topOwners = Array.from(ownerCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([name, count]) => ({ name, count }));
+
+    return { overdueTicketCount, overdueProposalCount, topOwners };
+  }, [activeTickets, scopedProposals, canApproveProposals]);
+
   const urgentCount =
     urgentTickets.length +
     (isTechnician ? 0 : overdueDisciplines.length + scopedTruth.overloadedRooms.length + scopedTruth.mixedGenderRooms.length);
@@ -296,6 +328,38 @@ export default function UnifiedActionInboxDrawer() {
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto scrollbar-thin p-4 sm:p-5 space-y-4 bg-bg/40">
+          {(slaSummary.overdueTicketCount > 0 || slaSummary.overdueProposalCount > 0) && (
+            <div className="rounded-xl border border-wn/45 tint-wn p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-wn inline-flex items-center gap-1.5">
+                  <Clock size={13} />
+                  Tồn đọng quá hạn xử lý
+                </span>
+                <span className="font-mono tabular-nums text-[11px] font-semibold text-tx">
+                  {[
+                    slaSummary.overdueTicketCount > 0 ? `${slaSummary.overdueTicketCount} phiếu >24h` : '',
+                    slaSummary.overdueProposalCount > 0 ? `${slaSummary.overdueProposalCount} đề xuất >12h` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+              {slaSummary.topOwners.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {slaSummary.topOwners.map(o => (
+                    <span
+                      key={o.name}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-surf border border-bdr text-[11px] font-medium text-tx"
+                    >
+                      <span className="truncate max-w-[140px]">{o.name}</span>
+                      <span className="font-mono font-bold text-wn tabular-nums">{o.count}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {isEmpty ? (
             <div className="rounded-xl border border-bdr bg-surf p-10 text-center space-y-2">
               <CheckCircle2 size={28} className="text-ok mx-auto" />

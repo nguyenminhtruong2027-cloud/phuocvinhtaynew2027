@@ -62,6 +62,11 @@ export interface AuditEntry {
   account: string;
   action: AuditAction;
   detail: string;
+  actorId?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
+  beforeData?: Record<string, unknown> | null;
+  afterData?: Record<string, unknown> | null;
 }
 
 import { dedupeById } from '@/lib/dedupe';
@@ -89,6 +94,28 @@ interface AuditContextValue {
 }
 
 const AUDIT_LOG_COLUMNS = 'id, timestamp, account, action, detail';
+const AUDIT_LOG_COLUMNS_EXT = 'id, timestamp, account, action, detail, actor_id, entity_type, entity_id, before_data, after_data';
+
+function mapAuditRow(row: Record<string, unknown>): AuditEntry {
+  return {
+    id: String(row.id ?? ''),
+    timestamp: String(row.timestamp ?? ''),
+    account: String(row.account ?? ''),
+    action: row.action as AuditAction,
+    detail: String(row.detail ?? ''),
+    actorId: typeof row.actor_id === 'string' ? row.actor_id : null,
+    entityType: typeof row.entity_type === 'string' ? row.entity_type : null,
+    entityId: typeof row.entity_id === 'string' ? row.entity_id : null,
+    beforeData:
+      row.before_data && typeof row.before_data === 'object' && !Array.isArray(row.before_data)
+        ? (row.before_data as Record<string, unknown>)
+        : null,
+    afterData:
+      row.after_data && typeof row.after_data === 'object' && !Array.isArray(row.after_data)
+        ? (row.after_data as Record<string, unknown>)
+        : null,
+  };
+}
 
 const AuditContext = createContext<AuditContextValue | null>(null);
 
@@ -104,24 +131,41 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
   const [totalLogCount, setTotalLogCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const hasLoadedLogsRef = useRef(false);
+  const hasExtColsRef = useRef<boolean | null>(null);
   const supabase = useMemo(() => createClient(), []);
 
   const fetchLogs = useCallback(async () => {
     if (!hasLoadedLogsRef.current) setLoading(true);
     try {
-      const { data, count, error } = await supabase
+      const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_EXT;
+      let data: unknown[] | null = null;
+      let error: { message?: string } | null = null;
+      let count: number | null = null;
+
+      const primary = await supabase
         .from('audit_logs')
-        .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
+        .select(cols, { count: 'exact' })
         .order('timestamp', { ascending: false })
         .limit(500);
+      data = primary.data as unknown[] | null;
+      error = primary.error;
+      count = primary.count;
+
+      if (error && cols !== AUDIT_LOG_COLUMNS) {
+        hasExtColsRef.current = false;
+        const fallback = await supabase
+          .from('audit_logs')
+          .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
+          .order('timestamp', { ascending: false })
+          .limit(500);
+        data = fallback.data as unknown[] | null;
+        error = fallback.error;
+        count = fallback.count;
+      } else if (!error && cols === AUDIT_LOG_COLUMNS_EXT) {
+        hasExtColsRef.current = true;
+      }
       if (!error && data) {
-        const mapped = data.map(row => ({
-          id: row.id,
-          timestamp: row.timestamp,
-          account: row.account,
-          action: row.action as AuditAction,
-          detail: row.detail,
-        }));
+        const mapped = (data as Record<string, unknown>[]).map(mapAuditRow);
         hasLoadedLogsRef.current = true;
         setLogs(dedupeById(mapped));
         if (typeof count === 'number') setTotalLogCount(count);
@@ -138,22 +182,36 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
       try {
         const from = Math.max(0, (page - 1) * pageSize);
         const to = from + pageSize - 1;
-        const { data, count, error } = await supabase
+        const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_EXT;
+        let data: unknown[] | null = null;
+        let error: { message?: string } | null = null;
+        let count: number | null = null;
+
+        const primary = await supabase
           .from('audit_logs')
-          .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
+          .select(cols, { count: 'exact' })
           .order('timestamp', { ascending: false })
           .range(from, to);
+        data = primary.data as unknown[] | null;
+        error = primary.error;
+        count = primary.count;
+
+        if (error && cols !== AUDIT_LOG_COLUMNS) {
+          hasExtColsRef.current = false;
+          const fallback = await supabase
+            .from('audit_logs')
+            .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
+            .order('timestamp', { ascending: false })
+            .range(from, to);
+          data = fallback.data as unknown[] | null;
+          error = fallback.error;
+          count = fallback.count;
+        }
         if (error || !data) {
           return { entries: [], total: totalLogCount };
         }
         const entries = dedupeById(
-          data.map(row => ({
-            id: row.id,
-            timestamp: row.timestamp,
-            account: row.account,
-            action: row.action as AuditAction,
-            detail: row.detail,
-          }))
+          (data as Record<string, unknown>[]).map(mapAuditRow)
         );
         const total = typeof count === 'number' ? count : entries.length;
         setTotalLogCount(total);
@@ -168,9 +226,10 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
 
   const fetchFilteredLogs = useCallback(async (filters: AuditFilterParams): Promise<AuditEntry[]> => {
     try {
+      const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_EXT;
       let query = supabase
         .from('audit_logs')
-        .select(AUDIT_LOG_COLUMNS)
+        .select(cols)
         .order('timestamp', { ascending: false })
         .limit(Math.min(Math.max(filters.limit ?? 2000, 100), 5000));
 
@@ -205,13 +264,7 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
       const { data, error } = await query;
       if (error || !data) return [];
       return dedupeById(
-        data.map(row => ({
-          id: row.id,
-          timestamp: row.timestamp,
-          account: row.account,
-          action: row.action as AuditAction,
-          detail: row.detail,
-        }))
+        (data as unknown as Record<string, unknown>[]).map(mapAuditRow)
       );
     } catch {
       return [];

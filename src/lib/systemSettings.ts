@@ -12,15 +12,32 @@ export interface LegacySentinelSpec {
 
 // Track whether `public.system_settings` is missing in the current DB so we don't spam 404s
 let _systemSettingsMissing: boolean | null = null;
+let _settingsHasVersionCol: boolean | null = null;
+let _versionedRpcMissing = false;
 
 // Single batched cache for ALL `public.system_settings` rows (turns 6-8 separate calls into 1!)
 // Live changes are pushed instantly via Realtime, so a 15-minute TTL eliminates redundant polling.
 const SETTINGS_TTL_MS = 15 * 60_000;
 let _allSettingsMap: Record<string, unknown> | null = null;
+let _settingsVersions: Record<string, number> = {};
 let _allSettingsLoadedAt = 0;
 let _inflightAllSettings: Promise<Record<string, unknown> | null> | null = null;
 let _realtimeBound = false;
 const _legacySentinelCache = new Map<string, { found: boolean; value: unknown; checkedAt: number }>();
+
+export interface SaveSystemSettingResult {
+  saved: boolean;
+  source: 'system_settings' | 'room_units' | 'none';
+  version?: number;
+  conflict?: boolean;
+  currentVersion?: number;
+  error?: string;
+}
+
+export function getSystemSettingVersion(key: string): number | undefined {
+  const v = _settingsVersions[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
 
 function isMissingSystemSettingsError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -29,9 +46,19 @@ function isMissingSystemSettingsError(err: { code?: string; message?: string } |
   return msg.includes('system_settings') && (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('could not find'));
 }
 
+function isMissingRpcError(err: { code?: string; message?: string } | null | undefined, fnName: string): boolean {
+  if (!err) return false;
+  if (err.code === 'PGRST202' || err.code === '42883') return true;
+  const msg = String(err.message || '').toLowerCase();
+  return msg.includes(fnName.toLowerCase()) && (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('could not find'));
+}
+
 export function resetSystemSettingsAvailabilityFlag(): void {
   _systemSettingsMissing = null;
+  _settingsHasVersionCol = null;
+  _versionedRpcMissing = false;
   _allSettingsMap = null;
+  _settingsVersions = {};
   _allSettingsLoadedAt = 0;
   _inflightAllSettings = null;
   _legacySentinelCache.clear();
@@ -61,10 +88,11 @@ function ensureSettingsRealtimeInvalidation(): void {
   if (_realtimeBound || typeof window === 'undefined') return;
   _realtimeBound = true;
   subscribeTableChanges('system_settings', (payload) => {
-    const row = (payload.new || payload.old) as { key?: string; value?: unknown } | undefined;
+    const row = (payload.new || payload.old) as { key?: string; value?: unknown; version?: number } | undefined;
     if (payload.eventType === 'DELETE' && row?.key && _allSettingsMap) {
       const next = { ..._allSettingsMap };
       delete next[row.key];
+      delete _settingsVersions[row.key];
       _allSettingsMap = next;
       _allSettingsLoadedAt = Date.now();
       setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, next, { persist: true });
@@ -72,6 +100,9 @@ function ensureSettingsRealtimeInvalidation(): void {
     }
     if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && row?.key && _allSettingsMap) {
       const next = { ..._allSettingsMap, [row.key]: row.value };
+      if (typeof row.version === 'number') {
+        _settingsVersions = { ..._settingsVersions, [row.key]: row.version };
+      }
       _allSettingsMap = next;
       _allSettingsLoadedAt = Date.now();
       setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, next, { persist: true });
@@ -112,12 +143,32 @@ export async function fetchAllSystemSettings(
   _inflightAllSettings = (async () => {
     try {
       const supabase = createClient();
-      const { data, error } = await supabase
-        .from('system_settings')
-        .select('key, value');
+      let rows: Array<{ key?: string; value?: unknown; version?: number }> | null = null;
+      let queryErr: { code?: string; message?: string } | null = null;
 
-      if (error) {
-        if (isMissingSystemSettingsError(error)) {
+      if (_settingsHasVersionCol !== false) {
+        const res = await supabase.from('system_settings').select('key, value, version');
+        if (!res.error) {
+          _settingsHasVersionCol = true;
+          rows = (res.data || []) as Array<{ key?: string; value?: unknown; version?: number }>;
+        } else if (String(res.error.message || '').toLowerCase().includes('version')) {
+          _settingsHasVersionCol = false;
+        } else {
+          queryErr = res.error;
+        }
+      }
+
+      if (!rows && !queryErr) {
+        const fallback = await supabase.from('system_settings').select('key, value');
+        if (fallback.error) {
+          queryErr = fallback.error;
+        } else {
+          rows = (fallback.data || []) as Array<{ key?: string; value?: unknown }>;
+        }
+      }
+
+      if (queryErr) {
+        if (isMissingSystemSettingsError(queryErr)) {
           _systemSettingsMissing = true;
         }
         return _allSettingsMap;
@@ -125,12 +176,17 @@ export async function fetchAllSystemSettings(
 
       _systemSettingsMissing = false;
       const map: Record<string, unknown> = {};
-      (data || []).forEach((row: { key?: string; value?: unknown }) => {
+      const versions: Record<string, number> = { ..._settingsVersions };
+      (rows || []).forEach((row) => {
         if (row?.key) {
           map[row.key] = row.value;
+          if (typeof row.version === 'number') {
+            versions[row.key] = row.version;
+          }
         }
       });
       _allSettingsMap = map;
+      _settingsVersions = versions;
       _allSettingsLoadedAt = Date.now();
       setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, map, { persist: true });
       return map;
@@ -211,33 +267,88 @@ export async function saveSystemSetting<T>(
   key: string,
   value: T,
   legacySentinel?: LegacySentinelSpec,
-  updatedBy?: string
-): Promise<{ saved: boolean; source: 'system_settings' | 'room_units' | 'none' }> {
+  updatedBy?: string,
+  expectedVersion?: number
+): Promise<SaveSystemSettingResult> {
   const supabase = createClient();
 
   if (_systemSettingsMissing !== true) {
-    try {
-      const { error } = await supabase.from('system_settings').upsert(
-        {
-          key,
-          value: value as unknown as Record<string, unknown>,
-          updated_at: new Date().toISOString(),
-          updated_by: updatedBy || '',
-        },
-        { onConflict: 'key' }
-      );
-      if (!error) {
-        _systemSettingsMissing = false;
-        _allSettingsMap = { ...(_allSettingsMap || {}), [key]: value };
-        _allSettingsLoadedAt = Date.now();
-        setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, _allSettingsMap, { persist: true });
-        return { saved: true, source: 'system_settings' };
+    if (!_versionedRpcMissing) {
+      try {
+        const versionArg = expectedVersion ?? _settingsVersions[key] ?? null;
+        const { data, error } = await supabase.rpc('save_system_setting_versioned', {
+          p_key: key,
+          p_value: value as unknown as Record<string, unknown>,
+          p_expected_version: versionArg,
+          p_updated_by: updatedBy || '',
+        });
+        if (!error && data && typeof data === 'object') {
+          const payload = data as {
+            ok?: boolean;
+            conflict?: boolean;
+            version?: number;
+            current_version?: number;
+            error?: string;
+          };
+          if (payload.conflict) {
+            return {
+              saved: false,
+              source: 'system_settings',
+              conflict: true,
+              currentVersion: payload.current_version,
+              error: payload.error || 'Cấu hình đã được cập nhật bởi phiên khác. Vui lòng tải lại trước khi lưu.',
+            };
+          }
+          if (payload.ok !== false) {
+            _systemSettingsMissing = false;
+            _allSettingsMap = { ...(_allSettingsMap || {}), [key]: value };
+            if (typeof payload.version === 'number') {
+              _settingsVersions = { ..._settingsVersions, [key]: payload.version };
+            }
+            _allSettingsLoadedAt = Date.now();
+            setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, _allSettingsMap, { persist: true });
+            return { saved: true, source: 'system_settings', version: payload.version };
+          }
+          return { saved: false, source: 'system_settings', error: payload.error || 'Không thể lưu cấu hình.' };
+        }
+        if (error) {
+          if (isMissingRpcError(error, 'save_system_setting_versioned')) {
+            _versionedRpcMissing = true;
+          } else if (isMissingSystemSettingsError(error)) {
+            _systemSettingsMissing = true;
+          } else {
+            return { saved: false, source: 'system_settings', error: error.message };
+          }
+        }
+      } catch {
+        // fall through to direct upsert
       }
-      if (isMissingSystemSettingsError(error)) {
-        _systemSettingsMissing = true;
+    }
+
+    if (_systemSettingsMissing !== true) {
+      try {
+        const { error } = await supabase.from('system_settings').upsert(
+          {
+            key,
+            value: value as unknown as Record<string, unknown>,
+            updated_at: new Date().toISOString(),
+            updated_by: updatedBy || '',
+          },
+          { onConflict: 'key' }
+        );
+        if (!error) {
+          _systemSettingsMissing = false;
+          _allSettingsMap = { ...(_allSettingsMap || {}), [key]: value };
+          _allSettingsLoadedAt = Date.now();
+          setCachedData(CACHE_KEYS.SYSTEM_SETTINGS_ALL, _allSettingsMap, { persist: true });
+          return { saved: true, source: 'system_settings' };
+        }
+        if (isMissingSystemSettingsError(error)) {
+          _systemSettingsMissing = true;
+        }
+      } catch {
+        // fall through to legacy sentinel
       }
-    } catch {
-      // fall through to legacy sentinel
     }
   }
 
@@ -286,10 +397,29 @@ CREATE POLICY "system_settings_select_auth"
   ON public.system_settings FOR SELECT TO authenticated USING (true);
 
 DROP POLICY IF EXISTS "system_settings_write_staff" ON public.system_settings;
-CREATE POLICY "system_settings_write_staff"
+DROP POLICY IF EXISTS "system_settings_write_admin_keys" ON public.system_settings;
+CREATE POLICY "system_settings_write_admin_keys"
   ON public.system_settings FOR ALL TO authenticated
-  USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin', 'staff')))
-  WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin', 'staff')));
+  USING (
+    "key" IN ('operational_policy', 'ktx_zones_registry_v1', 'fluctuation_baseline_v1', 'campus_layout_v1', 'facility_bunks_v1', 'ktx3d_labels_v1')
+    AND EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin'))
+  )
+  WITH CHECK (
+    "key" IN ('operational_policy', 'ktx_zones_registry_v1', 'fluctuation_baseline_v1', 'campus_layout_v1', 'facility_bunks_v1', 'ktx3d_labels_v1')
+    AND EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin'))
+  );
+
+DROP POLICY IF EXISTS "system_settings_write_operational_keys" ON public.system_settings;
+CREATE POLICY "system_settings_write_operational_keys"
+  ON public.system_settings FOR ALL TO authenticated
+  USING (
+    "key" NOT IN ('operational_policy', 'ktx_zones_registry_v1', 'fluctuation_baseline_v1', 'campus_layout_v1', 'facility_bunks_v1', 'ktx3d_labels_v1')
+    AND EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin', 'staff'))
+  )
+  WITH CHECK (
+    "key" NOT IN ('operational_policy', 'ktx_zones_registry_v1', 'fluctuation_baseline_v1', 'campus_layout_v1', 'facility_bunks_v1', 'ktx3d_labels_v1')
+    AND EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role IN ('super_admin', 'admin', 'staff'))
+  );
 
 DO $$
 BEGIN

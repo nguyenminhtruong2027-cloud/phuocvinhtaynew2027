@@ -73,6 +73,7 @@ import {
   fetchDailyOccupancySnapshots,
   searchWorkerStayHistoryFast,
 } from '@/lib/databaseUpgrade';
+import LogQuotaAlertCard from './LogQuotaAlertCard';
 
 type TabKey = 'security' | 'integrity' | 'storage' | 'history' | 'policy';
 
@@ -865,6 +866,15 @@ export default function DbHealthClient() {
           </p>
         </div>
       </div>
+
+      <LogQuotaAlertCard
+        telemetry={telemetry}
+        busy={retentionLoading}
+        onOpenRetention={() => {
+          setActiveTab('storage');
+          void handleRetentionCleanup(true);
+        }}
+      />
 
       {/* Segmented Tabs */}
       <div className="flex items-center gap-1.5 p-1 bg-surf border border-bdr rounded-2xl w-full sm:w-fit overflow-x-auto">

@@ -1262,7 +1262,7 @@ export default function ReportDashboard() {
           onChange={handleTabChange}
           tabs={[
             { id: 'toan-khu', label: 'Toàn khu & Từng khu', icon: Building2 },
-            { id: 'tong-quan', label: 'Tổng quan đa chiều', icon: BarChart2 },
+            { id: 'tong-quan', label: 'Phân tích lọc sâu', icon: BarChart2 },
             { id: 'bien-dong', label: 'Biến động vào / ra', icon: ArrowRightLeft },
           ]}
         />

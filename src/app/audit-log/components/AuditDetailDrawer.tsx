@@ -7,8 +7,6 @@ import {
   Copy,
   Check,
   AlertTriangle,
-  ArrowRight,
-  ArrowLeftRight,
   ShieldCheck,
   History,
   FileCode2,
@@ -28,6 +26,7 @@ import {
   type ResolvedActor,
 } from '@/lib/auditParser';
 import { getRoleDisplayLabel } from '@/context/AuthContext';
+import AuditDiffTable from './AuditDiffTable';
 
 interface AuditDetailDrawerProps {
   entry: AuditEntry | null;
@@ -183,30 +182,13 @@ export default function AuditDetailDrawer({
                 </section>
 
                 {/* Before -> After Diff Panel */}
-                {parsed.beforeAfter && (
-                  <section className="space-y-2">
-                    <h3 className="text-xs font-semibold text-mu">
-                      {parsed.beforeAfter.isSwap ? 'Hoán đổi vị trí' : 'Thay đổi (Trước → Sau)'}
-                    </h3>
-                    <div className="rounded-xl border border-bdr bg-act/30 p-3.5 grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-2.5">
-                      <div className="rounded-lg bg-surf border border-bdr p-2.5">
-                        <p className="text-[11px] font-medium text-mu mb-0.5">
-                          {parsed.beforeAfter.isSwap ? 'Vị trí A' : 'Trước'}
-                        </p>
-                        <p className="text-xs font-semibold text-tx break-words">{parsed.beforeAfter.before}</p>
-                      </div>
-                      <div className="flex justify-center text-lnk">
-                        {parsed.beforeAfter.isSwap ? <ArrowLeftRight size={16} /> : <ArrowRight size={16} />}
-                      </div>
-                      <div className="rounded-lg bg-surf border border-bdr2 p-2.5">
-                        <p className="text-[11px] font-medium text-lnk mb-0.5">
-                          {parsed.beforeAfter.isSwap ? 'Vị trí B' : 'Sau'}
-                        </p>
-                        <p className="text-xs font-semibold text-tx break-words">{parsed.beforeAfter.after}</p>
-                      </div>
-                    </div>
-                  </section>
-                )}
+                <AuditDiffTable
+                  beforeData={entry.beforeData}
+                  afterData={entry.afterData}
+                  entityType={entry.entityType}
+                  entityId={entry.entityId}
+                  legacyDiff={parsed.beforeAfter}
+                />
 
                 {/* Parsed Subject & Location Summary */}
                 <section className="space-y-2">

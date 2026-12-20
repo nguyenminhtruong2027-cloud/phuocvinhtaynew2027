@@ -188,26 +188,26 @@ export default function QRPortalTabsWrapper() {
     const full = [
       {
         id: 'registration' as PortalTab,
-        label: 'Đăng ký vào & Duyệt mới',
+        label: 'Duyệt vào',
         icon: QrCode,
         count: pendingRegistrationCount > 0 ? pendingRegistrationCount : undefined,
         tone: (pendingRegistrationCount > 0 ? 'warning' : 'default') as 'warning' | 'default',
       },
       {
         id: 'checkout_approval' as PortalTab,
-        label: 'Đăng ký ra & Trả giường',
+        label: 'Duyệt ra',
         icon: UserCheck,
         count: pendingCheckoutCount > 0 ? pendingCheckoutCount : undefined,
         tone: (pendingCheckoutCount > 0 ? 'danger' : 'default') as 'danger' | 'default',
       },
       {
         id: 'attendance_inspect' as PortalTab,
-        label: isTechnician ? 'Quét kiểm tra giường' : 'Điểm danh & Quét giường',
+        label: isTechnician ? 'Quét kiểm tra giường' : 'Điểm danh & Giường',
         icon: ClipboardList,
       },
       {
         id: 'self_service' as PortalTab,
-        label: isTechnician ? 'QR Báo hỏng phòng' : 'Cổng CN & QR Báo hỏng',
+        label: isTechnician ? 'QR Báo hỏng phòng' : 'Tự phục vụ & QR',
         icon: Smartphone,
       },
     ];

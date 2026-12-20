@@ -2634,10 +2634,17 @@ export default function BedManagementClient() {
                   { id: 'rooms', label: 'Thẻ Phòng', icon: Building2 },
                   { id: 'grid', label: 'Sơ Đồ Giường', icon: LayoutGrid },
                   { id: 'table', label: 'Danh Sách', icon: Table2 },
-                  { id: 'analytics', label: 'Lấp Đầy', icon: BarChart3 },
                 ]}
               />
             </div>
+
+            <Link
+              href="/report-dashboard?tab=toan-khu"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl border border-bdr2 bg-page hover:bg-act text-xs font-bold text-lnk transition-colors whitespace-nowrap self-start sm:self-auto"
+            >
+              <BarChart3 size={13} />
+              <span>Thống kê lấp đầy</span>
+            </Link>
 
             <button
               type="button"
@@ -3326,72 +3333,25 @@ export default function BedManagementClient() {
             </>
           )}
 
-          {/* ─── ANALYTICS VIEW ─── */}
+          {/* ─── ANALYTICS VIEW (consolidated into Report Dashboard) ─── */}
           {view === 'analytics' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-                {[
-                  { label: 'Tổng giường', value: bedsFiltered.length, color: 'text-tx border-bdr' },
-                  { label: 'Đã ở', value: occupiedCount, color: 'text-ok border-bdr2' },
-                  { label: 'Trống', value: emptyCount, color: 'text-lnk border-bdr2' },
-                  { label: 'Bảo trì', value: maintenanceCount, color: 'text-wn border-wn' },
-                  { label: 'Tỷ lệ lấp đầy', value: `${fillRateInView}%`, color: 'text-lnk border-bdr2' },
-                ].map(s => (
-                  <div key={s.label} className={`rounded-2xl border bg-surf p-4 shadow-xl ${s.color}`}>
-                    <p className="text-xs text-mu font-semibold">{s.label}</p>
-                    <p className={`text-2xl font-bold font-tabular mt-1 ${s.color}`}>
-                      {typeof s.value === 'number' ? s.value.toLocaleString('vi-VN') : s.value}
-                    </p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="bg-surf border border-bdr rounded-2xl p-5 shadow-xl space-y-4">
-                <h3 className="text-sm font-bold text-tx flex items-center gap-2"><BarChart3 size={15} className="text-lnk" /> Lấp đầy theo KTX</h3>
-                {perKtxStats.length === 0 ? (
-                  <p className="text-xs text-ic italic">Không có dữ liệu.</p>
-                ) : (
-                  perKtxStats.map(s => {
-                    const rate = s.total > 0 ? s.occupied / s.total : 0;
-                    return (
-                      <div key={s.ktx} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold text-tx">{s.ktx}</span>
-                          <span className="text-mu font-tabular">
-                            {s.occupied}/{s.total} · Trống {s.empty} · BT {s.maintenance} · <b className="text-lnk">{Math.round(rate * 100)}%</b>
-                          </span>
-                        </div>
-                        <div className="w-full h-2 bg-bdr2 rounded-full overflow-hidden flex" aria-hidden="true">
-                          <div className="h-full bg-ok2" style={{ width: `${(s.occupied / Math.max(s.total, 1)) * 100}%` }} />
-                          <div className="h-full bg-wn" style={{ width: `${(s.maintenance / Math.max(s.total, 1)) * 100}%` }} />
-                          <div className="h-full bg-pri2" style={{ width: `${(s.empty / Math.max(s.total, 1)) * 100}%` }} />
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-                <p className="text-[10px] text-ic flex items-center gap-3">
-                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-1 rounded bg-ok2" /> Đã ở</span>
-                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-1 rounded bg-wn" /> Bảo trì</span>
-                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-1 rounded bg-pri2" /> Trống</span>
+            <div className="bg-surf border border-bdr rounded-2xl p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-tx flex items-center gap-2">
+                  <BarChart3 size={16} className="text-lnk" />
+                  Thống kê lấp đầy đã được hợp nhất về Báo cáo
+                </h3>
+                <p className="text-xs text-mu">
+                  Xem tỷ lệ lấp đầy toàn khu, so sánh từng KTX và danh sách phòng quá tải tại một nguồn số liệu thống nhất.
                 </p>
               </div>
-
-              <div className="bg-surf border border-dgr rounded-2xl p-5 shadow-xl space-y-3">
-                <h3 className="text-sm font-bold text-tx flex items-center gap-2"><AlertCircle size={15} className="text-dgr" /> Phòng cần hỗ trợ (Quá tải)</h3>
-                {overloadedRooms.length === 0 ? (
-                  <p className="text-xs text-ic italic">Không có phòng nào quá tải.</p>
-                ) : (
-                  overloadedRooms.map(g => (
-                    <div key={`${g.ktx}-${g.day}-${g.room}`} className="flex items-center justify-between rounded-xl border border-dgr tint-dgr px-3 py-2">
-                      <span className="text-xs text-dgr">
-                        <b>{g.ktx || '—'}</b> · {g.day} · Phòng {g.room}
-                      </span>
-                      <span className="text-xs font-tabular font-bold text-dgr">{g.occupied}/{g.cap} giường</span>
-                    </div>
-                  ))
-                )}
-              </div>
+              <Link
+                href="/report-dashboard?tab=toan-khu"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-pri text-white text-xs font-bold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+              >
+                <BarChart3 size={14} />
+                <span>Mở Báo cáo Toàn khu</span>
+              </Link>
             </div>
           )}
           </div>
