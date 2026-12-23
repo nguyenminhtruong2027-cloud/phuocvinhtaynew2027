@@ -3088,7 +3088,15 @@ export default function BedManagementClient() {
       )}
 
       {/* Print QR labels modal */}
-      <BedQrPrintModal open={showQrPrint} onClose={() => setShowQrPrint(false)} lockedBed={null} />
+      <BedQrPrintModal
+        open={showQrPrint}
+        onClose={() => setShowQrPrint(false)}
+        lockedBed={null}
+        initialBeds={beds}
+        initialKtx={filterKtx}
+        initialDay={filterDay}
+        initialRoom={filterRoom}
+      />
 
       {/* ─── Assign Modal (Bottom Sheet on Mobile) ─── */}
       {assignTarget && (

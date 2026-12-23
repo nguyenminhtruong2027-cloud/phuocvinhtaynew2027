@@ -5,20 +5,81 @@ import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Loader2 } from 'lucide-react';
 
+const MAX_QR_CACHE = 400;
+const qrDataUrlCache = new Map<string, string>();
+const qrInFlight = new Map<string, Promise<string>>();
+
+function buildQrCacheKey(
+  text: string,
+  width: number,
+  margin: number,
+  darkColor: string,
+  lightColor: string
+): string {
+  return `${width}|${margin}|${darkColor}|${lightColor}|${text}`;
+}
+
+export function getCachedQrDataUrl(
+  text: string,
+  options?: { width?: number; margin?: number; darkColor?: string; lightColor?: string }
+): string | null {
+  if (!text) return null;
+  const key = buildQrCacheKey(
+    text,
+    options?.width ?? 320,
+    options?.margin ?? 2,
+    options?.darkColor ?? '#1b2430',
+    options?.lightColor ?? '#ffffff'
+  );
+  const hit = qrDataUrlCache.get(key);
+  if (!hit) return null;
+  // Refresh insertion order (LRU)
+  qrDataUrlCache.delete(key);
+  qrDataUrlCache.set(key, hit);
+  return hit;
+}
+
 export async function generateQrDataUrl(
   text: string,
   options?: { width?: number; margin?: number; darkColor?: string; lightColor?: string }
 ): Promise<string> {
   if (!text) return '';
-  return QRCode.toDataURL(text, {
-    width: options?.width ?? 320,
-    margin: options?.margin ?? 2,
+  const width = options?.width ?? 320;
+  const margin = options?.margin ?? 2;
+  const darkColor = options?.darkColor ?? '#1b2430';
+  const lightColor = options?.lightColor ?? '#ffffff';
+  const key = buildQrCacheKey(text, width, margin, darkColor, lightColor);
+
+  const cached = qrDataUrlCache.get(key);
+  if (cached) {
+    qrDataUrlCache.delete(key);
+    qrDataUrlCache.set(key, cached);
+    return cached;
+  }
+
+  const pending = qrInFlight.get(key);
+  if (pending) return pending;
+
+  const task = QRCode.toDataURL(text, {
+    width,
+    margin,
     errorCorrectionLevel: 'M',
-    color: {
-      dark: options?.darkColor ?? '#1b2430',
-      light: options?.lightColor ?? '#ffffff',
-    },
-  });
+    color: { dark: darkColor, light: lightColor },
+  })
+    .then(url => {
+      qrDataUrlCache.set(key, url);
+      if (qrDataUrlCache.size > MAX_QR_CACHE) {
+        const oldestKey = qrDataUrlCache.keys().next().value;
+        if (oldestKey !== undefined) qrDataUrlCache.delete(oldestKey);
+      }
+      return url;
+    })
+    .finally(() => {
+      qrInFlight.delete(key);
+    });
+
+  qrInFlight.set(key, task);
+  return task;
 }
 
 export async function downloadQrPng(
@@ -59,7 +120,10 @@ export function QrCodeImage({
   margin = 2,
   darkColor = '#1b2430',
 }: QrCodeImageProps) {
-  const [src, setSrc] = useState<string>('');
+  const renderWidth = Math.max(size * 2, 320);
+  const [src, setSrc] = useState<string>(
+    () => getCachedQrDataUrl(value, { width: renderWidth, margin, darkColor }) || ''
+  );
 
   useEffect(() => {
     let active = true;
@@ -67,7 +131,12 @@ export function QrCodeImage({
       setSrc('');
       return;
     }
-    generateQrDataUrl(value, { width: Math.max(size * 2, 320), margin, darkColor })
+    const cached = getCachedQrDataUrl(value, { width: renderWidth, margin, darkColor });
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
+    generateQrDataUrl(value, { width: renderWidth, margin, darkColor })
       .then(url => {
         if (active) setSrc(url);
       })
@@ -77,7 +146,7 @@ export function QrCodeImage({
     return () => {
       active = false;
     };
-  }, [value, size, margin, darkColor]);
+  }, [value, renderWidth, margin, darkColor]);
 
   if (!src) {
     return (
