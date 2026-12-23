@@ -40,7 +40,16 @@ import { getVNDateString } from '@/lib/vnDate';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { loadSavedRoomGenderMap, saveRoomGenderMap, syncRoomGenderToSupabase, fetchRoomLabelsAuthoritative } from '@/lib/roomGender';
-import { fetchRoomLocks, loadLocalRoomLocks, setRoomLockState, getRoomLockEntry, RoomLockMap } from '@/lib/roomLocks';
+import {
+  fetchRoomLocks,
+  loadLocalRoomLocks,
+  setRoomLockState,
+  setRoomLocksBulk,
+  getRoomLockEntry,
+  getRoomLockModeLabel,
+  RoomLockMap,
+  RoomLockMode,
+} from '@/lib/roomLocks';
 import { printDoorRosterSheets, DoorRosterRoomPayload } from '@/lib/doorRosterPrint';
 import { compareRoomsInBuilding, fetchRoomOrderMap, loadLocalRoomOrderMap, RoomOrderMap } from '@/lib/roomOrder';
 import {
@@ -1172,25 +1181,97 @@ export default function BedManagementClient() {
   );
 
   const handleToggleRoomLock = useCallback(
-    async (ktx: string, day: string, room: string, locked: boolean, reason?: string) => {
+    async (
+      ktx: string,
+      day: string,
+      room: string,
+      locked: boolean,
+      reason?: string,
+      extra?: { lockMode?: RoomLockMode; unlockAt?: string | null }
+    ) => {
       const actor = currentUser?.name || currentUser?.email || 'Admin';
-      const next = await setRoomLockState(roomLocks, ktx, day, room, locked, {
-        reason,
-        updatedBy: actor,
-      });
-      setRoomLocks(next);
-      addLog(
-        actor,
-        'Sửa',
-        locked
-          ? `Khóa phòng tạm thời: ${ktx} · ${day} · ${formatRoomDisplay(room)} (${reason || 'Bảo trì / vệ sinh'})`
-          : `Mở khóa phòng: ${ktx} · ${day} · ${formatRoomDisplay(room)}`
+      const modeLabel = getRoomLockModeLabel(extra?.lockMode);
+      const dueSuffix = extra?.unlockAt ? ` · dự kiến mở ${extra.unlockAt.split('-').reverse().join('/')}` : '';
+      try {
+        const next = await setRoomLockState(roomLocks, ktx, day, room, locked, {
+          reason,
+          updatedBy: actor,
+          lockMode: extra?.lockMode,
+          unlockAt: extra?.unlockAt,
+        });
+        setRoomLocks(next);
+        addLog(
+          actor,
+          'Sửa',
+          locked
+            ? `Khóa phòng (${modeLabel}): ${ktx} · ${day} · ${formatRoomDisplay(room)} (${reason || 'Bảo trì / vệ sinh'}${dueSuffix})`
+            : `Mở khóa phòng: ${ktx} · ${day} · ${formatRoomDisplay(room)}`
+        );
+        toast.success(
+          locked
+            ? `Đã khóa ${day} · ${formatRoomDisplay(room)} (${modeLabel})`
+            : `Đã mở khóa ${day} · ${formatRoomDisplay(room)}`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Không thể lưu trạng thái khóa phòng lên máy chủ.';
+        toast.error(msg);
+        throw err;
+      }
+    },
+    [roomLocks, currentUser, addLog]
+  );
+
+  const handleBulkToggleRoomLock = useCallback(
+    async (
+      rooms: OverviewRoomGroup[],
+      locked: boolean,
+      options?: { reason?: string; lockMode?: RoomLockMode; unlockAt?: string | null }
+    ) => {
+      if (rooms.length === 0) return;
+      const actor = currentUser?.name || currentUser?.email || 'Admin';
+      const modeLabel = getRoomLockModeLabel(options?.lockMode);
+      const res = await setRoomLocksBulk(
+        roomLocks,
+        rooms.map(r => ({ ktx: r.ktx, day: r.day, room: r.room })),
+        locked,
+        {
+          reason: options?.reason,
+          updatedBy: actor,
+          lockMode: options?.lockMode,
+          unlockAt: options?.unlockAt,
+        }
       );
-      toast.success(
-        locked
-          ? `Đã khóa tạm ${day} · ${formatRoomDisplay(room)} (xếp tự động sẽ bỏ qua)`
-          : `Đã mở khóa ${day} · ${formatRoomDisplay(room)}`
-      );
+      setRoomLocks(res.map);
+
+      if (res.succeeded.length > 0) {
+        const labels = res.succeeded
+          .slice(0, 8)
+          .map(r => formatRoomDisplay(r.room))
+          .join(', ');
+        const more = res.succeeded.length > 8 ? ` (+${res.succeeded.length - 8}P)` : '';
+        const dueSuffix = options?.unlockAt ? ` · dự kiến mở ${options.unlockAt.split('-').reverse().join('/')}` : '';
+        addLog(
+          actor,
+          'Sửa',
+          locked
+            ? `Khóa hàng loạt ${res.succeeded.length} phòng (${modeLabel}): ${labels}${more} (${options?.reason || 'Bảo trì / vệ sinh'}${dueSuffix})`
+            : `Mở khóa hàng loạt ${res.succeeded.length} phòng: ${labels}${more}`
+        );
+      }
+
+      if (res.failed.length === 0) {
+        toast.success(
+          locked
+            ? `Đã khóa ${res.succeeded.length} phòng (${modeLabel})`
+            : `Đã mở khóa ${res.succeeded.length} phòng`
+        );
+      } else if (res.succeeded.length > 0) {
+        toast.warning(
+          `Thành công ${res.succeeded.length} phòng, lỗi ${res.failed.length} phòng: ${res.failed[0].error}`
+        );
+      } else {
+        toast.error(res.failed[0]?.error || 'Không thể cập nhật khóa phòng hàng loạt.');
+      }
     },
     [roomLocks, currentUser, addLog]
   );
@@ -2549,6 +2630,7 @@ export default function BedManagementClient() {
                 onOpenBedDrawer={bed => setDrawerBed(bed)}
                 onSetRoomGender={handleSetRoomGender}
                 onToggleRoomLock={handleToggleRoomLock}
+                onBulkToggleRoomLock={handleBulkToggleRoomLock}
                 onPrintRoomRoster={handlePrintRoomRoster}
                 onPrintDayRosters={handlePrintDayRosters}
                 roomTicketCounts={roomTicketCounts}

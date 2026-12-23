@@ -3,18 +3,35 @@
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertTriangle,
   BedDouble,
   Box,
+  CalendarClock,
+  CheckSquare,
   ChevronRight,
+  History,
   Lock,
   Printer,
+  Square,
   Unlock,
   UserPlus,
   Wrench,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
-import { RoomLockMap, getRoomLockEntry } from '@/lib/roomLocks';
+import {
+  ROOM_LOCK_REASON_PRESETS,
+  RoomLockMap,
+  RoomLockMode,
+  getRoomLockEntry,
+  getRoomLockModeLabel,
+  isMaintenanceLockReason,
+  isRoomLockOverdue,
+  normalizeRoomLockMode,
+  normalizeUnlockDate,
+} from '@/lib/roomLocks';
+import { getVNDateString, getVNDateTimeDisplay } from '@/lib/vnDate';
 import { BedReservation } from '@/lib/bedReservations';
 import { UnassignedWorkerItem } from './UnassignedWorkersDock';
 
@@ -61,11 +78,30 @@ interface RoomOverviewBoardProps {
   onOpenEmptyBedAssign: (bed: OverviewBedRow) => void;
   onOpenBedDrawer: (bed: OverviewBedRow) => void;
   onSetRoomGender: (ktx: string, day: string, room: string, gender: 'male' | 'female' | 'auto') => Promise<void>;
-  onToggleRoomLock: (ktx: string, day: string, room: string, locked: boolean, reason?: string) => Promise<void>;
+  onToggleRoomLock: (
+    ktx: string,
+    day: string,
+    room: string,
+    locked: boolean,
+    reason?: string,
+    extra?: { lockMode?: RoomLockMode; unlockAt?: string | null }
+  ) => Promise<void>;
+  onBulkToggleRoomLock?: (
+    rooms: OverviewRoomGroup[],
+    locked: boolean,
+    options?: { reason?: string; lockMode?: RoomLockMode; unlockAt?: string | null }
+  ) => Promise<void>;
   onPrintRoomRoster: (room: OverviewRoomGroup) => Promise<void>;
   onPrintDayRosters: (dayLabel: string, rooms: OverviewRoomGroup[]) => Promise<void>;
   roomTicketCounts?: Record<string, number>;
   busy?: boolean;
+}
+
+function formatDateYmdVN(ymd?: string | null, short = false): string {
+  const clean = normalizeUnlockDate(ymd);
+  if (!clean) return '';
+  const [y, m, d] = clean.split('-');
+  return short ? `${d}/${m}` : `${d}/${m}/${y}`;
 }
 
 function getRoomGenderDisplay(
@@ -115,6 +151,7 @@ export default function RoomOverviewBoard({
   onOpenBedDrawer,
   onSetRoomGender,
   onToggleRoomLock,
+  onBulkToggleRoomLock,
   onPrintRoomRoster,
   onPrintDayRosters,
   roomTicketCounts,
@@ -127,7 +164,19 @@ export default function RoomOverviewBoard({
   const [dragOverBedId, setDragOverBedId] = useState<string | null>(null);
   const [printingRoomKey, setPrintingRoomKey] = useState<string | null>(null);
   const [lockReasonDraft, setLockReasonDraft] = useState<string>('');
+  const [lockModeDraft, setLockModeDraft] = useState<RoomLockMode>('intake_only');
+  const [lockUnlockAtDraft, setLockUnlockAtDraft] = useState<string>('');
   const [showLockReasonBox, setShowLockReasonBox] = useState<boolean>(false);
+  const [isLockSubmitting, setIsLockSubmitting] = useState<boolean>(false);
+  const [lockSubmitError, setLockSubmitError] = useState<string>('');
+
+  const [bulkMode, setBulkMode] = useState<boolean>(false);
+  const [selectedBulkKeys, setSelectedBulkKeys] = useState<string[]>([]);
+  const [bulkLockReason, setBulkLockReason] = useState<string>(ROOM_LOCK_REASON_PRESETS[0]);
+  const [bulkLockMode, setBulkLockMode] = useState<RoomLockMode>('intake_only');
+  const [bulkUnlockAt, setBulkUnlockAt] = useState<string>('');
+  const [bulkBusy, setBulkBusy] = useState<boolean>(false);
+  const todayVN = useMemo(() => getVNDateString(), []);
 
   const dayTabs = useMemo(() => {
     const map = new Map<string, { day: string; rooms: number; emptyBeds: number; occupied: number; cap: number }>();
@@ -147,9 +196,30 @@ export default function RoomOverviewBoard({
     return dayTabs.some(d => d.day === selectedDay) ? selectedDay : 'ALL';
   }, [selectedDay, dayTabs]);
 
+  const dayScopedRooms = useMemo(() => {
+    return effectiveDay === 'ALL' ? roomGroups : roomGroups.filter(r => r.day === effectiveDay);
+  }, [roomGroups, effectiveDay]);
+
+  const issueLockStats = useMemo(() => {
+    let issuesLocked = 0;
+    let overdueLocks = 0;
+    for (const r of dayScopedRooms) {
+      const lockEntry = getRoomLockEntry(roomLocks, r.ktx, r.day, r.room);
+      const locked = Boolean(lockEntry);
+      const roomKey = `${r.ktx}||${r.day}||${r.room}`;
+      const openTickets = roomTicketCounts?.[roomKey] || 0;
+      if (locked || r.maintenance > 0 || openTickets > 0 || r.overloaded) {
+        issuesLocked += 1;
+      }
+      if (isRoomLockOverdue(lockEntry, todayVN)) {
+        overdueLocks += 1;
+      }
+    }
+    return { issuesLocked, overdueLocks };
+  }, [dayScopedRooms, roomLocks, roomTicketCounts, todayVN]);
+
   const filteredRooms = useMemo(() => {
-    return roomGroups.filter(r => {
-      if (effectiveDay !== 'ALL' && r.day !== effectiveDay) return false;
+    return dayScopedRooms.filter(r => {
       const locked = Boolean(getRoomLockEntry(roomLocks, r.ktx, r.day, r.room));
       const reservedInRoom = r.beds.filter(b => Boolean(getReservationForBed(b))).length;
       const availableEmpty = Math.max(0, r.empty - reservedInRoom);
@@ -162,7 +232,41 @@ export default function RoomOverviewBoard({
       if (quickFilter === 'issues_locked') return locked || r.maintenance > 0 || openTickets > 0 || r.overloaded;
       return true;
     });
-  }, [roomGroups, effectiveDay, quickFilter, roomLocks, getReservationForBed, roomTicketCounts]);
+  }, [dayScopedRooms, quickFilter, roomLocks, getReservationForBed, roomTicketCounts]);
+
+  const writableFilteredRooms = useMemo(
+    () => filteredRooms.filter(r => canWriteRoom(r.ktx, r.day)),
+    [filteredRooms, canWriteRoom]
+  );
+
+  const selectedBulkKeySet = useMemo(() => new Set(selectedBulkKeys), [selectedBulkKeys]);
+
+  const selectedBulkRooms = useMemo(
+    () => writableFilteredRooms.filter(r => selectedBulkKeySet.has(`${r.ktx}||${r.day}||${r.room}`)),
+    [writableFilteredRooms, selectedBulkKeySet]
+  );
+
+  const toggleBulkKey = (roomKey: string) => {
+    setSelectedBulkKeys(prev =>
+      prev.includes(roomKey) ? prev.filter(k => k !== roomKey) : [...prev, roomKey]
+    );
+  };
+
+  const handleBulkAction = async (locked: boolean) => {
+    if (!onBulkToggleRoomLock || selectedBulkRooms.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkToggleRoomLock(selectedBulkRooms, locked, {
+        reason: bulkLockReason.trim() || ROOM_LOCK_REASON_PRESETS[0],
+        lockMode: bulkLockMode,
+        unlockAt: normalizeUnlockDate(bulkUnlockAt),
+      });
+      setSelectedBulkKeys([]);
+      setBulkMode(false);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const groupedByDay = useMemo(() => {
     const map = new Map<string, { ktx: string; day: string; rooms: OverviewRoomGroup[] }>();
@@ -253,32 +357,181 @@ export default function RoomOverviewBoard({
           ))}
         </div>
 
-        {/* Room occupancy filter */}
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto">
-          {(
-            [
-              { id: 'all', label: 'Tất cả' },
-              { id: 'has_space', label: 'Còn chỗ' },
-              { id: 'empty_100', label: 'Trống 100%' },
-              { id: 'full', label: 'Đã đầy' },
-              { id: 'issues_locked', label: 'Khóa / Bảo trì' },
-            ] as Array<{ id: RoomQuickFilter; label: string }>
-          ).map(tab => (
+        {/* Room occupancy filter + Bulk Lock toggle */}
+        <div className="flex items-center gap-2 overflow-x-auto">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr">
+            {(
+              [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'has_space', label: 'Còn chỗ' },
+                { id: 'empty_100', label: 'Trống 100%' },
+                { id: 'full', label: 'Đã đầy' },
+                {
+                  id: 'issues_locked',
+                  label:
+                    issueLockStats.issuesLocked > 0
+                      ? `Khóa / Bảo trì (${issueLockStats.issuesLocked})`
+                      : 'Khóa / Bảo trì',
+                },
+              ] as Array<{ id: RoomQuickFilter; label: string }>
+            ).map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setQuickFilter(tab.id)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  quickFilter === tab.id
+                    ? 'bg-act text-tx font-semibold border border-bdr2'
+                    : 'text-mu hover:text-tx'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.id === 'issues_locked' && issueLockStats.overdueLocks > 0 && (
+                  <span
+                    className="inline-flex items-center px-1 py-0.2 rounded bg-dgr/15 text-dgr text-[10px] font-bold font-tabular"
+                    title={`${issueLockStats.overdueLocks} phòng quá hạn mở khóa`}
+                  >
+                    {issueLockStats.overdueLocks}!
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {onBulkToggleRoomLock && writableFilteredRooms.length > 0 && (
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setQuickFilter(tab.id)}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                quickFilter === tab.id
-                  ? 'bg-act text-tx font-semibold border border-bdr2'
-                  : 'text-mu hover:text-tx'
+              onClick={() => {
+                setBulkMode(prev => {
+                  if (prev) setSelectedBulkKeys([]);
+                  return !prev;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                bulkMode
+                  ? 'border-wn bg-wn/15 text-wn'
+                  : 'border-bdr bg-surf text-tx hover:bg-act'
               }`}
+              title="Chọn nhiều phòng để khóa hoặc mở khóa cùng lúc"
             >
-              {tab.label}
+              <CheckSquare size={13} />
+              <span>{bulkMode ? 'Hủy chọn' : 'Chọn nhiều phòng'}</span>
             </button>
-          ))}
+          )}
         </div>
       </div>
+
+      {/* Bulk Lock / Unlock Action Bar */}
+      {bulkMode && onBulkToggleRoomLock && (
+        <div className="rounded-xl border border-wn/50 bg-surf p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-tx">
+              <Lock size={14} className="text-wn" />
+              <span>
+                Đang chọn <strong className="text-wn font-tabular">{selectedBulkRooms.length}</strong> / {writableFilteredRooms.length} phòng có quyền sửa
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedBulkKeys(writableFilteredRooms.map(r => `${r.ktx}||${r.day}||${r.room}`))
+                }
+                className="px-2 py-1 rounded-md border border-bdr bg-page text-[11px] font-medium text-tx hover:bg-act cursor-pointer"
+              >
+                Chọn tất cả đang lọc
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedBulkKeys([])}
+                className="px-2 py-1 rounded-md border border-bdr bg-page text-[11px] font-medium text-mu hover:text-tx cursor-pointer"
+              >
+                Bỏ chọn
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-page border border-bdr text-[11px]">
+              {(
+                [
+                  { id: 'intake_only', label: 'Chỉ khóa nhận thêm' },
+                  { id: 'full_block', label: 'Khóa toàn bộ' },
+                ] as const
+              ).map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setBulkLockMode(opt.id)}
+                  className={`px-2 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
+                    bulkLockMode === opt.id
+                      ? 'bg-wn text-white'
+                      : 'text-mu hover:text-tx'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              value={bulkLockReason}
+              onChange={e => setBulkLockReason(e.target.value)}
+              placeholder="Lý do khóa hàng loạt..."
+              className="flex-1 min-w-[180px] bg-page border border-bdr2 rounded-lg px-2.5 py-1.5 text-xs text-tx focus:outline-none"
+            />
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-mu whitespace-nowrap">
+              <CalendarClock size={12} />
+              <span>Mở lại:</span>
+              <input
+                type="date"
+                value={bulkUnlockAt}
+                min={todayVN}
+                onChange={e => setBulkUnlockAt(e.target.value)}
+                className="bg-page border border-bdr2 rounded-lg px-2 py-1 text-xs text-tx focus:outline-none"
+              />
+            </label>
+
+            <button
+              type="button"
+              disabled={bulkBusy || busy || selectedBulkRooms.length === 0}
+              onClick={() => void handleBulkAction(true)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-wn text-white text-xs font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+            >
+              <Lock size={12} />
+              <span>{bulkBusy ? 'Đang xử lý...' : `Khóa (${selectedBulkRooms.length})`}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={bulkBusy || busy || selectedBulkRooms.length === 0}
+              onClick={() => void handleBulkAction(false)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-bdr2 bg-page text-tx hover:bg-act text-xs font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+            >
+              <Unlock size={12} />
+              <span>Mở khóa ({selectedBulkRooms.length})</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {ROOM_LOCK_REASON_PRESETS.map(preset => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setBulkLockReason(preset)}
+                className={`px-2 py-0.5 rounded-md border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                  bulkLockReason === preset
+                    ? 'border-wn bg-wn/15 text-wn'
+                    : 'border-bdr bg-page text-mu hover:text-tx'
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Main Content: Room Cards Grid + Optional Side-by-Side Room Detail Drawer */}
       <div className={`grid gap-4 items-start ${activeRoom ? 'grid-cols-1 xl:grid-cols-12' : 'grid-cols-1'}`}>
@@ -324,8 +577,12 @@ export default function RoomOverviewBoard({
                     {section.rooms.map(room => {
                       const roomKey = `${room.ktx}||${room.day}||${room.room}`;
                       const isSelected = activeRoomKey === roomKey;
+                      const isBulkSelected = selectedBulkKeySet.has(roomKey);
+                      const canEditCard = canWriteRoom(room.ktx, room.day);
                       const lockEntry = getRoomLockEntry(roomLocks, room.ktx, room.day, room.room);
                       const isLocked = Boolean(lockEntry);
+                      const lockMode = normalizeRoomLockMode(lockEntry?.lockMode);
+                      const lockOverdue = isRoomLockOverdue(lockEntry, todayVN);
                       const gInfo = getRoomGenderDisplay(room, roomGenderMap);
                       const totalBeds = room.beds.length;
                       const reservedInRoom = room.beds.filter(b => Boolean(getReservationForBed(b))).length;
@@ -385,12 +642,21 @@ export default function RoomOverviewBoard({
                             }
                           }}
                           onClick={() => {
+                            if (bulkMode) {
+                              if (!canEditCard) {
+                                toast.warning(`Bạn không có quyền khóa/mở ${formatRoomDisplay(room.room)}`);
+                                return;
+                              }
+                              toggleBulkKey(roomKey);
+                              return;
+                            }
                             if (pickedWorker && compat?.ok) {
                               void onQuickAssignWorkerToRoom(pickedWorker, room);
                               setActiveRoomKey(roomKey);
                             } else {
                               setActiveRoomKey(isSelected ? null : roomKey);
                               setShowLockReasonBox(false);
+                              setLockSubmitError('');
                             }
                           }}
                           role="button"
@@ -398,33 +664,69 @@ export default function RoomOverviewBoard({
                           onKeyDown={e => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
+                              if (bulkMode) {
+                                if (canEditCard) toggleBulkKey(roomKey);
+                                return;
+                              }
                               setActiveRoomKey(isSelected ? null : roomKey);
+                              setShowLockReasonBox(false);
+                              setLockSubmitError('');
                             }
                           }}
                           className={`group rounded-xl border p-3 text-left transition-all cursor-pointer select-none ${
-                            isDragOver
-                              ? 'border-pri2 bg-bdg/60 ring-2 ring-pri2/35'
-                              : isSelected
-                                ? 'border-pri2 bg-bdg/30 ring-1 ring-pri2/40'
-                                : isLocked
-                                  ? 'border-wn/60 bg-surf opacity-85 hover:opacity-100'
-                                  : pickedWorker && compat && !compat.ok
-                                    ? 'border-bdr bg-surf opacity-45'
-                                    : pickedWorker && compat?.ok
-                                      ? 'border-ok2/60 bg-surf hover:border-ok2 hover:bg-okbg/25'
-                                      : 'border-bdr bg-surf hover:border-bdr2 hover:bg-act/40'
+                            bulkMode && isBulkSelected
+                              ? 'border-wn bg-wn/10 ring-1 ring-wn/50'
+                              : bulkMode && !canEditCard
+                                ? 'border-bdr bg-surf opacity-45 cursor-not-allowed'
+                                : isDragOver
+                                  ? 'border-pri2 bg-bdg/60 ring-2 ring-pri2/35'
+                                  : isSelected
+                                    ? 'border-pri2 bg-bdg/30 ring-1 ring-pri2/40'
+                                    : isLocked
+                                      ? lockOverdue
+                                        ? 'border-dgr/70 bg-surf opacity-90 hover:opacity-100'
+                                        : 'border-wn/60 bg-surf opacity-85 hover:opacity-100'
+                                      : pickedWorker && compat && !compat.ok
+                                        ? 'border-bdr bg-surf opacity-45'
+                                        : pickedWorker && compat?.ok
+                                          ? 'border-ok2/60 bg-surf hover:border-ok2 hover:bg-okbg/25'
+                                          : 'border-bdr bg-surf hover:border-bdr2 hover:bg-act/40'
                           }`}
                         >
                           {/* Top Row: Room Name + Gender/Lock text */}
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 min-w-0">
+                              {bulkMode && (
+                                isBulkSelected ? (
+                                  <CheckSquare size={14} className="text-wn shrink-0" />
+                                ) : (
+                                  <Square size={14} className="text-ic shrink-0" />
+                                )
+                              )}
                               <span className="text-sm font-bold text-tx truncate">
                                 {formatRoomDisplay(room.room)}
                               </span>
-                              {isLocked && <Lock size={12} className="text-wn shrink-0" />}
+                              {isLocked && (
+                                <Lock
+                                  size={12}
+                                  className={lockOverdue ? 'text-dgr shrink-0' : 'text-wn shrink-0'}
+                                />
+                              )}
                             </div>
-                            <span className={`text-[11px] font-semibold whitespace-nowrap ${isLocked ? 'text-wn' : genderColor}`}>
-                              {isLocked ? 'Đang khóa' : gInfo.label}
+                            <span
+                              className={`text-[11px] font-semibold whitespace-nowrap ${
+                                isLocked
+                                  ? lockOverdue
+                                    ? 'text-dgr'
+                                    : 'text-wn'
+                                  : genderColor
+                              }`}
+                            >
+                              {isLocked
+                                ? lockMode === 'full_block'
+                                  ? 'Khóa kín'
+                                  : 'Khóa nhận'
+                                : gInfo.label}
                             </span>
                           </div>
 
@@ -464,11 +766,28 @@ export default function RoomOverviewBoard({
 
                           {(() => {
                             const openTickets = roomTicketCounts?.[roomKey] || 0;
-                            if (room.maintenance <= 0 && reservedInRoom <= 0 && !room.overloaded && openTickets <= 0) {
+                            const hasUnlockDate = Boolean(isLocked && normalizeUnlockDate(lockEntry?.unlockAt));
+                            if (
+                              room.maintenance <= 0 &&
+                              reservedInRoom <= 0 &&
+                              !room.overloaded &&
+                              openTickets <= 0 &&
+                              !lockOverdue &&
+                              !hasUnlockDate
+                            ) {
                               return null;
                             }
                             return (
                               <div className="mt-1.5 pt-1.5 border-t border-bdr flex items-center flex-wrap gap-2 text-[10.5px] font-medium">
+                                {lockOverdue ? (
+                                  <span className="inline-flex items-center gap-0.5 text-dgr font-semibold">
+                                    <AlertTriangle size={10} /> Quá hạn mở ({formatDateYmdVN(lockEntry?.unlockAt, true)})
+                                  </span>
+                                ) : hasUnlockDate ? (
+                                  <span className="inline-flex items-center gap-0.5 text-wn">
+                                    <CalendarClock size={10} /> Mở {formatDateYmdVN(lockEntry?.unlockAt, true)}
+                                  </span>
+                                ) : null}
                                 {openTickets > 0 && (
                                   <span className="inline-flex items-center gap-0.5 text-dgr font-semibold">
                                     <Wrench size={10} /> {openTickets} phiếu hỏng
@@ -567,24 +886,35 @@ export default function RoomOverviewBoard({
                       {canEdit && (
                         <button
                           type="button"
-                          disabled={busy}
-                          onClick={() => {
+                          disabled={busy || isLockSubmitting}
+                          onClick={async () => {
                             if (isLocked) {
-                              void onToggleRoomLock(activeRoom.ktx, activeRoom.day, activeRoom.room, false);
-                              setShowLockReasonBox(false);
+                              setIsLockSubmitting(true);
+                              setLockSubmitError('');
+                              try {
+                                await onToggleRoomLock(activeRoom.ktx, activeRoom.day, activeRoom.room, false);
+                                setShowLockReasonBox(false);
+                              } catch (err) {
+                                setLockSubmitError(err instanceof Error ? err.message : 'Không thể mở khóa phòng.');
+                              } finally {
+                                setIsLockSubmitting(false);
+                              }
                             } else {
-                              setLockReasonDraft('Tạm khóa sửa chữa / vệ sinh');
+                              setLockSubmitError('');
+                              setLockModeDraft('intake_only');
+                              setLockUnlockAtDraft('');
+                              setLockReasonDraft(prev => prev || ROOM_LOCK_REASON_PRESETS[0]);
                               setShowLockReasonBox(prev => !prev);
                             }
                           }}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                             isLocked
                               ? 'border-wn bg-wn/15 text-wn hover:bg-wn/25'
                               : 'border-bdr2 bg-page text-tx hover:bg-act'
                           }`}
                         >
                           {isLocked ? <Unlock size={12} /> : <Lock size={12} />}
-                          <span>{isLocked ? 'Mở khóa' : 'Khóa phòng'}</span>
+                          <span>{isLocked ? (isLockSubmitting ? 'Đang mở...' : 'Mở khóa') : 'Khóa phòng'}</span>
                         </button>
                       )}
 
@@ -610,44 +940,268 @@ export default function RoomOverviewBoard({
                       </Link>
                     </div>
 
-                    {/* Optional Lock Reason Input */}
+                    {/* Enhanced Inline Lock Box */}
                     {showLockReasonBox && !isLocked && (
-                      <div className="p-2.5 rounded-lg bg-page border border-wn/50 space-y-2">
-                        <p className="text-xs font-semibold text-wn">
-                          Khóa tạm thời {formatRoomDisplay(activeRoom.room)} (thuật toán xếp tự động sẽ bỏ qua phòng này)
-                        </p>
-                        <div className="flex items-center gap-2">
+                      <div className="p-3 rounded-lg bg-page border border-wn/50 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-semibold text-wn">
+                            Khóa tạm thời {formatRoomDisplay(activeRoom.room)}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowLockReasonBox(false);
+                              setLockSubmitError('');
+                            }}
+                            className="text-mu hover:text-tx cursor-pointer"
+                            aria-label="Đóng khung khóa phòng"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+
+                        {/* Lock Mode Selector */}
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setLockModeDraft('intake_only')}
+                            className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                              lockModeDraft === 'intake_only'
+                                ? 'border-wn bg-wn/15 text-tx'
+                                : 'border-bdr bg-surf text-mu hover:text-tx'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold">Chỉ khóa nhận thêm</div>
+                            <div className="text-[10px] text-mu leading-tight mt-0.5">
+                              Chặn xếp thêm người, người cũ ở bình thường
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLockModeDraft('full_block')}
+                            className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                              lockModeDraft === 'full_block'
+                                ? 'border-dgr bg-dgr/10 text-tx'
+                                : 'border-bdr bg-surf text-mu hover:text-tx'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold">Khóa toàn bộ</div>
+                            <div className="text-[10px] text-mu leading-tight mt-0.5">
+                              Tạm ngưng vận hành / niêm phong phòng
+                            </div>
+                          </button>
+                        </div>
+
+                        {/* Context Warnings */}
+                        {(activeRoom.occupied > 0 || reservedInRoom > 0) && (
+                          <div
+                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] space-y-0.5 ${
+                              lockModeDraft === 'full_block' && activeRoom.occupied > 0
+                                ? 'tint-dgr border-dgr/40 text-dgr'
+                                : 'tint-wn border-wn/35 text-wn'
+                            }`}
+                          >
+                            {activeRoom.occupied > 0 && (
+                              <div className="flex items-start gap-1.5">
+                                <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+                                <span>
+                                  Phòng đang có <strong>{activeRoom.occupied} người ở</strong>
+                                  {lockModeDraft === 'full_block'
+                                    ? ' — hãy cân nhắc chuyển người ra hoặc chọn “Chỉ khóa nhận thêm”.'
+                                    : ' — hệ thống chỉ chặn nhận thêm & xếp tự động.'}
+                                </span>
+                              </div>
+                            )}
+                            {reservedInRoom > 0 && (
+                              <div className="flex items-start gap-1.5">
+                                <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+                                <span>
+                                  Có <strong>{reservedInRoom} giường đang giữ chỗ</strong> trong phòng này.
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Quick Reason Presets */}
+                        <div className="flex flex-wrap gap-1">
+                          {ROOM_LOCK_REASON_PRESETS.map(preset => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setLockReasonDraft(preset)}
+                              className={`px-2 py-0.5 rounded-md border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                                lockReasonDraft === preset
+                                  ? 'border-wn bg-wn/15 text-wn'
+                                  : 'border-bdr bg-surf text-mu hover:text-tx'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="space-y-2">
                           <input
                             value={lockReasonDraft}
                             onChange={e => setLockReasonDraft(e.target.value)}
-                            placeholder="Lý do khóa phòng..."
-                            className="flex-1 bg-surf border border-bdr2 rounded-lg px-2.5 py-1.5 text-xs text-tx focus:outline-none"
+                            placeholder="Nhập lý do khóa phòng..."
+                            className="w-full bg-surf border border-bdr2 rounded-lg px-2.5 py-1.5 text-xs text-tx focus:outline-none"
                           />
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await onToggleRoomLock(
-                                activeRoom.ktx,
-                                activeRoom.day,
-                                activeRoom.room,
-                                true,
-                                lockReasonDraft
-                              );
-                              setShowLockReasonBox(false);
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-wn text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                          >
-                            Xác nhận khóa
-                          </button>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-mu">
+                              <CalendarClock size={12} />
+                              <span>Dự kiến mở lại:</span>
+                              <input
+                                type="date"
+                                value={lockUnlockAtDraft}
+                                min={todayVN}
+                                onChange={e => setLockUnlockAtDraft(e.target.value)}
+                                className="bg-surf border border-bdr2 rounded-lg px-2 py-1 text-xs text-tx focus:outline-none"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              disabled={isLockSubmitting || busy}
+                              onClick={async () => {
+                                setIsLockSubmitting(true);
+                                setLockSubmitError('');
+                                try {
+                                  await onToggleRoomLock(
+                                    activeRoom.ktx,
+                                    activeRoom.day,
+                                    activeRoom.room,
+                                    true,
+                                    lockReasonDraft.trim() || ROOM_LOCK_REASON_PRESETS[0],
+                                    {
+                                      lockMode: lockModeDraft,
+                                      unlockAt: normalizeUnlockDate(lockUnlockAtDraft),
+                                    }
+                                  );
+                                  setShowLockReasonBox(false);
+                                } catch (err) {
+                                  setLockSubmitError(
+                                    err instanceof Error ? err.message : 'Không thể lưu trạng thái khóa phòng.'
+                                  );
+                                } finally {
+                                  setIsLockSubmitting(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-wn text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                            >
+                              {isLockSubmitting ? 'Đang lưu...' : 'Xác nhận khóa'}
+                            </button>
+                          </div>
                         </div>
+
+                        {lockSubmitError && (
+                          <p className="text-[11px] font-medium text-dgr">{lockSubmitError}</p>
+                        )}
                       </div>
                     )}
 
-                    {isLocked && (
-                      <div className="px-3 py-2 rounded-lg tint-wn border border-wn/40 text-xs text-wn">
-                        Phòng đang tạm khóa: <strong>{lockEntry?.reason || 'Đang vệ sinh / bảo trì'}</strong>
-                      </div>
-                    )}
+                    {/* Rich Locked Banner with Mode, Metadata, Overdue Alert, Maintenance Hint & Links */}
+                    {isLocked && (() => {
+                      const lockMode = normalizeRoomLockMode(lockEntry?.lockMode);
+                      const lockOverdue = isRoomLockOverdue(lockEntry, todayVN);
+                      const openTickets = roomTicketCounts?.[roomKey] || 0;
+                      const maintReason = isMaintenanceLockReason(lockEntry?.reason);
+                      const updatedAtDisplay = lockEntry?.updatedAt
+                        ? getVNDateTimeDisplay(lockEntry.updatedAt)
+                        : '';
+                      const unlockAtDisplay = formatDateYmdVN(lockEntry?.unlockAt);
+                      const historyUrl = `/user-management?tab=audit&search=${encodeURIComponent(
+                        formatRoomDisplay(activeRoom.room)
+                      )}`;
+
+                      return (
+                        <div
+                          className={`px-3 py-2.5 rounded-lg border text-xs space-y-1.5 ${
+                            lockOverdue
+                              ? 'tint-dgr border-dgr/45 text-dgr'
+                              : 'tint-wn border-wn/40 text-wn'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-semibold flex items-center gap-1.5">
+                              {lockOverdue ? <AlertTriangle size={13} /> : <Lock size={13} />}
+                              <span>{getRoomLockModeLabel(lockMode)}:</span>
+                              <strong className="text-tx">
+                                {lockEntry?.reason || 'Đang vệ sinh / bảo trì'}
+                              </strong>
+                            </div>
+                            {lockOverdue && (
+                              <span className="text-[10.5px] font-bold uppercase tracking-wide">
+                                Quá hạn mở
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-mu">
+                            {lockEntry?.updatedBy && (
+                              <span>
+                                Người khóa: <strong className="text-tx">{lockEntry.updatedBy}</strong>
+                              </span>
+                            )}
+                            {updatedAtDisplay && <span>Lúc {updatedAtDisplay}</span>}
+                            {unlockAtDisplay && (
+                              <span className={lockOverdue ? 'text-dgr font-semibold' : 'text-tx'}>
+                                Dự kiến mở: {unlockAtDisplay}
+                              </span>
+                            )}
+                          </div>
+
+                          {maintReason && openTickets === 0 && canEdit && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-current/15 text-[11px]">
+                              <span>Không còn phiếu bảo trì mở — có thể mở khóa phòng?</span>
+                              <button
+                                type="button"
+                                disabled={isLockSubmitting || busy}
+                                onClick={async () => {
+                                  setIsLockSubmitting(true);
+                                  setLockSubmitError('');
+                                  try {
+                                    await onToggleRoomLock(activeRoom.ktx, activeRoom.day, activeRoom.room, false);
+                                  } catch (err) {
+                                    setLockSubmitError(
+                                      err instanceof Error ? err.message : 'Không thể mở khóa phòng.'
+                                    );
+                                  } finally {
+                                    setIsLockSubmitting(false);
+                                  }
+                                }}
+                                className="font-bold underline cursor-pointer hover:opacity-80"
+                              >
+                                Mở khóa ngay
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px]">
+                            <Link
+                              href={historyUrl}
+                              className="inline-flex items-center gap-1 font-semibold underline hover:opacity-80"
+                            >
+                              <History size={11} />
+                              <span>Lịch sử khóa</span>
+                            </Link>
+                            {maintReason && (
+                              <Link
+                                href="/facilities?tab=maintenance"
+                                className="inline-flex items-center gap-1 font-semibold underline hover:opacity-80"
+                              >
+                                <Wrench size={11} />
+                                <span>Bảo trì CSVC</span>
+                              </Link>
+                            )}
+                          </div>
+
+                          {lockSubmitError && (
+                            <p className="text-[11px] font-medium text-dgr">{lockSubmitError}</p>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {(roomTicketCounts?.[roomKey] || 0) > 0 && (
                       <div className="px-3 py-2 rounded-lg tint-dgr border border-dgr/40 text-xs text-dgr flex items-center justify-between gap-2">
@@ -733,22 +1287,32 @@ export default function RoomOverviewBoard({
                                       onOpenBedDrawer(bed);
                                       return;
                                     }
-                                    if (pickedWorker && !isLocked) {
+                                    if (isLocked) {
+                                      toast.warning(
+                                        `Phòng ${formatRoomDisplay(activeRoom.room)} đang khóa (${getRoomLockModeLabel(
+                                          lockEntry?.lockMode
+                                        )}) — vui lòng mở khóa trước khi gán giường.`
+                                      );
+                                      return;
+                                    }
+                                    if (pickedWorker) {
                                       void onQuickAssignWorkerToBed(pickedWorker, bed);
                                       return;
                                     }
                                     onOpenEmptyBedAssign(bed);
                                   }}
-                                  className={`w-full px-2.5 py-2 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                                  className={`w-full px-2.5 py-2 text-left transition-colors flex items-center justify-between gap-2 ${
                                     isBedDragOver
-                                      ? 'bg-bdg/70'
+                                      ? 'bg-bdg/70 cursor-pointer'
                                       : isOccupied
-                                        ? 'hover:bg-act/60'
+                                        ? 'hover:bg-act/60 cursor-pointer'
                                         : isMaint
-                                          ? 'tint-wn hover:opacity-90'
-                                          : pickedWorker && !isLocked
-                                            ? 'hover:bg-okbg/45'
-                                            : 'hover:bg-act/50'
+                                          ? 'tint-wn hover:opacity-90 cursor-pointer'
+                                          : isLocked
+                                            ? 'bg-page/40 opacity-65 cursor-not-allowed'
+                                            : pickedWorker
+                                              ? 'hover:bg-okbg/45 cursor-pointer'
+                                              : 'hover:bg-act/50 cursor-pointer'
                                   }`}
                                 >
                                   <div className="min-w-0 flex-1">
@@ -778,9 +1342,13 @@ export default function RoomOverviewBoard({
                                       <div className="mt-0.5 text-[11px] font-semibold text-purple-400 truncate">
                                         Giữ chỗ: {resv.group_name}
                                       </div>
+                                    ) : isLocked ? (
+                                      <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-wn font-medium truncate">
+                                        <span>Đang khóa phòng — không thể gán</span>
+                                      </div>
                                     ) : (
                                       <div className="mt-0.5 text-[11px] text-ok font-medium truncate">
-                                        {pickedWorker && !isLocked
+                                        {pickedWorker
                                           ? `Bấm xếp ${pickedWorker.hoVaTen}`
                                           : 'Còn trống — bấm để gán'}
                                       </div>
@@ -788,7 +1356,11 @@ export default function RoomOverviewBoard({
                                   </div>
 
                                   {!isOccupied && !isMaint && !resv && (
-                                    <UserPlus size={13} className="text-ok shrink-0" />
+                                    isLocked ? (
+                                      <Lock size={12} className="text-wn shrink-0" />
+                                    ) : (
+                                      <UserPlus size={13} className="text-ok shrink-0" />
+                                    )
                                   )}
                                 </button>
                               );
