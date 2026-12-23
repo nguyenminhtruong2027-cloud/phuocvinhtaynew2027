@@ -1,4 +1,7 @@
 'use client';
+import {useHubFilter} from '@/lib/useHubView';
+import dynamic from 'next/dynamic';
+import { inventory } from '@/lib/inventory';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -18,16 +21,18 @@ import {
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { AdaptiveActionMenu } from '@/components/ui/AdaptiveActionMenu';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
-import Sync3DBlueprintModal from './Sync3DBlueprintModal';
-import BulkEquipmentModal, { EquipmentNumericField } from './BulkEquipmentModal';
+const Sync3DBlueprintModal=dynamic(()=>import('./Sync3DBlueprintModal'));
+import type { EquipmentNumericField } from './BulkEquipmentModal';
+const BulkEquipmentModal=dynamic(()=>import('./BulkEquipmentModal'));
 import RenumberRoomsModal, { ALL_DAYS_SCOPE } from './RenumberRoomsModal';
-import CopyTemplateModal from './CopyTemplateModal';
+const CopyTemplateModal=dynamic(()=>import('./CopyTemplateModal'));
 import AddDiningHallsModal, {
   OFFICIAL_DINING_DAY,
   detectDiningHallSlot,
   getMissingDiningHalls,
 } from './AddDiningHallsModal';
-import DayOrderModal, { type DaySummaryItem } from './DayOrderModal';
+import type { DaySummaryItem } from './DayOrderModal';
+const DayOrderModal=dynamic(()=>import('./DayOrderModal'));
 import { cascadeRenameRooms, type RoomRenameOp } from '@/lib/roomRenameSync';
 import {
   useKtxStructure,
@@ -937,8 +942,20 @@ export default function FacilitiesClient() {
     [isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]
   );
 
+  const [desktop,setDesktop]=useState(false);
+  useEffect(()=>{
+    const media=window.matchMedia('(min-width: 1024px)');
+    const update=()=>setDesktop(media.matches);
+    update();
+    media.addEventListener('change',update);
+    return ()=>media.removeEventListener('change',update);
+  },[]);
+  const [loadError,setLoadError]=useState(false);
+  const [lastVerified,setLastVerified]=useState('');
+  const [showAssets,setShowAssets]=useState(false);
+  const requestId=useRef(0);
   const fetchFacilities = useCallback(async (options?: { silent?: boolean }) => {
-    const silent = Boolean(options?.silent);
+    const request=++requestId.current; const silent = Boolean(options?.silent);
     if (!silent) setLoading(true);
     try {
       const FACILITY_COLS_EXT =
@@ -946,7 +963,7 @@ export default function FacilitiesClient() {
       const FACILITY_COLS_CORE =
         'id, ktx, day, phong_khu_vuc, giuong, dieu_hoa, tu, quat, o_cam_dien, remote, bong_tuyp, ban_an, ghe_an, ghi_chu, room_type, is_visible';
       let selectCols: string = FACILITY_COLS_EXT;
-      const overridesPromise = fetchBunkOverridesMap();
+      const overridesPromise = fetchBunkOverridesMap().catch(()=>null);
       const PAGE_SIZE = 1000;
       const allData: any[] = [];
       let from = 0;
@@ -971,16 +988,17 @@ export default function FacilitiesClient() {
           error = retry.error;
         }
         if (error) {
-          console.error('Fetch facilities error:', error.message);
-          break;
+          throw error;
         }
         const chunk = data || [];
         allData.push(...chunk);
         if (chunk.length < PAGE_SIZE) break;
+        if(page===29) throw Error('Chưa tải đủ danh mục');
         from += PAGE_SIZE;
       }
 
       const bunkOverrides = await overridesPromise;
+      if(!bunkOverrides)throw Error('Thiếu cấu hình giường');
       const byId = new Map<string, FacilityRow>();
       allData.forEach((r: any, idx: number) => {
         const id = String(r?.id ?? `fac-${idx}`);
@@ -1007,15 +1025,18 @@ export default function FacilitiesClient() {
           naturalSortCompare(a.day || '', b.day || '') ||
           naturalSortCompare(a.phong_khu_vuc || '', b.phong_khu_vuc || '')
       );
+      if(request!==requestId.current)return;
+      setLoadError(false);
+      setLastVerified(new Date().toLocaleTimeString('vi-VN'));
       setRows(fetched);
       if (fetched.length > 0 && !activeKtxRef.current) {
         const firstKtx = Array.from(new Set(fetched.map((r: FacilityRow) => r.ktx).filter(Boolean))).sort(compareKtxNames)[0];
         if (firstKtx) setActiveKtx(firstKtx as string);
       }
     } catch (e: any) {
-      console.error('Fetch error:', e.message);
+      if(request===requestId.current)setLoadError(true);
     } finally {
-      if (!silent) setLoading(false);
+      if(request===requestId.current)setLoading(false);
     }
   }, [supabase]);
 
@@ -1078,16 +1099,17 @@ export default function FacilitiesClient() {
   }, [fetchFacilities]);
 
   // ─── Derived KTX tabs from actual DB data ────────────────────────────────
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const allKtxTabs = Array.from(
     new Set(
       rows
         .map(r => (r.ktx || '').trim())
         .filter(k => k && !k.toLowerCase().includes('tổng') && !k.toLowerCase().includes('tong') && !k.toLowerCase().includes('cơ sở vật chất'))
     )
-  ).sort(compareKtxNames);
+  ).filter(hubVisible).sort(compareKtxNames);
 
   const missingFacilityKtxs = structureKtxNames.filter(
-    k => k && !(k.startsWith('__') && k.endsWith('__')) && !allKtxTabs.includes(k)
+    k => hubVisible(k) && k && !(k.startsWith('__') && k.endsWith('__')) && !allKtxTabs.includes(k)
   );
 
   // If activeKtx not in tabs (e.g. after data load or deleting last room of a tab), reset to first
@@ -1356,8 +1378,9 @@ export default function FacilitiesClient() {
     let nonOpBunks = 0;
     let nonOpCapacity = 0;
 
+    const operating = new Set(inventory(filteredRows).rows);
     for (const r of filteredRows) {
-      const isOperational = (r.room_type || 'accommodation') === 'accommodation' && r.is_visible !== false;
+      const isOperational = operating.has(r);
       const bunks = Number(r.so_bo_giuong) || 0;
       const cap = Number(r.giuong) || 0;
       if (isOperational) {
@@ -1399,12 +1422,7 @@ export default function FacilitiesClient() {
       setImporting(true);
       setImportResult(null);
       try {
-        // Clean up any legacy corrupted rows where phong_khu_vuc was literally saved as 'Phòng ở' or 'Phòng chức năng'
-        await supabase
-          .from('facilities')
-          .delete()
-          .in('phong_khu_vuc', ['Phòng ở', 'Phòng chức năng']);
-
+        // Không xóa dữ liệu ngoài danh sách nhập.
         // Paginated read of existing facilities to support >1,000 rows safely
         const existingData: any[] = [];
         let exFrom = 0;
@@ -1419,6 +1437,7 @@ export default function FacilitiesClient() {
           const list = exChunk || [];
           existingData.push(...list);
           if (list.length < EX_PAGE) break;
+          if(p===29)throw Error('Chưa đọc hết danh mục, dừng nhập');
           exFrom += EX_PAGE;
         }
 
@@ -1428,13 +1447,17 @@ export default function FacilitiesClient() {
         );
         const toInsert: FacilityExcelRecord[] = [];
         const toUpdate: (FacilityExcelRecord & { id: string })[] = [];
+        const importedKeys = new Set<string>();
         allParsedRows.forEach(row => {
           const key = `${row.ktx}||${row.day}||${row.phong_khu_vuc}`;
+          if(importedKeys.has(key))throw Error('Trùng phòng trong tệp: '+key);
+          importedKeys.add(key);
           const existingId = existingMap.get(key);
           if (existingId) toUpdate.push({ ...row, id: existingId });
           else toInsert.push(row);
         });
 
+        const syncTargets: FacilityExcelRecord[]=[];
         let insertedCount = 0;
         let updatedCount = 0;
         let usedBunkFallback = false;
@@ -1454,7 +1477,7 @@ export default function FacilitiesClient() {
               insertErr = retry.error;
             }
             if (insertErr) errors.push(`Insert error: ${insertErr.message}`);
-            else insertedCount += batch.length;
+            else {insertedCount += batch.length;syncTargets.push(...batch)}
           }
         }
 
@@ -1473,12 +1496,11 @@ export default function FacilitiesClient() {
                   : updateData;
                 let { error: updateErr } = await supabase
                   .from('facilities')
-                  .update(payload)
-                  .eq('id', id);
+                  .update(payload).eq('id', id).select('id').single();
                 if (updateErr && !usedBunkFallback && isMissingBunkColumnError(updateErr)) {
                   usedBunkFallback = true;
                   const { so_bo_giuong: _omit, ...rest } = updateData;
-                  const retry = await supabase.from('facilities').update(rest).eq('id', id);
+                  const retry = await supabase.from('facilities').update(rest).eq('id', id).select('id').single();
                   updateErr = retry.error;
                 }
                 return { row, updateErr };
@@ -1488,13 +1510,14 @@ export default function FacilitiesClient() {
               if (updateErr) {
                 errors.push(`Update error (${row.day} - ${row.phong_khu_vuc}): ${updateErr.message}`);
               } else {
+                syncTargets.push(row);
                 updatedCount++;
               }
             }
           }
         }
 
-        const syncTargets = [...toInsert, ...toUpdate];
+
         if (usedBunkFallback && syncTargets.length > 0) {
           await saveBunkOverridesBatch(
             syncTargets.map(r => ({
@@ -1510,13 +1533,15 @@ export default function FacilitiesClient() {
 
         // Synchronize beds for imported accommodation rooms in parallel chunks
         for (let i = 0; i < syncTargets.length; i += 10) {
-          await Promise.all(syncTargets.slice(i, i + 10).map(r => syncBedsForFacilityRoom(supabase, r)));
+          const batch=syncTargets.slice(i,i+10);
+          const results=await Promise.all(batch.map(r=>syncBedsForFacilityRoom(supabase,r)));
+          results.forEach((res,j)=>{if(res.failed)errors.push('Chưa đồng bộ giường '+batch[j].day+' / '+batch[j].phong_khu_vuc)});
         }
 
         if (errors.length > 0) {
           setImportResult({
             success: false,
-            message: `Có lỗi xảy ra: ${errors.slice(0, 2).join('; ')}`,
+            message: `Có ${errors.length} lỗi khi nhập hoặc đồng bộ giường. Kiểm tra trước khi thử lại: ${errors.slice(0, 2).join('; ')}`,
             inserted: insertedCount,
             updated: updatedCount,
             customCapacityCount,
@@ -1622,6 +1647,7 @@ export default function FacilitiesClient() {
 
   // ─── Export Excel ─────────────────────────────────────────────────────────
   const handleExportExcel = () => {
+    if(loadError||loading)return toast.error('Chưa tải đủ dữ liệu để xuất');
     const filterLabel = activeKtx ? `_${activeKtx.replace(/\s+/g, '')}` : '';
     const fileName = `CSVC_KTX_PhuocVinhTay${filterLabel}_${getVNDateString()}.xlsx`;
     exportFacilitiesToExcel(sortedRows, fileName, totals);
@@ -3105,6 +3131,11 @@ export default function FacilitiesClient() {
   const isAllSelected = sortedRows.length > 0 && sortedRows.every(r => selectedIds.has(r.id));
   const isSomeSelected = sortedRows.some(r => selectedIds.has(r.id)) && !isAllSelected;
 
+  type BulkIntent=true|false|'functional'|'accommodation';
+  const [changeReview,reviewChange]=useState<{intent:BulkIntent;fingerprint:string}|null>(null);
+  const pendingRows=useMemo(()=>selectedIds.size?sortedRows.filter(r=>selectedIds.has(r.id)&&canWriteFacility(r.ktx,r.day)):[],[sortedRows,selectedIds,canWriteFacility]);
+  const selectionKey=JSON.stringify(pendingRows.map(r=>[r.id,r.day,r.phong_khu_vuc,r.is_visible,r.room_type,r.giuong]));
+  const previewChange=(intent:BulkIntent)=>reviewChange({intent,fingerprint:selectionKey});
   const toggleSelectAll = useCallback(() => {
     if (isAllSelected) {
       setSelectedIds(new Set());
@@ -3446,7 +3477,7 @@ export default function FacilitiesClient() {
                     <button
                       type="button"
                       onClick={() => { setToolsMenuOpen(false); handleRequestDeleteAll(); }}
-                      disabled={sortedRows.length === 0 || deleting}
+                      disabled={loadError || loading || sortedRows.length === 0 || deleting}
                       className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-xs font-bold text-dgr hover:bg-dgrbg/60 text-left cursor-pointer disabled:opacity-50"
                     >
                       <Trash2 size={14} className="shrink-0" />
@@ -3542,7 +3573,7 @@ export default function FacilitiesClient() {
         <div className="flex gap-1 bg-act rounded-xl p-1 w-fit border border-bdr">
           {[1, 2].map(i => <div key={i} className="w-20 h-8 bg-surf/60 rounded-lg animate-pulse" />)}
         </div>
-      ) : allKtxTabs.length > 0 ? (
+      ) : allKtxTabs.length===1 ? <p className="text-sm font-semibold">{allKtxTabs[0]}</p> : allKtxTabs.length > 0 ? (
         <SlidingTabs<string>
           layoutId="facilities-ktx-tabs"
           value={activeKtx}
@@ -3670,8 +3701,13 @@ export default function FacilitiesClient() {
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
-          {METRIC_CARDS.map(m => {
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>Phòng ở theo bộ lọc · <strong>{operationalMetrics.opRoomsWithBeds+operationalMetrics.opUninstalledRooms}</strong> phòng · {operationalMetrics.opRoomsWithBeds} có giường · {operationalMetrics.opUninstalledRooms} chưa lắp</span>
+            <button type="button" className="text-pri font-semibold" aria-expanded={showAssets} onClick={()=>setShowAssets(v=>!v)}>{showAssets?'Thu gọn thiết bị':'Xem toàn bộ thiết bị'}</button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {METRIC_CARDS.filter(m=>m.key==='so_bo_giuong'||m.key==='giuong').map(m => {
             const isBunkCard = m.key === 'so_bo_giuong';
             const isCapCard = m.key === 'giuong';
             const primaryVal = isBunkCard
@@ -3685,7 +3721,7 @@ export default function FacilitiesClient() {
             return (
               <div
                 key={m.key}
-                className="bg-card border border-border rounded-xl p-3 flex flex-col gap-1.5"
+                className="bg-card border border-border rounded-xl p-3 flex items-center flex-wrap gap-2"
                 title={
                   isCapCard
                     ? `Sức chứa vận hành (phòng ở đang hiện): ${operationalMetrics.opCapacity} chỗ · Tổng tài sản toàn khu (gồm chức năng/ẩn): ${totalAssetVal} chỗ`
@@ -3705,7 +3741,7 @@ export default function FacilitiesClient() {
                 {hasNonOpDiff && (
                   <p className="text-[10px] text-muted-foreground font-tabular leading-tight">
                     Tài sản: <strong className="text-foreground/80">{totalAssetVal.toLocaleString()}</strong>
-                    <span className="ml-1 opacity-80">(+{Math.max(0, totalAssetVal - primaryVal)} CN/ẩn)</span>
+                    <span className="ml-1 opacity-80">(+{Math.max(0, totalAssetVal - primaryVal)} ngoài vận hành)</span>
                   </p>
                 )}
                 {isCapCard && operationalMetrics.opUninstalledRooms > 0 && (
@@ -3733,8 +3769,11 @@ export default function FacilitiesClient() {
               </div>
             );
           })}
+          </div>
+          {showAssets&&<div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{METRIC_CARDS.filter(m=>m.key!=='so_bo_giuong'&&m.key!=='giuong').map(m=><div className="flex justify-between border border-bdr rounded-lg p-2 text-sm" key={m.key}>{m.label}<strong>{(totals[m.key]||0).toLocaleString('vi-VN')}</strong></div>)}</div>}
         </div>
       )}
+      {loadError?<div role="alert" className="border border-amber-500 rounded-xl p-3">Chưa tải đủ dữ liệu. {lastVerified?'Giữ kết quả lúc '+lastVerified:'Chưa có kết quả xác minh.'} <button className="underline" onClick={()=>fetchFacilities()}>Thử lại</button></div>:lastVerified&&<p className="text-xs text-mu">Đã tải danh mục lúc {lastVerified}</p>}
 
       {/* Bulk Action Success Notification */}
       {bulkActionSuccess && (
@@ -3792,7 +3831,7 @@ export default function FacilitiesClient() {
                 </span>
               </span>
               <p className="text-[11px] text-mu mt-0.5">
-                Bấm nút bên cạnh để tự động dồn lại Phòng 1, Phòng 2, Phòng 3... hàng loạt (giữ nguyên Phòng chức năng &amp; tự đồng bộ công nhân, giường, 3D).
+                Có thể giữ nguyên khoảng trống có chủ đích. Xem trước các phòng, giường và công nhân liên quan trước khi xác nhận.
               </p>
             </div>
           </div>
@@ -3804,7 +3843,7 @@ export default function FacilitiesClient() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pri hover:opacity-95 text-white text-xs font-bold shadow-sm transition-opacity cursor-pointer"
               >
                 <ListOrdered size={13} />
-                <span>Đánh lại số {daysWithRoomNumberGaps[0].day} ngay</span>
+                <span>Xem trước · {daysWithRoomNumberGaps[0].day}</span>
               </button>
             ) : (
               <button
@@ -3813,7 +3852,7 @@ export default function FacilitiesClient() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pri hover:opacity-95 text-white text-xs font-bold shadow-sm transition-opacity cursor-pointer"
               >
                 <ListOrdered size={13} />
-                <span>Đánh lại số tất cả ({daysWithRoomNumberGaps.length} Dãy) ngay</span>
+                <span>Kiểm tra đánh số ({daysWithRoomNumberGaps.length} dãy)</span>
               </button>
             )}
           </div>
@@ -3821,7 +3860,16 @@ export default function FacilitiesClient() {
       )}
 
       {/* Floating / Sticky Bulk Selection Action Bar */}
-      {selectedIds.size > 0 && (
+      {changeReview&&<div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+ <section role="dialog" aria-modal="true" aria-label="Xem trước thay đổi phòng" className="bg-surf rounded-2xl p-5 w-full max-w-xl text-tx space-y-4 max-h-[90vh] overflow-auto">
+ <h2 className="font-bold text-lg">Xem trước · {changeReview.intent===true?'Hiện phòng':changeReview.intent===false?'Ẩn phòng':changeReview.intent==='functional'?'Chuyển sang phòng chức năng':'Chuyển sang phòng ở'}</h2>
+ <p>{pendingRows.length} phòng trong bộ lọc có quyền sửa · {selectedIds.size-pendingRows.length} mục ngoài phạm vi. Các phòng đang ở vẫn cần kiểm tra trước khi thay đổi.</p>
+ <ul className="max-h-48 divide-y divide-bdr overflow-auto">{pendingRows.map(r=><li className="py-2" key={r.id}>{r.ktx} · {r.day} / {r.phong_khu_vuc} · {r.giuong} chỗ · {r.is_visible===false?'Ẩn':'Hiện'} · {r.room_type==='functional'?'Chức năng':'Phòng ở'}</li>)}</ul>
+ {changeReview.fingerprint!==selectionKey&&<p role="alert">Danh sách đã thay đổi, hãy đóng và kiểm tra lại.</p>}
+ <div className="flex justify-between"><button type="button" autoFocus onClick={()=>reviewChange(null)}>Hủy thay đổi</button>
+ <button type="button" disabled={loadError||loading||bulkUpdating||!pendingRows.length||changeReview.fingerprint!==selectionKey} className="rounded-lg p-2 text-white bg-pri disabled:opacity-40" onClick={()=>{const intent=changeReview.intent;reviewChange(null);if(typeof intent==='boolean')void handleBulkUpdateVisibility(intent);else void handleBulkUpdateRoomType(intent)}}>Xác nhận cập nhật</button></div>
+ </section></div>}
+ {selectedIds.size > 0 && (
         <div className="flex items-center justify-between p-3 bg-primary/10 border border-primary/30 rounded-xl text-sm flex-wrap gap-2 animate-in fade-in">
           <div className="flex items-center gap-2 text-foreground font-medium">
             <span className="w-6 h-6 rounded-full bg-primary text-primary-foreground text-xs font-bold flex items-center justify-center">
@@ -3849,7 +3897,7 @@ export default function FacilitiesClient() {
             <button
               type="button"
               disabled={bulkUpdating}
-              onClick={() => handleBulkUpdateVisibility(true)}
+              onClick={()=>previewChange(true)}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
             >
               <Eye size={13} />
@@ -3858,7 +3906,7 @@ export default function FacilitiesClient() {
             <button
               type="button"
               disabled={bulkUpdating}
-              onClick={() => handleBulkUpdateVisibility(false)}
+              onClick={()=>previewChange(false)}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
             >
               <EyeOff size={13} />
@@ -3867,7 +3915,7 @@ export default function FacilitiesClient() {
             <button
               type="button"
               disabled={bulkUpdating}
-              onClick={() => handleBulkUpdateRoomType('functional')}
+              onClick={()=>previewChange('functional')}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
             >
               <Building2 size={13} />
@@ -3876,7 +3924,7 @@ export default function FacilitiesClient() {
             <button
               type="button"
               disabled={bulkUpdating}
-              onClick={() => handleBulkUpdateRoomType('accommodation')}
+              onClick={()=>previewChange('accommodation')}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
             >
               <BedDouble size={13} />
@@ -4002,18 +4050,7 @@ export default function FacilitiesClient() {
                     <span>Chọn tất cả</span>
                   </button>
                 )}
-                {canDeleteAll && (
-                  <button
-                    type="button"
-                    onClick={handleRequestDeleteAll}
-                    disabled={sortedRows.length === 0}
-                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs border border-rose-500/30 text-rose-400 hover:bg-rose-500/10 rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                    title="Chỉ Quản trị tối cao (Super Admin) có quyền xóa toàn bộ danh mục"
-                  >
-                    <Trash2 size={13} />
-                    <span>Xóa hết ({sortedRows.length})</span>
-                  </button>
-                )}
+                {/* Xóa hàng loạt chỉ trong Công cụ CSVC */}
               </>
             )}
           </div>
@@ -4098,7 +4135,7 @@ export default function FacilitiesClient() {
                 </span>
               </div>
 
-              {sortedRows.map(row => {
+              {!desktop && sortedRows.map(row => {
                 const isEditing = editingId === row.id;
                 const isSelected = selectedIds.has(row.id);
                 const isHiddenRow = row.is_visible === false;
@@ -4472,7 +4509,7 @@ export default function FacilitiesClient() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {sortedRows.map((row, rowIdx) => {
+                {desktop && sortedRows.map((row, rowIdx) => {
                   const isEditing = !quickEditMode && editingId === row.id;
                   const isSelected = selectedIds.has(row.id);
                   const isHiddenRow = row.is_visible === false;

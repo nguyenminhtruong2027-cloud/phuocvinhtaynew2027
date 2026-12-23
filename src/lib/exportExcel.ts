@@ -244,7 +244,8 @@ export interface ExcelSheetInput<T extends Record<string, any> = Record<string, 
  */
 export function exportMultiSheetExcel(
   sheets: ExcelSheetInput[],
-  fileName: string
+  fileName: string,
+  allowCsvFallback = true
 ): boolean {
   try {
     const wb = XLSX.utils.book_new();
@@ -292,7 +293,7 @@ export function exportMultiSheetExcel(
     return saveWorkbook(wb, fileName);
   } catch (err) {
     console.error('Lỗi khi xuất file Excel nhiều sheet:', err);
-    if (sheets[0]?.data) {
+    if (allowCsvFallback && sheets[0]?.data) {
       return exportToCsv(sheets[0].data, fileName);
     }
     return false;

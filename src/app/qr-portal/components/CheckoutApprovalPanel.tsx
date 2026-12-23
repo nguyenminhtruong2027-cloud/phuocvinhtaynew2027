@@ -14,10 +14,9 @@ import {
   WorkerRef,
 } from '@/lib/workerHierarchy';
 import { invalidateKtxStructureCache, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
-import { releaseBedByLocation, normalizeBedLabel } from '@/lib/bedSync';
+import { normalizeBedLabel } from '@/lib/bedSync';
 import { preserveDeletedWorkerEntries } from '@/lib/workerFluctuation';
 import {
-  verifyWorkerDeletionIntegrity,
   invalidateDeletedTombstoneCache,
   hardDeleteWorkerRegistration,
   fetchAuthoritativeDeletedRegistrationTombstones,
@@ -387,7 +386,7 @@ export default function CheckoutApprovalPanel({
     };
   }, []);
 
-  const rpcApproveSupportedRef = useRef<boolean | null>(null);
+
   const processingIdRef = useRef<string | null>(null);
 
   const fetchCheckouts = useCallback(async (silent = false) => {
@@ -500,6 +499,7 @@ export default function CheckoutApprovalPanel({
     opts?: { silent?: boolean }
   ): Promise<boolean> => {
     const silent = Boolean(opts?.silent);
+    if(!silent && !window.confirm('Đã kiểm tra đúng người, chìa khóa, tài sản và tình trạng giường? Duyệt sẽ gỡ hồ sơ đang ở và giải phóng chỗ. Nếu cần sửa hoặc vệ sinh, hãy xử lý khóa chỗ trước.'))return false;
     processingIdRef.current = req.id;
     setProcessingId(req.id);
     if (!silent) {
@@ -600,7 +600,7 @@ export default function CheckoutApprovalPanel({
         // Cross-match non-placeholder req.ma_nv & req.so_cccd against BOTH workers.ma_nv and workers.cccd
         for (const rawCode of rawCodeList) {
           const codeDigits = rawCode.replace(/\D/g, '');
-          const [{ data: byMa }, { data: byCccd }] = await Promise.all([
+          const [{ data: byMa,error:maError }, { data: byCccd,error:docError }] = await Promise.all([
             supabase
               .from('workers')
               .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so, giuong, created_at')
@@ -610,6 +610,7 @@ export default function CheckoutApprovalPanel({
               .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so, giuong, created_at')
               .eq('cccd', rawCode),
           ]);
+          if(maError||docError) throw new Error('Chưa xác minh được mã hồ sơ trả phòng.');
           (byMa || []).forEach((w: any) => {
             if (
               w?.id &&
@@ -643,7 +644,8 @@ export default function CheckoutApprovalPanel({
             .ilike('ho_va_ten', `%${cleanNameToken}%`)
             .order('id', { ascending: true })
             .range(from, from + PAGE - 1);
-          if (nameErr || !nameRows || nameRows.length === 0) break;
+          if(nameErr)throw new Error('Chưa xác minh được hồ sơ trùng tên.');
+          if (!nameRows || nameRows.length === 0) break;
 
           nameRows.forEach((w: any) => {
             if (
@@ -668,7 +670,7 @@ export default function CheckoutApprovalPanel({
 
         // Also inspect hydrated WorkerContext (covers NFD/whitespace variants not matched by ilike)
         (workers || []).forEach(c => {
-          if (isMatchingRow(c)) {
+          if (isMatchingRow(c) && !foundMap.has(String(c.id))) {
             foundMap.set(String(c.id), {
               id: c.id,
               ho_va_ten: c.hoVaTen,
@@ -687,423 +689,38 @@ export default function CheckoutApprovalPanel({
         return Array.from(foundMap.values());
       };
 
-      let actuallyDeletedIds: string[] = [];
-      let handledByAtomicRpc = false;
-
-      // Step 0: Prefer atomic SECURITY DEFINER SQL RPC when migration is deployed
-      if (rpcApproveSupportedRef.current !== false) {
-        try {
-          const { data: rpcData, error: rpcErr } = await supabase.rpc('approve_checkout_remove_worker', {
-            p_registration_id: req.id,
-            p_reviewed_by: currentUser?.id || null,
-          });
-
-          if (!rpcErr) {
-            rpcApproveSupportedRef.current = true;
-            const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-            const rpcDeletedIds: string[] = Array.isArray(row?.deleted_worker_ids)
-              ? row.deleted_worker_ids.map((id: unknown) => String(id)).filter(Boolean)
-              : [];
-
-            // Sweep BOTH hydrated WorkerContext AND live Postgres for any residual duplicate rows
-            const rpcDeletedSet = new Set(rpcDeletedIds);
-            const extraMatchMap = new Map<string, { id: string; hoVaTen?: string; maNV?: string; ktx?: string; day?: string; createdAt?: string }>();
-            (workers || []).forEach(c => {
-              if (c?.id && !rpcDeletedSet.has(c.id) && isMatchingRow(c)) {
-                extraMatchMap.set(c.id, {
-                  id: c.id,
-                  hoVaTen: c.hoVaTen,
-                  maNV: c.maNV,
-                  ktx: c.ktx,
-                  day: c.day,
-                  createdAt: c.createdAt,
-                });
-              }
-            });
-
-            const cleanNameSweep = (req.ho_va_ten || '').trim().replace(/\s+/g, ' ').replace(/[%_]/g, '');
-            if (cleanNameSweep) {
-              const { data: liveExtraRows } = await supabase
-                .from('workers')
-                .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so, created_at')
-                .ilike('ho_va_ten', `%${cleanNameSweep}%`)
-                .limit(50);
-              (liveExtraRows || []).forEach((w: any) => {
-                if (
-                  w?.id &&
-                  !rpcDeletedSet.has(String(w.id)) &&
-                  isMatchingRow({
-                    id: String(w.id),
-                    hoVaTen: w.ho_va_ten,
-                    maNV: w.ma_nv,
-                    cccd: w.cccd,
-                    ktx: w.ktx,
-                    day: w.day,
-                    phongSo: w.phong_so,
-                    soDienThoai: w.so_dien_thoai,
-                  })
-                ) {
-                  extraMatchMap.set(String(w.id), {
-                    id: String(w.id),
-                    hoVaTen: w.ho_va_ten,
-                    maNV: w.ma_nv,
-                    ktx: w.ktx,
-                    day: w.day,
-                    createdAt: w.created_at,
-                  });
-                }
-              });
-            }
-
-            const localExtraMatches = Array.from(extraMatchMap.values());
-            let extraDeletedIds: string[] = [];
-
-            if (localExtraMatches.length > 0) {
-              const unremovedIds = localExtraMatches.map(w => String(w.id));
-              const { data: delExtra, error: delExtraErr } = await supabase
-                .from('workers')
-                .delete()
-                .in('id', unremovedIds)
-                .select('id');
-
-              if (delExtraErr) {
-                throw new Error(
-                  `Đã duyệt RPC nhưng vẫn còn ${unremovedIds.length} bản ghi trùng của "${req.ho_va_ten}" không thể xóa: ${delExtraErr.message}`
-                );
-              }
-              extraDeletedIds = (delExtra || []).map((r: any) => String(r.id)).filter(Boolean);
-
-              if (extraDeletedIds.length > 0) {
-                await releaseBedByLocation(supabase, {
-                  workerIds: extraDeletedIds,
-                  ktx: reqKtx,
-                  day: reqDay,
-                  phongSo: req.phong_so,
-                  giuong: req.giuong,
-                });
-
-                preserveDeletedWorkerEntries(
-                  localExtraMatches.map(w => ({
-                    id: String(w.id),
-                    hoVaTen: w.hoVaTen || req.ho_va_ten || '',
-                    maNV: w.maNV || req.ma_nv || '',
-                    ktx: w.ktx || reqKtx || '',
-                    day: w.day || reqDay || '',
-                    createdAt: w.createdAt || undefined,
-                  }))
-                );
-              }
-            }
-
-            actuallyDeletedIds = Array.from(new Set([...rpcDeletedIds, ...extraDeletedIds]));
-            handledByAtomicRpc = true;
-
-            if (rpcDeletedIds.length > 0) {
-              preserveDeletedWorkerEntries(
-                rpcDeletedIds.map(id => {
-                  const w = (workers || []).find(wk => wk.id === id);
-                  return {
-                    id,
-                    hoVaTen: w?.hoVaTen || req.ho_va_ten || '',
-                    maNV: w?.maNV || req.ma_nv || '',
-                    ktx: w?.ktx || reqKtx || '',
-                    day: w?.day || reqDay || '',
-                    createdAt: w?.createdAt || undefined,
-                  };
-                })
-              );
-            }
-          } else {
-            const errMsg = `${rpcErr.message || ''} ${rpcErr.details || ''}`.toLowerCase();
-            const isMissingRpc =
-              rpcErr.code === 'PGRST202' ||
-              errMsg.includes('could not find the function') ||
-              (errMsg.includes('function') && errMsg.includes('approve_checkout_remove_worker') && errMsg.includes('does not exist'));
-            if (!isMissingRpc) {
-              throw new Error(rpcErr.message || 'Không thể phê duyệt check-out trên máy chủ.');
-            }
-            rpcApproveSupportedRef.current = false;
-          }
-        } catch (rpcException: any) {
-          const msg = String(rpcException?.message || '');
-          const lower = msg.toLowerCase();
-          const isMissing =
-            lower.includes('could not find the function') ||
-            (lower.includes('function') && lower.includes('approve_checkout_remove_worker') && lower.includes('does not exist'));
-          if (!isMissing) throw rpcException;
-          rpcApproveSupportedRef.current = false;
-        }
+      const candidates = await findMatchingWorkerRowsInDb();
+      if(candidates.length!==1)throw new Error('Chưa khớp đúng một hồ sơ. Cần đối soát trước khi duyệt trả phòng.');
+      const matched=candidates[0];
+      const expectedId=req.worker_id?.trim();
+      const validCode=rawCodeList.some(code=>[matched.ma_nv,matched.cccd].some(v=>!!normalizeCodeForMatch(v)&&normalizeCodeForMatch(v)===normalizeCodeForMatch(code)));
+      if((expectedId && expectedId!==matched.id)||(!expectedId&&!validCode)||
+        (reqKtxKey && normalizeKtxKey(matched.ktx)!==reqKtxKey)||
+        (reqDayKey && normalizeDayKey(matched.day)!==reqDayKey)||
+        (normReqRoom && normalizeRoomLabel(matched.phong_so||'')!==normReqRoom)||
+        (normReqBed && normalizeBedLabel(matched.giuong||'')!==normReqBed)){
+        throw new Error('Định danh hoặc vị trí đã thay đổi. Hãy kiểm tra lại đơn trước khi duyệt.');
       }
-
-      // Fallback client pipeline (when atomic RPC SQL migration hasn't been executed on remote Supabase yet)
-      if (!handledByAtomicRpc) {
-        const matchedWorkersMap = new Map<string, any>();
-
-        const preMatched = await findMatchingWorkerRowsInDb();
-        preMatched.forEach((w: any) => {
-          if (w?.id) matchedWorkersMap.set(String(w.id), w);
-        });
-
-        // 1b. Match via `beds` table at normalized location (ignores strict "Dãy" / room / bed prefixes)
-        let targetBedRow: { id: string; worker_id: string | null; ho_va_ten: string | null; status: string } | null = null;
-        if (reqKtx && normReqRoom && normReqBed) {
-          const { data: slotBeds } = await supabase
-            .from('beds')
-            .select('id, ktx, day, phong_so, giuong, status, worker_id, ho_va_ten')
-            .ilike('ktx', reqKtx);
-
-          const matchedSlotBed = (slotBeds || []).find(
-            (b: any) =>
-              normalizeKtxKey(b?.ktx) === reqKtxKey &&
-              (!reqDayKey || !b?.day || normalizeDayKey(b?.day) === reqDayKey) &&
-              normalizeRoomLabel(String(b?.phong_so ?? '')) === normReqRoom &&
-              normalizeBedLabel(String(b?.giuong ?? '')) === normReqBed
-          );
-
-          if (matchedSlotBed) {
-            targetBedRow = {
-              id: String(matchedSlotBed.id),
-              worker_id: matchedSlotBed.worker_id ? String(matchedSlotBed.worker_id) : null,
-              ho_va_ten: matchedSlotBed.ho_va_ten ? String(matchedSlotBed.ho_va_ten) : null,
-              status: String(matchedSlotBed.status || 'empty'),
-            };
-            if (targetBedRow.worker_id) {
-              const { data: byBedWorker } = await supabase
-                .from('workers')
-                .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so, giuong, created_at')
-                .eq('id', targetBedRow.worker_id)
-                .limit(1);
-              (byBedWorker || []).forEach((w: any) => {
-                if (w?.id && (!normReqName || normalizeNameForMatch(w.ho_va_ten) === normReqName)) {
-                  matchedWorkersMap.set(String(w.id), w);
-                }
-              });
-            }
-          }
-        }
-
-        // If name `.ilike` returned 0 matches (e.g., Postgres NFD vs NFC or multi-space), scan KTX rows in JS
-        if (matchedWorkersMap.size === 0 && reqKtx && normReqName) {
-          const PAGE = 1000;
-          let ktxFrom = 0;
-          for (let p = 0; p < 15; p++) {
-            const { data: ktxRows, error: ktxErr } = await supabase
-              .from('workers')
-              .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so, giuong, created_at')
-              .ilike('ktx', reqKtx)
-              .order('id', { ascending: true })
-              .range(ktxFrom, ktxFrom + PAGE - 1);
-            if (ktxErr || !ktxRows || ktxRows.length === 0) break;
-
-            ktxRows.forEach((w: any) => {
-              const sameName = normalizeNameForMatch(w.ho_va_ten) === normReqName;
-              const sameRoom =
-                normalizeKtxKey(w.ktx) === reqKtxKey &&
-                (!normReqRoom || normalizeRoomLabel(w.phong_so || '') === normReqRoom) &&
-                (!reqDayKey || !normalizeDayKey(w.day) || normalizeDayKey(w.day) === reqDayKey);
-              const wPhone = String(w.so_dien_thoai || '').replace(/\D/g, '');
-              const samePhone = reqPhoneDigits.length >= 8 && wPhone === reqPhoneDigits;
-              if (sameName && (sameRoom || samePhone)) {
-                matchedWorkersMap.set(String(w.id), w);
-              }
-            });
-
-            if (ktxRows.length < PAGE) break;
-            ktxFrom += PAGE;
-          }
-        }
-
-        const matchedWorkers = Array.from(matchedWorkersMap.values());
-        const matchedIds = matchedWorkers.map(w => String(w.id)).filter(Boolean);
-
-        // 2. Delete ALL matched worker row(s) and verify removal directly in Postgres
-        if (matchedIds.length > 0) {
-          try {
-            await supabase.from('worker_deletion_log').insert(
-              matchedWorkers.map(w => ({
-                worker_id: w.id,
-                ho_va_ten: w.ho_va_ten || req.ho_va_ten,
-                ma_nv: w.ma_nv || req.ma_nv,
-                ktx: w.ktx || reqKtx,
-                day: w.day || reqDay,
-                deleted_at: nowStr,
-              }))
-            );
-          } catch {
-            // ignore non-fatal deletion log warning
-          }
-
-          const deletedCollector: string[] = [];
-          const CHUNK = 200;
-          for (let i = 0; i < matchedIds.length; i += CHUNK) {
-            const chunk = matchedIds.slice(i, i + CHUNK);
-            const { data: deletedRows, error: deleteErr } = await supabase
-              .from('workers')
-              .delete()
-              .in('id', chunk)
-              .select('id');
-
-            if (deleteErr) {
-              throw new Error(`Không thể xóa hồ sơ công nhân (kiểm tra quyền hoặc kết nối): ${deleteErr.message}`);
-            }
-            (deletedRows || []).forEach((r: any) => {
-              if (r?.id) deletedCollector.push(String(r.id));
-            });
-          }
-
-          if (deletedCollector.length === 0) {
-            throw new Error(
-              `Không thể xóa hồ sơ "${req.ho_va_ten}" trên CSDL (kiểm tra quyền xóa tại ${reqKtx} · ${reqDay}). Yêu cầu chưa được duyệt.`
-            );
-          }
-
-          // Strict verification query to guarantee Postgres actually removed every matched ID
-          const { data: survivors, error: verifyErr } = await supabase
-            .from('workers')
-            .select('id')
-            .in('id', matchedIds);
-          if (verifyErr) {
-            throw new Error(`Không thể xác minh kết quả xóa trên CSDL: ${verifyErr.message}`);
-          }
-          if (survivors && survivors.length > 0) {
-            throw new Error(
-              `Vẫn còn ${survivors.length} bản ghi của "${req.ho_va_ten}" trên CSDL chưa xóa được (kiểm tra phân quyền dãy).`
-            );
-          }
-
-          actuallyDeletedIds = deletedCollector;
-
-          preserveDeletedWorkerEntries(
-            matchedWorkers.map(w => ({
-              id: String(w.id),
-              hoVaTen: w.ho_va_ten || req.ho_va_ten || '',
-              maNV: w.ma_nv || req.ma_nv || '',
-              ktx: w.ktx || reqKtx || '',
-              day: w.day || reqDay || '',
-              createdAt: w.created_at || undefined,
-            }))
-          );
-        } else if (
-          targetBedRow &&
-          targetBedRow.status === 'occupied' &&
-          targetBedRow.ho_va_ten &&
-          normReqName &&
-          normalizeNameForMatch(targetBedRow.ho_va_ten) !== normReqName
-        ) {
-          throw new Error(
-            `Giường ${req.giuong} (Phòng ${req.phong_so}) hiện đang có người khác ở (${targetBedRow.ho_va_ten}). Không thể giải phóng tự động.`
-          );
-        }
-
-        // 3. Release any linked beds AND normalized bed slot cleanly (throws on error)
-        await releaseBedByLocation(supabase, {
-          workerIds: matchedIds,
-          bedId: targetBedRow?.id || null,
-          ktx: reqKtx,
-          day: reqDay,
-          phongSo: req.phong_so,
-          giuong: req.giuong,
-        });
-
-        // 4. Mark checkout registration as approved AFTER worker removal & bed release are verified
-        const { error: updateErr } = await supabase
-          .from('worker_registrations')
-          .update({
-            status: 'approved',
-            reviewed_by: currentUser?.id,
-            reviewed_at: nowStr,
-          })
-          .eq('id', req.id);
-
-        if (updateErr) throw new Error(updateErr.message);
-
-        // 4b. Defense-in-depth: if a legacy trigger on `worker_registrations` re-inserted a zombie
-        // worker row when `status` changed to 'approved', purge it immediately and re-release bed.
-        const cleanPostName = (req.ho_va_ten || '').trim().replace(/\s+/g, ' ').replace(/[%_]/g, '');
-        if (cleanPostName) {
-          const postSinceIso = new Date(Date.now() - 25_000).toISOString();
-          const { data: postSpawned } = await supabase
-            .from('workers')
-            .select('id, ho_va_ten, ma_nv, cccd, so_dien_thoai, ktx, day, phong_so')
-            .ilike('ho_va_ten', `%${cleanPostName}%`)
-            .gte('created_at', postSinceIso)
-            .limit(20);
-
-          const zombieIds = (postSpawned || [])
-            .filter((w: any) =>
-              w?.id &&
-              isMatchingRow({
-                id: String(w.id),
-                hoVaTen: w.ho_va_ten,
-                maNV: w.ma_nv,
-                cccd: w.cccd,
-                ktx: w.ktx,
-                day: w.day,
-                phongSo: w.phong_so,
-                soDienThoai: w.so_dien_thoai,
-              })
-            )
-            .map((w: any) => String(w.id));
-
-          if (zombieIds.length > 0) {
-            console.warn(
-              '[CheckoutApproval] Phát hiện trigger CSDL cũ tự tạo lại công nhân sau khi đổi status=approved. Đang xóa ngay:',
-              zombieIds
-            );
-            const { data: delZombies } = await supabase
-              .from('workers')
-              .delete()
-              .in('id', zombieIds)
-              .select('id');
-            const removedZombies = (delZombies || []).map((r: any) => String(r.id)).filter(Boolean);
-            if (removedZombies.length > 0) {
-              actuallyDeletedIds = Array.from(new Set([...actuallyDeletedIds, ...removedZombies]));
-              await releaseBedByLocation(supabase, {
-                workerIds: removedZombies,
-                bedId: targetBedRow?.id || null,
-                ktx: reqKtx,
-                day: reqDay,
-                phongSo: req.phong_so,
-                giuong: req.giuong,
-              });
-            }
-          }
-        }
-      }
-
-      // 5. Strict post-delete integrity check + idempotent WORKER_HARD_DELETE audit tombstone
-      const actor = currentUser?.name || currentUser?.email || 'Admin';
-      const deleteTargets = actuallyDeletedIds.map(id => {
-        const w = (workers || []).find(wk => wk.id === id);
-        return {
-          id,
-          hoVaTen: w?.hoVaTen || req.ho_va_ten,
-          maNV: w?.maNV || req.ma_nv,
-          cccd: w?.cccd || req.so_cccd,
-          soDienThoai: w?.soDienThoai || req.so_dien_thoai,
-          ktx: w?.ktx || reqKtx,
-          day: w?.day || reqDay,
-          phongSo: w?.phongSo || req.phong_so,
-          giuong: w?.giuong || req.giuong,
-        };
+      const {data:live,error:liveError}=await supabase.from('workers')
+        .select('id,ktx,day,phong_so,giuong,ma_nv,cccd,ho_va_ten,updated_at')
+        .eq('id',matched.id).single();
+      if(liveError||!live||normalizeKtxKey(live.ktx)!==reqKtxKey||
+        normalizeDayKey(live.day)!==reqDayKey||normalizeRoomLabel(live.phong_so)!==normReqRoom||
+        (normReqBed&&normalizeBedLabel(live.giuong)!==normReqBed)||
+        (normReqName&&normalizeNameForMatch(live.ho_va_ten)!==normReqName)||
+        rawCodeList.some(code=>![live.ma_nv,live.cccd].some(v=>normalizeCodeForMatch(v)===normalizeCodeForMatch(code))))
+        throw new Error('Thông tin lưu trú không khớp với đơn. Hãy kiểm tra lại trước khi duyệt.');
+      const {data:rpcData,error:rpcErr}=await supabase.rpc('pvt_stay_action',{
+        a:'checkout',j:{registration:req.id,worker:matched.id,version:live.updated_at,handover:false}
       });
-
-      const integrity = await verifyWorkerDeletionIntegrity(supabase, {
-        workerIds: actuallyDeletedIds.length > 0 ? actuallyDeletedIds : req.worker_id ? [req.worker_id.trim()] : [],
-        codes: rawCodeList,
-        hoVaTen: req.ho_va_ten,
-        soDienThoai: req.so_dien_thoai,
-        ktx: reqKtx,
-        phongSo: req.phong_so,
-        account: actor,
-        sourceContext: 'CheckoutApprovalPanel.handleApprove',
-        targets: deleteTargets,
-      });
-
-      if (!integrity.isClean) {
-        throw new Error(`Kiểm tra toàn vẹn sau duyệt check-out thất bại: ${integrity.message}`);
+      const row=Array.isArray(rpcData)?rpcData[0]:rpcData;
+      const actuallyDeletedIds:string[]=Array.isArray(row?.deleted_worker_ids)?row.deleted_worker_ids.map(String):[];
+      if(rpcErr||row?.status!=='approved'||actuallyDeletedIds.length!==1||actuallyDeletedIds[0]!==matched.id){
+        await refreshWorkers().catch(()=>{});
+        throw new Error('Máy chủ chưa xác nhận đúng hồ sơ. Kiểm tra lại lịch sử trước khi thao tác tiếp.');
       }
-
+      const actor=currentUser?.name||currentUser?.email||'Admin';
+      preserveDeletedWorkerEntries([{id:matched.id,hoVaTen:matched.ho_va_ten,maNV:matched.ma_nv,ktx:reqKtx,day:reqDay,createdAt:matched.created_at}]);
       // 6. Immediate UI & context tombstone synchronization ONLY for rows genuinely deleted in Postgres
       if (actuallyDeletedIds.length > 0) {
         invalidateDeletedTombstoneCache();
@@ -1133,17 +750,10 @@ export default function CheckoutApprovalPanel({
       invalidateWorkerHierarchyCache();
       invalidateKtxStructureCache();
       invalidateFacilitiesCache();
-      if (actuallyDeletedIds.length === 0) {
-        refreshWorkers().catch(() => {});
-      }
+      void refreshWorkers().catch(()=>{});
 
       if (!silent) {
-        const roomLiberatedText = `${req.ktx} - ${req.day} - Phòng ${req.phong_so}`;
-        setActionSuccessMsg(
-          actuallyDeletedIds.length > 0
-            ? `✓ Đã duyệt check-out và xóa "${req.ho_va_ten}" khỏi hệ thống (${actuallyDeletedIds.length} bản ghi). Chỗ ở tại ${roomLiberatedText} đã được giải phóng.`
-            : `✓ Đã duyệt đơn và giải phóng chỗ ở tại ${roomLiberatedText} (hồ sơ công nhân đã được gỡ trước đó).`
-        );
+        setActionSuccessMsg('Đã duyệt trả phòng. Vui lòng kiểm tra tình trạng giường trước khi bố trí người mới.');
         toast.success(`Đã duyệt check-out cho ${req.ho_va_ten}`);
         if (successTimeoutRef.current) clearTimeout(successTimeoutRef.current);
         successTimeoutRef.current = setTimeout(() => setActionSuccessMsg(null), 8000);
@@ -1291,6 +901,7 @@ export default function CheckoutApprovalPanel({
 
   const handleBatchApprove = async () => {
     if (selectedPendingCheckouts.length === 0 || batchApproving) return;
+    if(!window.confirm('Xác nhận đã kiểm tra danh tính, tài sản, chìa khóa và giường cho '+selectedPendingCheckouts.length+' đơn? Thao tác sẽ gỡ hồ sơ đang ở.'))return;
     setBatchApproving(true);
     setActionSuccessMsg(null);
     setActionErrorMsg(null);

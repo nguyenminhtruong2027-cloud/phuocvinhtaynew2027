@@ -1,5 +1,7 @@
 'use client';
 
+import {useAuth as useHubAuth} from '@/context/AuthContext';
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -32,6 +34,8 @@ export default function MultiKtxComparisonCard({
 }: MultiKtxComparisonCardProps) {
   const router = useRouter();
   const { zones } = useKtxZones();
+  const {currentUser:viewer}=useHubAuth();
+  const {visible:hubVisible}=useHubFilter(viewer?.id,viewer?.role==='super_admin');
 
   const rows = useMemo(() => {
     const ktxSet = new Set<string>();
@@ -75,7 +79,7 @@ export default function MultiKtxComparisonCard({
       if (w.tamTruStatus !== 'registered') rec.unregisteredTamTru++;
     }
 
-    return Array.from(ktxSet)
+    return Array.from(ktxSet).filter(hubVisible)
       .sort(compareKtxNames)
       .map(name => {
         const meta = resolveKtxZoneMeta(name, zones);
@@ -100,7 +104,7 @@ export default function MultiKtxComparisonCard({
           maintOpen,
         };
       });
-  }, [zones, facilities, workers, openMaintenanceByKtx]);
+  }, [hubVisible,zones, facilities, workers, openMaintenanceByKtx]);
 
   const totals = useMemo(() => {
     return rows.reduce(
@@ -116,7 +120,7 @@ export default function MultiKtxComparisonCard({
     );
   }, [rows]);
 
-  if (rows.length === 0) return null;
+  if (rows.length <= 1) return null;
 
   return (
     <section className="rounded-2xl bg-surf border border-bdr2 overflow-hidden">

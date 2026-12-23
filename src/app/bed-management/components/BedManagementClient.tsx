@@ -1,5 +1,14 @@
 'use client';
 
+import {liveHubOrAll} from '@/lib/hubPolicy';
+import {confirmedCheckout} from '@/lib/confirmedCheckout'
+import {applyPlacementBatch} from '@/lib/smartRoomAssign'
+import {swapWorkerBeds} from '@/lib/bedSwap'
+import {bedState} from '@/lib/stayChecks'
+import {Turnover,HandoverOption} from '@/components/StayActions'
+import StayHistory from '@/components/StayHistory'
+import StayPanel from './StayPanel'
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState, useRef } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
@@ -21,9 +30,9 @@ import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { compareKtxNames, DEFAULT_ROOM_CAPACITY } from '@/data/workers';
 import { buildRoomCapacityMapFromFacilities, fetchFacilitiesList, FacilityItem, resolveRoomCapacity, RoomCapacityMap, formatRoomDisplay, normalizeRoomLabel, extractRoomNumber, invalidateFacilitiesCache } from '@/lib/facilityCapacity';
-import { reconcileBedsWithWorkers, releaseBedsForWorkers, releaseBedByLocation, normalizeBedLabel, deduplicateBedRows } from '@/lib/bedSync';
+import { reconcileBedsWithWorkers, normalizeBedLabel, deduplicateBedRows } from '@/lib/bedSync';
 import { preserveDeletedWorkerEntries } from '@/lib/workerFluctuation';
-import { verifyWorkerDeletionIntegrity, invalidateDeletedTombstoneCache } from '@/lib/workerDeletionIntegrity';
+import { invalidateDeletedTombstoneCache } from '@/lib/workerDeletionIntegrity';
 import { invalidateWorkerHierarchyCache } from '@/lib/workerHierarchy';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { exportToExcel } from '@/lib/exportExcel';
@@ -40,8 +49,8 @@ import {
   buildReservationSlotKey,
   cancelBedReservation,
   fetchActiveReservations,
-  fulfillReservationForBed,
-  autoExpireOverdueReservations,
+
+
   isReservationOverdue,
 } from '@/lib/bedReservations';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
@@ -61,7 +70,7 @@ const BatchAssignClient = dynamic(() => import('@/app/batch-assign/components/Ba
 const RoomAttendanceTab = dynamic(() => import('./RoomAttendanceTab'), { ssr: false });
 
 type BedStatus = 'empty' | 'occupied' | 'maintenance';
-type BedFilterStatus = 'all' | BedStatus | 'reserved';
+type BedFilterStatus = 'all' | BedStatus | 'reserved' | 'ready';
 type ViewMode = 'rooms' | 'grid' | 'table' | 'analytics';
 type WorkspaceTab = 'map' | 'batch' | 'dispatch' | 'attendance';
 
@@ -148,79 +157,29 @@ async function fetchAllRows<T extends { id?: unknown }>(
   select: string
 ): Promise<T[]> {
   const byId = new Map<string, T>();
-  const noId: T[] = [];
-  const ingest = (rows: T[]) => {
-    for (const row of rows) {
-      const rid = row?.id ? String(row.id) : '';
-      if (rid) byId.set(rid, row);
-      else noId.push(row);
+  const first=await supabase.from(table).select(select,{count:'exact'}).order('id').range(0,PAGE-1)
+  if(first.error||first.count==null||!first.data||first.count>100000)throw new Error('Chưa xác minh đủ giường.')
+  const size=first.data.length
+  if(!size&&first.count)throw new Error('Không tải được dữ liệu giường.')
+  const add=(rows:T[])=>{
+    for(const row of rows){
+      if(!row.id||byId.has(String(row.id)))throw new Error('Giường thiếu hoặc trùng mã.')
+      byId.set(String(row.id),row)
     }
-  };
-
-  try {
-    // Page 0 learns exact count in 1 round-trip so remaining pages load in parallel 4-way waves (3x faster)
-    const firstRes = await supabase
-      .from(table)
-      .select(select, { count: 'exact' })
-      .order('id', { ascending: true })
-      .range(0, PAGE - 1);
-    if (firstRes.error) {
-      console.warn(`[bed-management] fetch ${table} error:`, firstRes.error.message);
-      return [];
-    }
-    const firstList = (firstRes.data ?? []) as unknown as T[];
-    ingest(firstList);
-
-    if (firstList.length >= PAGE) {
-      const totalExpected = typeof firstRes.count === 'number' ? firstRes.count : null;
-      if (totalExpected !== null && totalExpected > PAGE) {
-        const offsets: number[] = [];
-        for (let off = PAGE; off < totalExpected && offsets.length < 30; off += PAGE) {
-          offsets.push(off);
-        }
-        const CONCURRENCY = 4;
-        for (let i = 0; i < offsets.length; i += CONCURRENCY) {
-          const wave = offsets.slice(i, i + CONCURRENCY);
-          const waveResults = await Promise.all(
-            wave.map(off =>
-              supabase
-                .from(table)
-                .select(select)
-                .order('id', { ascending: true })
-                .range(off, off + PAGE - 1)
-            )
-          );
-          for (const res of waveResults) {
-            if (res.error) {
-              console.warn(`[bed-management] fetch ${table} wave error:`, res.error.message);
-              continue;
-            }
-            ingest((res.data ?? []) as unknown as T[]);
-          }
-        }
-      } else {
-        let from = PAGE;
-        for (let page = 1; page < 30; page++) {
-          const { data, error } = await supabase
-            .from(table)
-            .select(select)
-            .order('id', { ascending: true })
-            .range(from, from + PAGE - 1);
-          if (error) {
-            console.warn(`[bed-management] fetch ${table} error:`, error.message);
-            break;
-          }
-          const list = (data ?? []) as unknown as T[];
-          ingest(list);
-          if (list.length < PAGE) break;
-          from += PAGE;
-        }
-      }
-    }
-  } catch (err) {
-    console.warn(`[bed-management] fetch ${table} failed (offline?):`, err);
   }
-  return [...Array.from(byId.values()), ...noId];
+  add(first.data as unknown as T[])
+  for(let from=size;from<first.count;from+=size*4){
+    const wave=[]
+    for(let start=from;start<first.count&&wave.length<4;start+=size){
+      wave.push(supabase.from(table).select(select).order('id').range(start,start+size-1))
+    }
+    for(const result of await Promise.all(wave)){
+      if(result.error||!result.data)throw new Error('Tải giường không đầy đủ.')
+      add(result.data as unknown as T[])
+    }
+  }
+  if(byId.size!==first.count)throw new Error('Số giường đã thay đổi. Hãy tải lại.')
+  return Array.from(byId.values())
 }
 
 function shortName(full?: string | null): string {
@@ -315,9 +274,10 @@ export default function BedManagementClient() {
   })();
   const initialStatus = ((): BedFilterStatus => {
     const s = searchParams?.get('status');
-    return s === 'occupied' || s === 'empty' || s === 'maintenance' || s === 'reserved' ? s : 'all';
+    return s === 'occupied' || s === 'empty' || s === 'maintenance' || s === 'ready' || s === 'reserved' ? s : 'all';
   })();
 
+  const [dispatchReview]=useState(()=>searchParams?.get('dispatchReview')==='1')
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(initialWorkspaceTab);
   const [view, setView] = useState<ViewMode>(initialView);
   const [searchQuery, setSearchQuery] = useState(() => searchParams?.get('q') || '');
@@ -385,6 +345,7 @@ export default function BedManagementClient() {
 
   const [assignTarget, setAssignTarget] = useState<BedRow | null>(null);
   const [candidateSearch, setCandidateSearch] = useState('');
+  const [handoverId,setHandoverId]=useState('')
   const [drawerBed, setDrawerBed] = useState<BedRow | null>(null);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [swapSourceBed, setSwapSourceBed] = useState<BedRow | null>(null);
@@ -404,6 +365,9 @@ export default function BedManagementClient() {
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>({});
   // Group 3: Bed Reservations, Global Swap Modal, and Drag & Drop Mode
   const [reservations, setReservations] = useState<BedReservation[]>(() => getCachedData<BedReservation[]>(CACHE_KEYS.BEDS_RESERVATIONS) ?? []);
+  const [holdsVerified,setHoldsVerified]=useState(false)
+  const [roomsLoaded,setRoomsLoaded]=useState(false)
+  const [verifiedBeds,setVerifiedBeds]=useState(false)
   const [reservationsMissingTable, setReservationsMissingTable] = useState(false);
   const [reserveModalState, setReserveModalState] = useState<{
     open: boolean;
@@ -441,11 +405,11 @@ export default function BedManagementClient() {
         if (active && res.ok) setRoomGenderMap(prev => ({ ...prev, ...res.data }));
       })
       .catch(() => {});
-    fetchRoomLocks()
+    fetchRoomLocks(false,true)
       .then(locks => {
-        if (active) setRoomLocks(locks);
+        if (active){setRoomLocks(locks);setRoomsLoaded(true)}
       })
-      .catch(() => {});
+      .catch(() => {if(active)setRoomsLoaded(false)});
     return () => { active = false; };
   }, []);
 
@@ -513,10 +477,12 @@ export default function BedManagementClient() {
           };
         });
       const { kept: deduped } = deduplicateBedRows(mapped);
+      setVerifiedBeds(true)
       setCachedData(CACHE_KEYS.BEDS_LIST, deduped);
       setBeds(deduped);
       setActionError('');
     } catch (err) {
+      setVerifiedBeds(false)
       console.warn('[bed-management] load beds failed:', err);
       setActionError('Không tải được danh sách giường — kiểm tra kết nối Supabase.');
     } finally {
@@ -545,17 +511,9 @@ export default function BedManagementClient() {
 
   const loadReservations = useCallback(async () => {
     const res = await fetchActiveReservations(supabase);
-    let activeList = res.data;
-    // Only trigger server-side expiry write if overdue reservations actually exist (avoid DB write on every mount)
-    const hasOverdue = activeList.some(r => isReservationOverdue(r));
-    if (hasOverdue) {
-      const expired = await autoExpireOverdueReservations(supabase, 1);
-      if (expired.expiredCount > 0) {
-        const refreshed = await fetchActiveReservations(supabase);
-        activeList = refreshed.data;
-        toast.info(`Đã tự động giải phóng ${expired.expiredCount} suất giữ chỗ quá hạn quá 1 ngày.`);
-      }
-    }
+    setHoldsVerified(!res.error&&!res.missingTable)
+    if(res.error){setActionError('Không tải được giữ chỗ. Hãy thử tải lại.');return}
+    const activeList=res.data
     setCachedData(CACHE_KEYS.BEDS_RESERVATIONS, activeList);
     setReservations(activeList);
     setReservationsMissingTable(res.missingTable);
@@ -780,10 +738,28 @@ export default function BedManagementClient() {
     return set;
   }, [facilitiesList]);
 
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
+  useEffect(() => {
+    if (liveHubOrAll(filterKtx, hubVisible) !== filterKtx) {
+      setFilterKtx(selectedKtxScope !== 'all' && hubVisible(selectedKtxScope) ? selectedKtxScope : '');
+      setFilterDay('');
+      setFilterRoom('');
+    }
+  }, [filterKtx, hubVisible, selectedKtxScope]);
+
+  const stateOf=useCallback((b:BedRow)=>{
+    const state=bedState(b,!!getReservationForBed(b),!!getRoomLockEntry(roomLocks,b.ktx,b.day,b.phong_so))
+    const key=[b.ktx.trim(),b.day.trim(),normalizeRoomLabel(b.phong_so),normalizeBedLabel(b.giuong)].join('||')
+    const occupant=workerBySlot.get(key)
+    if(occupant&&(state!=='occupied'||b.worker_id!==occupant.id))return 'conflict'
+    if(state==='occupied'&&(!occupant||getReservationForBed(b)))return 'conflict'
+    return state
+  },[getReservationForBed,roomLocks,workerBySlot])
   const bedsFiltered = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return (beds || []).filter(b => {
-      // Only real KTX/Dãy/Phòng/Giường rows — no placeholder rows ever.
+      if(!hubVisible(b?.ktx))return false;
+        // Only real KTX/Dãy/Phòng/Giường rows — no placeholder rows ever.
       const ktx = String(b?.ktx ?? '').trim();
       const day = String(b?.day ?? '').trim();
       const room = String(b?.phong_so ?? '').trim();
@@ -795,7 +771,8 @@ export default function BedManagementClient() {
       if (filterDay && day !== filterDay.trim()) return false;
       if (filterRoom && room !== filterRoom.trim()) return false;
       const resv = getReservationForBed(b);
-      if (filterStatus === 'reserved') {
+      if(filterStatus==='ready'){if(!holdsVerified||!verifiedBeds||!roomsLoaded||stateOf(b)!=='ready')return false}
+      else if (filterStatus === 'reserved') {
         if (!resv) return false;
       } else if (filterStatus === 'empty') {
         if (b?.status !== 'empty' || Boolean(resv)) return false;
@@ -810,7 +787,7 @@ export default function BedManagementClient() {
       ].map(v => String(v ?? '').toLowerCase());
       return haystack.some(v => v.includes(q)) || `g${bedNo.toLowerCase().replace(/[^0-9a-z]/g, '')}`.includes(q);
     });
-  }, [beds, nonOperationalRoomKeys, filterKtx, filterDay, filterRoom, filterStatus, deferredSearchQuery, workerById, getReservationForBed]);
+  }, [beds, nonOperationalRoomKeys, filterKtx, filterDay, filterRoom, filterStatus, deferredSearchQuery, workerById, getReservationForBed,hubVisible,stateOf,holdsVerified,verifiedBeds,roomsLoaded]);
 
   const ktxList = useMemo(
     () =>
@@ -825,8 +802,8 @@ export default function BedManagementClient() {
             !['ktx 5', 'ktx 12', 'ktx 999'].includes(l)
           );
         })
-        .sort(compareKtxNames),
-    [beds]
+        .filter(hubVisible).sort(compareKtxNames),
+    [beds,hubVisible]
   );
 
   const dayList = useMemo(
@@ -928,6 +905,20 @@ export default function BedManagementClient() {
     return list;
   }, [bedsFiltered, roomCap, getWorkerForBed, roomOrderMap]);
 
+  const dispatchStats=useMemo(()=>{
+    const issues:{title:string;query:string}[]=[]
+    let ready=0,locked=0,overdue=0
+    for(const b of bedsFiltered){
+      const state=stateOf(b)
+      if(state==='ready')ready++
+      if(state==='locked')locked++
+      if(state==='conflict')issues.push({title:[b.ktx,b.day,b.phong_so,b.giuong].join(' · ')+' — Kiểm tra người ở và giữ chỗ',query:b.phong_so})
+      const hold=getReservationForBed(b)
+      if(hold&&isReservationOverdue(hold))overdue++
+    }
+    const waiting=contextWorkers.filter(w=>!w.ngayRaKTX&&(!w.giuong||!w.phongSo)&&hubVisible(w.ktx)&&(!filterKtx||w.ktx===filterKtx)&&(!filterDay||w.day===filterDay)).length
+    return {ready,locked,issues,waiting,overdue}
+  },[bedsFiltered,stateOf,contextWorkers,filterKtx,filterDay,hubVisible,getReservationForBed])
   const occupiedCount = useMemo(() => bedsFiltered.filter(b => b?.status === 'occupied').length, [bedsFiltered]);
   const reservedCount = useMemo(() => bedsFiltered.filter(b => Boolean(getReservationForBed(b))).length, [bedsFiltered, getReservationForBed]);
   const emptyCount = useMemo(
@@ -974,13 +965,17 @@ export default function BedManagementClient() {
       setBusy(true);
       setActionError('');
       try {
-        const canonicalRoom = extractRoomNumber(bed.phong_so) || bed.phong_so.trim();
-        const canonicalBed = normalizeBedLabel(bed.giuong) || bed.giuong.trim();
-        const { error } = await supabase
-          .from('workers')
-          .update({ ktx: bed.ktx.trim(), day: bed.day.trim(), phong_so: canonicalRoom, giuong: canonicalBed })
-          .eq('id', workerId);
-        if (error) throw new Error(error.message);
+        const source=workerById.get(workerId)
+        if(!source||!hubVisible(bed.ktx)||(!isAdmin&&source.ktx&&source.day&&!canWriteBlock(source.day,source.ktx)))throw new Error('Kiểm tra lại phạm vi xếp ở.')
+        const key=buildReservationSlotKey(bed.ktx,bed.day,bed.phong_so,bed.giuong)
+        const hold=reservationBySlotKey.get(key)
+        if(hold&&!window.confirm('Dùng chỗ của đoàn '+hold.group_name+' cho '+source.hoVaTen+'?'))return false
+        const target=beds.find(b=>buildReservationSlotKey(b.ktx,b.day,b.phong_so,b.giuong)===key)
+        if(!target||!verifiedBeds||!roomsLoaded||!holdsVerified||!['ready','reserved'].includes(stateOf(target)))throw new Error('Không xác định được giường.')
+        const {data:live,error}=await supabase.from('beds').select('id,status,worker_id,ma_nv,ho_va_ten,ktx,day,phong_so,giuong').eq('id',target.id).single()
+        if(error||!live||bedState(live,false,false)!=='ready'||buildReservationSlotKey(live.ktx,live.day,live.phong_so,live.giuong)!==key)
+          throw new Error('Vị trí đã thay đổi. Hãy tải lại.')
+        await applyPlacementBatch([{workerId,ktx:live.ktx,day:live.day,room:live.phong_so,bed:live.giuong,unassigned:!source.giuong,version:contextWorkers.find(w=>w.id===workerId)?.updatedAt}],hold?.id,hold?.updated_at)
         return true;
       } catch (err: any) {
         console.error('[bed-management] apply worker bed failed:', err);
@@ -990,7 +985,7 @@ export default function BedManagementClient() {
         setBusy(false);
       }
     },
-    [supabase]
+    [supabase,workerById,hubVisible,isAdmin,canWriteBlock,reservationBySlotKey,beds,stateOf,verifiedBeds,roomsLoaded,holdsVerified,contextWorkers]
   );
 
   const canWriteBed = useCallback(
@@ -1053,25 +1048,6 @@ export default function BedManagementClient() {
             }
             return b;
           })
-        );
-        try {
-          await releaseBedsForWorkers(supabase, [worker.id]);
-          await supabase
-            .from('beds')
-            .update({
-              status: 'occupied',
-              worker_id: worker.id,
-              ma_nv: worker.maNV || null,
-              ho_va_ten: worker.hoVaTen || null,
-            })
-            .eq('id', targetId);
-        } catch (err) {
-          console.warn('[bed-management] direct bed occupy warning:', err);
-        }
-        await fulfillReservationForBed(
-          { ktx: assignTarget.ktx, day: assignTarget.day, phong_so: assignTarget.phong_so, giuong: assignTarget.giuong },
-          worker.id,
-          supabase
         );
         const actor = currentUser?.name || currentUser?.email || 'Admin';
         addLog(
@@ -1136,25 +1112,6 @@ export default function BedManagementClient() {
           return b;
         })
       );
-      try {
-        await releaseBedsForWorkers(supabase, [worker.id]);
-        await supabase
-          .from('beds')
-          .update({
-            status: 'occupied',
-            worker_id: worker.id,
-            ma_nv: worker.maNV || null,
-            ho_va_ten: worker.hoVaTen || null,
-          })
-          .eq('id', targetBed.id);
-        await fulfillReservationForBed(
-          { ktx: targetBed.ktx, day: targetBed.day, phong_so: targetBed.phong_so, giuong: targetBed.giuong },
-          worker.id,
-          supabase
-        );
-      } catch (err) {
-        console.warn('[bed-management] quick assign sync warning:', err);
-      }
       const actor = currentUser?.name || currentUser?.email || 'Admin';
       addLog(
         actor,
@@ -1166,13 +1123,12 @@ export default function BedManagementClient() {
       loadReservations();
       refreshWorkers();
     },
-    [canWriteBed, applyWorkerBed, supabase, currentUser, addLog, loadReservations, refreshWorkers]
+    [canWriteBed, applyWorkerBed, currentUser, addLog, loadReservations, refreshWorkers]
   );
 
   const handleQuickAssignWorkerToRoom = useCallback(
     async (worker: UnassignedWorkerItem, room: OverviewRoomGroup) => {
-      const firstFree = room.beds.find(b => b.status === 'empty' && !getReservationForBed(b))
-        || room.beds.find(b => b.status === 'empty');
+      const firstFree = room.beds.find(b => b.status==='empty'&&!getReservationForBed(b)&&!b.worker_id);
       if (!firstFree) {
         toast.warning(`${formatRoomDisplay(room.room)} hiện đã hết giường trống.`);
         return;
@@ -1349,25 +1305,6 @@ export default function BedManagementClient() {
           return b;
         })
       );
-      try {
-        await releaseBedsForWorkers(supabase, [worker.id]);
-        await supabase
-          .from('beds')
-          .update({
-            status: 'occupied',
-            worker_id: worker.id,
-            ma_nv: worker.maNV || null,
-            ho_va_ten: worker.hoVaTen || null,
-          })
-          .eq('id', targetBed.id);
-        await fulfillReservationForBed(
-          { ktx: targetBed.ktx, day: targetBed.day, phong_so: targetBed.phong_so, giuong: targetBed.giuong },
-          worker.id,
-          supabase
-        );
-      } catch (err) {
-        console.warn('[bed-management] drag-drop bed sync warning:', err);
-      }
       const actor = currentUser?.name || currentUser?.email || 'Admin';
       addLog(
         actor,
@@ -1379,7 +1316,7 @@ export default function BedManagementClient() {
       loadReservations();
       refreshWorkers();
     }
-  }, [pendingDropMove, canWriteBed, applyWorkerBed, supabase, currentUser, addLog, loadReservations, refreshWorkers]);
+  }, [pendingDropMove, canWriteBed, applyWorkerBed, currentUser, addLog, loadReservations, refreshWorkers]);
 
   // 1-Click Atomic Swap between two occupied beds (A <-> B)
   const handleSwapBeds = useCallback(
@@ -1414,40 +1351,12 @@ export default function BedManagementClient() {
         const workerAId = sourceBed.worker_id;
         const workerBId = targetBed.worker_id;
 
-        const [updA, updB] = await Promise.all([
-          supabase
-            .from('workers')
-            .update({ ktx: targetBed.ktx, day: targetBed.day, phong_so: targetBed.phong_so, giuong: targetBed.giuong })
-            .eq('id', workerAId),
-          supabase
-            .from('workers')
-            .update({ ktx: sourceBed.ktx, day: sourceBed.day, phong_so: sourceBed.phong_so, giuong: sourceBed.giuong })
-            .eq('id', workerBId),
-        ]);
-        if (updA.error) throw new Error(updA.error.message);
-        if (updB.error) throw new Error(updB.error.message);
-
-        await Promise.all([
-          supabase
-            .from('beds')
-            .update({
-              status: 'occupied',
-              worker_id: workerBId,
-              ma_nv: targetBed.ma_nv || null,
-              ho_va_ten: targetBed.ho_va_ten || null,
-            })
-            .eq('id', sourceBed.id),
-          supabase
-            .from('beds')
-            .update({
-              status: 'occupied',
-              worker_id: workerAId,
-              ma_nv: sourceBed.ma_nv || null,
-              ho_va_ten: sourceBed.ho_va_ten || null,
-            })
-            .eq('id', targetBed.id),
-        ]);
-
+        const first=workerById.get(workerAId),second=workerById.get(workerBId)
+        if(!first||!second||first.id===second.id)throw new Error('Không xác minh được hai hồ sơ.')
+        const same=(w:WorkerLite,b:typeof sourceBed)=>buildReservationSlotKey(w.ktx,w.day,w.phongSo,w.giuong)===buildReservationSlotKey(b.ktx,b.day,b.phong_so,b.giuong)
+        if(!same(first,sourceBed)||!same(second,targetBed))throw new Error('Hồ sơ lệch vị trí. Cần đối soát trước.')
+        const result=await swapWorkerBeds(supabase,first,second)
+        if(!result.ok)throw new Error(result.error)
         // Optimistic state update
         setBeds(prev =>
           prev.map(b => {
@@ -1484,7 +1393,7 @@ export default function BedManagementClient() {
         setBusy(false);
       }
     },
-    [swapSourceBed, canWriteBed, supabase, loadBeds, currentUser, addLog, refreshWorkers]
+    [workerById, swapSourceBed, canWriteBed, supabase, loadBeds, currentUser, addLog, refreshWorkers]
   );
 
   const swapCandidates = useMemo(() => {
@@ -1513,6 +1422,7 @@ export default function BedManagementClient() {
       toast.error('Chỉ Quản trị viên (Admin) mới có quyền chạy đồng bộ toàn bộ giường.');
       return;
     }
+    if(!window.confirm('Có '+dispatchStats.issues.length+' cảnh báo trong bộ lọc. Đồng bộ sẽ sửa dữ liệu toàn bộ các khu, kể cả ngoài bộ lọc. Tiếp tục?'))return
     setSyncingBeds(true);
     setActionError('');
     try {
@@ -1536,7 +1446,7 @@ export default function BedManagementClient() {
     } finally {
       setSyncingBeds(false);
     }
-  }, [isAdmin, supabase, loadBeds, loadWorkers, loadCapacities]);
+  }, [isAdmin, supabase, loadBeds, loadWorkers, loadCapacities,dispatchStats.issues.length]);
 
   /** Resolve worker ID from bed.worker_id, context slot/name fallback, or live Supabase query */
   const resolveLiveWorkerForBed = useCallback(
@@ -1699,220 +1609,20 @@ export default function BedManagementClient() {
     }
     setBusy(true);
     setActionError('');
-    const now = new Date().toISOString();
     try {
       const workerRef = await resolveLiveWorkerForBed(bed);
-      const wid = workerRef?.id || bed.worker_id || null;
-      const targetName = bed.ho_va_ten || workerRef?.hoVaTen || '';
-      const targetMaNv = bed.ma_nv || workerRef?.maNV || '';
-      const targetCccd = workerRef?.cccd || '';
-      const targetPhoneDigits = String(workerRef?.soDienThoai || '').replace(/\D/g, '');
-      const candidateIds = new Set<string>();
-      if (wid) candidateIds.add(wid);
-
-      const isValidCode = (raw?: string | null) => {
-        const s = String(raw || '').normalize('NFC').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '').toLowerCase();
-        return Boolean(s && !['-', '—', 'chờmã', 'chưacó', 'n/a', 'null'].includes(s));
-      };
-      const codeSet = new Set(
-        [targetMaNv, targetCccd]
-          .filter(v => isValidCode(v))
-          .map(v => String(v).normalize('NFC').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '').toLowerCase())
-      );
-
-      const normBedTargetName = normNfcLower(targetName);
-      const normRoom = normalizeRoomLabel(bed.phong_so || '');
-      const normDay = normDayValue(bed.day);
-      const normBed = normalizeBedLabel(bed.giuong || '');
-
-      (workers || []).forEach(w => {
-        if (!w?.id) return;
-        const wMa = isValidCode(w.maNV) ? String(w.maNV).normalize('NFC').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '').toLowerCase() : '';
-        const wCccd = isValidCode(w.cccd) ? String(w.cccd).normalize('NFC').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '').toLowerCase() : '';
-        if ((wMa && codeSet.has(wMa)) || (wCccd && codeSet.has(wCccd))) {
-          candidateIds.add(w.id);
-          return;
-        }
-        const wPhoneDigits = String(w.soDienThoai || '').replace(/\D/g, '');
-        if (normBedTargetName && normNfcLower(w.hoVaTen) === normBedTargetName && targetPhoneDigits.length >= 8 && wPhoneDigits === targetPhoneDigits) {
-          candidateIds.add(w.id);
-          return;
-        }
-        if (
-          normBedTargetName &&
-          bed.ktx &&
-          bed.phong_so &&
-          (w.ktx || '').trim().toLowerCase() === (bed.ktx || '').trim().toLowerCase() &&
-          (!normDay || !normDayValue(w.day) || normDayValue(w.day) === normDay) &&
-          normalizeRoomLabel(w.phongSo || '') === normRoom &&
-          (!normBed || !w.giuong || normalizeBedLabel(w.giuong) === normBed) &&
-          normNfcLower(w.hoVaTen) === normBedTargetName
-        ) {
-          candidateIds.add(w.id);
-        }
-      });
-
-      // Live DB sweep for non-placeholder codes & cross-field cccd/ma_nv duplicates
-      for (const rawCode of Array.from(new Set([targetMaNv.trim(), targetCccd.trim()].filter(v => isValidCode(v))))) {
-        const [{ data: byMa }, { data: byCccd }] = await Promise.all([
-          supabase.from('workers').select('id, ho_va_ten').eq('ma_nv', rawCode),
-          supabase.from('workers').select('id, ho_va_ten').eq('cccd', rawCode),
-        ]);
-        (byMa || []).forEach((r: any) => {
-          if (r?.id && (!normBedTargetName || normNfcLower(r.ho_va_ten) === normBedTargetName || rawCode.replace(/\D/g, '').length >= 9)) {
-            candidateIds.add(String(r.id));
-          }
-        });
-        (byCccd || []).forEach((r: any) => {
-          if (r?.id && (!normBedTargetName || normNfcLower(r.ho_va_ten) === normBedTargetName || rawCode.replace(/\D/g, '').length >= 9)) {
-            candidateIds.add(String(r.id));
-          }
-        });
-      }
-
-      // Live DB sweep for same-name + KTX + room (covers duplicate rows without ma_nv/cccd)
-      const cleanBedNameToken = targetName.trim().replace(/\s+/g, ' ').replace(/[%_]/g, '');
-      const bedKtxCompact = (bed.ktx || '').replace(/[\s\-_.]+/g, '').toLowerCase();
-      if (cleanBedNameToken && bedKtxCompact) {
-        const { data: sameNameDb } = await supabase
-          .from('workers')
-          .select('id, ho_va_ten, ktx, day, phong_so')
-          .ilike('ho_va_ten', `%${cleanBedNameToken}%`)
-          .limit(50);
-        (sameNameDb || []).forEach((r: any) => {
-          if (!r?.id) return;
-          const rKtxCompact = String(r.ktx || '').replace(/[\s\-_.]+/g, '').toLowerCase();
-          const rRoom = normalizeRoomLabel(r.phong_so || '');
-          const rDay = normDayValue(r.day);
-          if (
-            normNfcLower(r.ho_va_ten) === normBedTargetName &&
-            rKtxCompact === bedKtxCompact &&
-            (!normRoom || !rRoom || rRoom === normRoom) &&
-            (!normDay || !rDay || rDay === normDay)
-          ) {
-            candidateIds.add(String(r.id));
-          }
-        });
-      }
-
-      const idsToDelete = Array.from(candidateIds);
-      const deletedWorkerIds: string[] = [];
-
-      if (idsToDelete.length > 0) {
-        try {
-          await supabase.from('worker_deletion_log').insert(
-            idsToDelete.map(id => {
-              const w = (workers || []).find(wk => wk.id === id);
-              return {
-                worker_id: id,
-                ho_va_ten: w?.hoVaTen || targetName || null,
-                ma_nv: w?.maNV || targetMaNv || null,
-                ktx: w?.ktx || bed.ktx || workerRef?.ktx || null,
-                day: w?.day || bed.day || workerRef?.day || null,
-                deleted_at: now,
-              };
-            })
-          );
-        } catch (logErr) {
-          console.warn('[bed-management] deletion log failed:', logErr);
-        }
-
-        const { data: deletedRows, error: delErr } = await supabase
-          .from('workers')
-          .delete()
-          .in('id', idsToDelete)
-          .select('id');
-
-        if (delErr) throw new Error(delErr.message);
-        if (!deletedRows || deletedRows.length === 0) {
-          throw new Error(
-            `Không thể xóa hồ sơ công nhân "${targetName || idsToDelete[0]}" khỏi CSDL (kiểm tra quyền RLS tại ${bed.ktx} · ${bed.day}).`
-          );
-        }
-        deletedRows.forEach((r: any) => {
-          if (r?.id) deletedWorkerIds.push(String(r.id));
-        });
-
-        const { data: survivors } = await supabase
-          .from('workers')
-          .select('id')
-          .in('id', idsToDelete);
-        if (survivors && survivors.length > 0) {
-          throw new Error(
-            `Vẫn còn ${survivors.length} bản ghi của "${targetName}" trên CSDL chưa xóa được.`
-          );
-        }
-
-        preserveDeletedWorkerEntries(
-          deletedWorkerIds.map(id => {
-            const w = (workers || []).find(wk => wk.id === id);
-            return {
-              id,
-              hoVaTen: w?.hoVaTen || targetName,
-              maNV: w?.maNV || targetMaNv,
-              ktx: w?.ktx || bed.ktx || workerRef?.ktx || '',
-              day: w?.day || bed.day || workerRef?.day || '',
-            };
-          })
-        );
-      }
-
-      const deletedWorkerId = deletedWorkerIds[0] || null;
-      const deletedSet = new Set(deletedWorkerIds);
-
-      // Giải phóng giường chắc chắn bằng cả worker_id lẫn vị trí chuẩn hóa
-      await releaseBedByLocation(supabase, {
-        workerIds: deletedWorkerIds.length > 0 ? deletedWorkerIds : wid ? [wid] : [],
-        bedId: bed.id,
-        ktx: bed.ktx,
-        day: bed.day,
-        phongSo: bed.phong_so,
-        giuong: bed.giuong,
-      });
-
-      // Đồng bộ mọi đơn check-out pending còn tồn cho cùng công nhân/vị trí để tránh treo
-      try {
-        if (deletedWorkerIds.length > 0) {
-          await supabase
-            .from('worker_registrations')
-            .update({ status: 'approved', reviewed_by: currentUser?.id, reviewed_at: now })
-            .eq('status', 'pending')
-            .in('worker_id', deletedWorkerIds)
-            .like('ghi_chu', '[CHECKOUT]%');
-        }
-      } catch {}
-
-      const actor = currentUser?.name || currentUser?.email || 'Admin';
-      const deleteTargets = deletedWorkerIds.map(id => {
-        const w = (workers || []).find(wk => wk.id === id);
-        return {
-          id,
-          hoVaTen: w?.hoVaTen || targetName,
-          maNV: w?.maNV || targetMaNv,
-          cccd: w?.cccd || targetCccd,
-          soDienThoai: w?.soDienThoai || workerRef?.soDienThoai,
-          ktx: w?.ktx || bed.ktx || workerRef?.ktx,
-          day: w?.day || bed.day || workerRef?.day,
-          phongSo: w?.phongSo || bed.phong_so,
-          giuong: w?.giuong || bed.giuong,
-        };
-      });
-
-      const integrity = await verifyWorkerDeletionIntegrity(supabase, {
-        workerIds: deletedWorkerIds.length > 0 ? deletedWorkerIds : wid ? [wid] : [],
-        codes: [targetMaNv, targetCccd].filter(Boolean),
-        hoVaTen: targetName,
-        soDienThoai: workerRef?.soDienThoai,
-        ktx: bed.ktx,
-        phongSo: bed.phong_so,
-        account: actor,
-        sourceContext: 'BedManagementClient.handleHardDelete',
-        targets: deleteTargets,
-      });
-      if (!integrity.isClean) {
-        throw new Error(integrity.message);
-      }
-
+      if(!workerRef||workerRef.id!==bed.worker_id)throw new Error('Cần đối soát đúng người trước khi trả giường.')
+      const targetName=workerRef.hoVaTen
+      const targetMaNv=workerRef.maNV
+      if(!window.confirm('Xác nhận xóa hồ sơ đang ở của '+targetName+' tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+' và trả giường?'))return
+      const actor=currentUser?.name||currentUser?.email||'Admin'
+      const handover=handoverId===bed.id
+      const deletedWorkerIds=await confirmedCheckout(supabase,bed,workerRef,handover)
+      setHandoverId('')
+      window.dispatchEvent(new Event('stay_refresh'))
+      const deletedWorkerId=deletedWorkerIds[0]
+      const deletedSet=new Set(deletedWorkerIds)
+      preserveDeletedWorkerEntries([workerRef])
       if (deletedWorkerIds.length > 0) {
         invalidateDeletedTombstoneCache();
         markContextWorkersDeleted(deletedWorkerIds);
@@ -1923,7 +1633,7 @@ export default function BedManagementClient() {
       }
 
       setBeds(prev =>
-        prev.map(b => (b.id === bed.id ? { ...b, status: 'empty', worker_id: null, ma_nv: null, ho_va_ten: null } : b))
+        prev.map(b => (b.id === bed.id ? { ...b, status: handover?'maintenance':'empty', worker_id: null, ma_nv: null, ho_va_ten: null } : b))
       );
 
       addLog(
@@ -1940,7 +1650,7 @@ export default function BedManagementClient() {
       }
 
       toast.success(
-        deletedWorkerId
+        handover?'Đã trả chỗ và đưa giường vào danh sách bàn giao.':deletedWorkerId
           ? `Đã check-out "${targetName}" và giải phóng Giường ${bed.giuong}!`
           : `Đã giải phóng Giường ${bed.giuong} (hồ sơ đã được gỡ trước đó)!`
       );
@@ -1953,7 +1663,7 @@ export default function BedManagementClient() {
     } finally {
       setBusy(false);
     }
-  }, [drawerBed, canWriteBed, resolveLiveWorkerForBed, workers, supabase, currentUser, markContextWorkersDeleted, setContextWorkers, addLog, refreshWorkers]);
+  }, [handoverId,drawerBed, canWriteBed, resolveLiveWorkerForBed, supabase, currentUser, markContextWorkersDeleted, setContextWorkers, addLog, refreshWorkers]);
 
   const setBedStatus = useCallback(
     async (bed: BedRow, status: BedStatus) => {
@@ -1963,14 +1673,14 @@ export default function BedManagementClient() {
       }
       setBusy(true);
       setActionError('');
-      // Optimistic local state
+      if(bed.worker_id||bed.status==='occupied'){setBusy(false);toast.error('Chuyển người đang ở trước khi bảo trì.');return}
       const prevStatus = bed.status;
       setBeds(prev => prev.map(b => (b.id === bed.id ? { ...b, status } : b)));
       try {
         const { error } = await supabase
           .from('beds')
           .update({ status })
-          .eq('id', bed.id);
+          .eq('id', bed.id).eq('status',prevStatus).is('worker_id',null).select('id').single();
         if (error) {
           setBeds(prev => prev.map(b => (b.id === bed.id ? { ...b, status: prevStatus } : b)));
           throw new Error(error.message);
@@ -2007,6 +1717,7 @@ export default function BedManagementClient() {
         'Phòng': b.phong_so ? `Phòng ${b.phong_so}` : '—',
         'Giường': b.giuong ? formatGiuongTag(b.giuong) : '—',
         'Trạng thái': b.status === 'occupied' ? 'Đã ở' : b.status === 'maintenance' ? 'Đang bảo trì' : 'Còn trống',
+        'Điều hành': !holdsVerified||!roomsLoaded||!verifiedBeds?'Chưa xác minh':({ready:'Sẵn sàng',reserved:'Giữ chỗ',locked:'Phòng khóa',maintenance:'Bảo trì',occupied:'Đang ở',conflict:'Cần đối soát'})[stateOf(b)],
         'Họ và tên': b.ho_va_ten || w?.hoVaTen || '',
         'Mã NV': b.ma_nv || w?.maNV || '',
         'Đơn vị': w?.donVi || '',
@@ -2022,7 +1733,7 @@ export default function BedManagementClient() {
     } else {
       toast.error('Không thể xuất file Excel.');
     }
-  }, [bedsFiltered, workerById, filterKtx]);
+  }, [bedsFiltered, workerById, filterKtx,holdsVerified,stateOf,roomsLoaded,verifiedBeds]);
 
   const candidates = useMemo(() => {
     const q = candidateSearch.trim().toLowerCase();
@@ -2273,6 +1984,8 @@ export default function BedManagementClient() {
                     loadBeds();
                     loadWorkers();
                     loadCapacities();
+                    void fetchRoomLocks(true,true).then(locks=>{setRoomLocks(locks);setRoomsLoaded(true)}).catch(()=>setRoomsLoaded(false))
+                    window.dispatchEvent(new Event('stay_refresh'));
                     loadReservations();
                   }}
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act transition-colors text-left disabled:opacity-50 cursor-pointer"
@@ -2295,6 +2008,20 @@ export default function BedManagementClient() {
         </div>
       )}
 
+      {workspaceTab==='map'&&<Turnover beds={bedsFiltered} reload={()=>void loadBeds(true)}/>}
+      {workspaceTab==='map'&&<StayPanel defaultOpen={dispatchReview} {...dispatchStats} available={holdsVerified&&verifiedBeds&&roomsLoaded&&!loading}
+        onReady={()=>{setFilterStatus('ready');setView('table')}}
+        onSearch={query=>{setFilterStatus('all');setSearchQuery(query);setView('table')}}
+        onHolds={()=>setReserveModalState({open:true,mode:'manage',preselected:[]})}
+        onExpire={async()=>{
+          const cutoff=getVNDateString(new Date(Date.now()-86400000))
+          const ids=Array.from(new Set(bedsFiltered.map(b=>getReservationForBed(b)).filter(r=>r&&r.expected_date<cutoff).map(r=>r!.id)))
+          if(!isAdmin||!ids.length){setReserveModalState({open:true,mode:'manage',preselected:[]});return}
+          if(!window.confirm('Chuyển '+ids.length+' lượt giữ chỗ đã quá hạn hơn một ngày trong phạm vi đang xem sang hết hạn?'))return
+          const {data,error}=await supabase.rpc('pvt_stay_action',{a:'expire',j:{ids,count:ids.length}})
+          if(error)toast.error(error.message);else toast.success('Đã xử lý '+data.count+' lượt.')
+          await loadReservations()
+        }}/>}
       {actionError && (
         <div className="flex items-center gap-2 px-4 py-3 rounded-xl tint-dgr border border-dgr text-dgr text-sm">
           <AlertCircle size={16} className="shrink-0" />
@@ -2575,7 +2302,7 @@ export default function BedManagementClient() {
             >
               <option value="all">Tất cả trạng thái</option>
               <option value="occupied">Đã ở</option>
-              <option value="empty">Còn trống</option>
+              <option value="empty">Trống chưa giữ</option><option value="ready">Sẵn sàng</option>
               <option value="reserved">Đã giữ chỗ ({reservations.length})</option>
               <option value="maintenance">Đang bảo trì</option>
             </select>
@@ -2607,7 +2334,7 @@ export default function BedManagementClient() {
           {[
             { label: 'Tổng giường', value: bedsFiltered.length, color: 'text-tx' },
             { label: 'Đã ở', value: occupiedCount, color: 'text-ok' },
-            { label: 'Còn trống', value: emptyCount, color: 'text-lnk' },
+            { label: 'Trống chưa giữ', value: emptyCount, color: 'text-lnk' },
             { label: 'Giữ chỗ', value: reservedCount, color: 'text-purple-400' },
             { label: 'Bảo trì', value: maintenanceCount, color: 'text-wn' },
             { label: 'Lấp đầy', value: `${fillRateInView}%`, color: 'text-lnk' },
@@ -3472,6 +3199,7 @@ export default function BedManagementClient() {
             </div>
 
             <div className="px-5 py-4 space-y-3 overflow-y-auto scrollbar-thin">
+              {canWriteBed(drawerBed)&&<StayHistory kind="bed" id={drawerBed.id} key={drawerBed.id}/>}
               {(() => {
                 const w = getWorkerForBed(drawerBed);
                 const name = drawerBed?.ho_va_ten || w?.hoVaTen || '';
@@ -3580,6 +3308,7 @@ export default function BedManagementClient() {
                         <p className="text-[11px] font-extrabold text-tx uppercase tracking-wider flex items-center gap-1.5">
                           <DoorOpen size={12} className="text-dgr" /> Trả phòng / Check-out khỏi KTX
                         </p>
+                        <HandoverOption active={drawerBed.id===handoverId} change={on=>setHandoverId(on?drawerBed.id:'')}/>
                         <button
                           type="button"
                           disabled={busy}
@@ -3830,7 +3559,7 @@ export default function BedManagementClient() {
       {reserveModalState.open && (
         <BedReserveModal
           emptyBeds={(beds || [])
-            .filter(b => b.status === 'empty')
+            .filter(b => holdsVerified&&verifiedBeds&&roomsLoaded&&hubVisible(b.ktx)&&canWriteBed(b)&&stateOf(b)==='ready')
             .map(b => ({
               id: b.id,
               ktx: b.ktx,

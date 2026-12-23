@@ -21,6 +21,7 @@ import {
   upsertDutyAssignmentToSupabase,
   batchUpsertDutyAssignmentsToSupabase
 } from '@/lib/dutyRoster';
+import {useHubFilter} from '@/lib/useHubView';
 import { useKtxStructure } from '@/lib/ktxStructure';
 
 type DutyProfileRole = 'super_admin' | 'admin' | 'staff' | 'technician';
@@ -146,6 +147,7 @@ export default function ExecutiveSpecialistsCard({
 }: ExecutiveSpecialistsCardProps) {
   const { user, currentUser, isAdmin } = useAuth();
   const router = useRouter();
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const { ktxNames } = useKtxStructure();
 
   // Local state
@@ -452,8 +454,8 @@ export default function ExecutiveSpecialistsCard({
     activeKtxList.forEach(k => {
       if (k && k !== 'Nghỉ') set.add(k);
     });
-    return Array.from(set);
-  }, [ktxNames, activeKtxList]);
+    return Array.from(set).filter(hubVisible);
+  }, [ktxNames, activeKtxList, hubVisible]);
 
   // Count specialists per KTX for fast badges
   const countsPerKtx = useMemo(() => {
@@ -703,7 +705,7 @@ export default function ExecutiveSpecialistsCard({
                   if (isOnDuty) {
                     updateDuty(sp.id, 'Nghỉ', sp.name);
                   } else {
-                    const targetKtx = availableKtxOptions[0] || (ktxNames.length > 0 ? ktxNames[0] : 'Trực');
+                    const targetKtx = availableKtxOptions[0] || 'Trực';
                     updateDuty(sp.id, targetKtx, sp.name);
                   }
                 }}

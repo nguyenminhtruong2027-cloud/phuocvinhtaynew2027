@@ -1,5 +1,8 @@
 'use client';
 
+import {movementScope, liveHubOrAll} from '@/lib/hubPolicy';
+import {useHubFilter} from '@/lib/useHubView';
+import { inventory } from '@/lib/inventory';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Users, LayoutGrid, Percent, AlertCircle, VenusAndMars, HardHat,
@@ -46,14 +49,13 @@ import {
   loadLocalFluctuationBaseline,
 } from '@/lib/workerFluctuation';
 import { daysSinceVN } from '@/lib/vnDate';
-import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
-  ResponsiveContainer, LineChart, Line, ReferenceLine,
-} from 'recharts';
-import DailyBriefingModal from '@/app/components/DailyBriefingModal';
-import TamTruExportModal from '@/app/components/TamTruExportModal';
-import FluctuationBaselineModal from './FluctuationBaselineModal';
-import MultiZoneAnalyticsTab from './MultiZoneAnalyticsTab';
+import dynamic from 'next/dynamic';
+const DailyArchive=dynamic(()=>import('./DailyArchive'));
+const MovementChart=dynamic(()=>import('./MovementChart'),{ssr:false,loading:()=> <div className="h-[230px] grid place-items-center">Đang tải biểu đồ…</div>});
+const DailyBriefingModal=dynamic(()=>import('@/app/components/DailyBriefingModal'));
+const TamTruExportModal=dynamic(()=>import('@/app/components/TamTruExportModal'));
+const FluctuationBaselineModal=dynamic(()=>import('./FluctuationBaselineModal'));
+const MultiZoneAnalyticsTab=dynamic(()=>import('./MultiZoneAnalyticsTab'));
 import { DailyBriefingInput } from '@/lib/dailyBriefing';
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
 
@@ -140,28 +142,14 @@ function formatDateVN(dateStr: string): string {
 }
 
 // ─── Custom Dark Tooltip ──────────────────────────────────────────────────────
-function CustomBarTooltip({ active, payload, label }: any) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="bg-act border border-bdr rounded-xl shadow-xl p-3 text-xs">
-      <p className="font-bold text-tx mb-2 pb-1 border-b border-bdr">{formatDateVN(label)}</p>
-      {payload.map((p: any) => (
-        <div key={p.dataKey} className="flex items-center justify-between gap-3 mb-1">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ background: p.fill || p.stroke }} />
-            <span className="text-mu">{p.name}:</span>
-          </div>
-          <span className="font-bold font-tabular" style={{ color: p.fill || p.stroke }}>{p.value}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
+
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 export default function ReportDashboard() {
-  const { workers, loading: workersLoading, refreshing: workersRefreshing, refreshWorkers } = useWorkers();
-  const { isAdmin } = useAuth();
+  const { workers:sourceWorkers, loading: workersLoading, refreshing: workersRefreshing, refreshWorkers } = useWorkers();
+  const { isAdmin,currentUser:hubUser } = useAuth();
+ const {visible}=useHubFilter(hubUser?.id,hubUser?.role==='super_admin');
+ const workers=useMemo(()=>sourceWorkers.filter(w=>visible(w.ktx)),[sourceWorkers,visible]);
   const { selectedKtxScope, policy } = useOperations();
   const overdueDays = policy.tamTruOverdueDays;
   const [activeTab, setActiveTab] = useState<ActiveTab>('toan-khu');
@@ -188,8 +176,7 @@ export default function ReportDashboard() {
     }));
     setFlFilter(prev => ({
       ...prev,
-      ktx: selectedKtxScope,
-      day: 'all',
+      ...movementScope(selectedKtxScope),
     }));
   }, [selectedKtxScope]);
 
@@ -286,15 +273,23 @@ export default function ReportDashboard() {
   }, []);
 
   // ── Physical facilities & capacities (Single Source of Truth) ──
-  const [facilitiesList, setFacilitiesList] = useState<FacilityItem[]>([]);
-  const [capacities, setCapacities] = useState<RoomCapacityMap>({});
+  const [sourceFacilities, setFacilitiesList] = useState<FacilityItem[]>([]);
+  const facilitiesList = useMemo(() => sourceFacilities.filter(f => visible(f.ktx)), [sourceFacilities, visible]);
+  const capacities = useMemo<RoomCapacityMap>(() => buildRoomCapacityMapFromFacilities(facilitiesList), [facilitiesList]);
+  useEffect(() => {
+    if (liveHubOrAll(filters.ktx, visible) !== filters.ktx) {
+      setFilters(prev => ({ ...prev, ktx: 'all', building: '', room: '' }));
+    }
+  }, [filters.ktx, visible]);
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [tamTruModalOpen, setTamTruModalOpen] = useState(false);
-  const [supportCounts, setSupportCounts] = useState({
-    maintenanceBeds: 0,
-    pendingRegistrations: 0,
-    pendingCheckouts: 0,
-  });
+  const [supportRows, setSupportRows] = useState<{ beds: {ktx: string | null}[], qr: {ktx: string | null, ghi_chu: string | null}[] }>({beds: [], qr: []});
+  const supportCounts = useMemo(() => {
+    const matches = (r: {ktx: string | null}) => visible(r.ktx) && (!r.ktx || filters.ktx === 'all' || r.ktx.trim() === filters.ktx);
+    const pending = supportRows.qr.filter(matches);
+    const pendingCheckouts = pending.filter(r => r.ghi_chu?.startsWith('[CHECKOUT]')).length;
+    return { maintenanceBeds: supportRows.beds.filter(matches).length, pendingCheckouts, pendingRegistrations: pending.length - pendingCheckouts };
+  }, [supportRows, filters.ktx, visible]);
 
   const [visitedBienDong, setVisitedBienDong] = useState(false);
   const lastFetchedFluctKeyRef = useRef<string>('');
@@ -328,7 +323,7 @@ export default function ReportDashboard() {
     try {
       const facs = await fetchFacilitiesList(force);
       setFacilitiesList(facs);
-      setCapacities(buildRoomCapacityMapFromFacilities(facs));
+
     } catch (err) {
       console.warn('[ReportDashboard] load facilities error:', err);
     }
@@ -345,22 +340,13 @@ export default function ReportDashboard() {
     try {
       const supabase = createClient();
       const [bedsRes, qrRes] = await Promise.all([
-        supabase.from('beds').select('id', { count: 'exact', head: true }).eq('status', 'maintenance'),
-        supabase.from('worker_registrations').select('id, ghi_chu').eq('status', 'pending'),
+        supabase.from('beds').select('ktx').eq('status', 'maintenance'),
+        supabase.from('worker_registrations').select('ktx, ghi_chu').eq('status', 'pending'),
       ]);
-      let pendingReg = 0;
-      let pendingChk = 0;
-      if (!qrRes.error && qrRes.data) {
-        for (const r of qrRes.data) {
-          if (r.ghi_chu?.startsWith('[CHECKOUT]')) pendingChk++;
-          else pendingReg++;
-        }
-      }
-      setSupportCounts({
-        maintenanceBeds: bedsRes.count || 0,
-        pendingRegistrations: pendingReg,
-        pendingCheckouts: pendingChk,
-      });
+      setSupportRows(prev => ({
+        beds: bedsRes.data ?? prev.beds,
+        qr: qrRes.data ?? prev.qr,
+      }));
     } catch {
       // non-blocking
     }
@@ -632,15 +618,7 @@ export default function ReportDashboard() {
   }, [filteredDailyData, flFilter]);
 
   // ── Tổng quan computed (synced with facilities capacity & computeSystemMetrics) ──
-  const activeFacilities = useMemo(() => {
-    return (facilitiesList || []).filter(f => {
-      if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) return false;
-      const k = (f.ktx || '').toLowerCase();
-      const d = (f.day || '').toLowerCase();
-      const r = (f.phong_khu_vuc || '').toLowerCase();
-      return !k.includes('tổng') && !k.includes('tong') && !d.includes('tổng') && !r.includes('tổng') && !/^\d+\s*phòng$/i.test(r.trim());
-    });
-  }, [facilitiesList]);
+  const activeFacilities = useMemo(() => inventory(facilitiesList).rows, [facilitiesList]);
 
   const filtered = useMemo(() => {
     return workers.filter(w => {
@@ -975,7 +953,7 @@ export default function ReportDashboard() {
       return;
     }
 
-    const ktxSummaryRows = activeKtxList.map((ktx, idx) => {
+    const ktxSummaryRows = activeKtxList.filter(k => filters.ktx === 'all' || k === filters.ktx).map((ktx, idx) => {
       const d = ktxBreakdownCounts[ktx] || {
         total: 0,
         male: 0,
@@ -1177,6 +1155,7 @@ export default function ReportDashboard() {
     <div className="min-h-screen bg-transparent text-tx">
       <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-4 sm:py-5 max-w-screen-2xl mx-auto space-y-5">
 
+        {isAdmin && <DailyArchive key={selectedKtxScope} scope={selectedKtxScope||'all'}/>}
         {/* ── Compact Module Header ── */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-bdr">
           <div className="flex items-center gap-3">
@@ -1816,7 +1795,7 @@ export default function ReportDashboard() {
                   >
                     <option value="">Tất cả KTX</option>
                     {flKtxOptions.map(k => (
-                      <option key={k} value={k}>{k}</option>
+                      <option key={k} value={k}>{k}{visible(k) ? '' : ' (lịch sử)'}</option>
                     ))}
                   </select>
                 </div>
@@ -2029,21 +2008,7 @@ export default function ReportDashboard() {
                       <h4 className="font-bold text-tx text-sm">Tăng (Xanh) vs Giảm (Cam) theo ngày</h4>
                     </div>
                   </div>
-                  <ResponsiveContainer width="100%" height={230}>
-                    <BarChart data={chartData} margin={{ top: 4, right: 8, left: -10, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} opacity={0.6} />
-                      <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#9CA3AF' }} interval="preserveStartEnd" axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 10, fill: '#9CA3AF' }} allowDecimals={false} axisLine={false} tickLine={false} />
-                      <Tooltip content={<CustomBarTooltip />} />
-                      <Legend wrapperStyle={{ fontSize: 11, color: '#D1D5DB' }} />
-                      {flFilter.type !== 'giam' && (
-                        <Bar dataKey="Tăng thực tế" fill="#10b981" radius={[3, 3, 0, 0]} maxBarSize={28} />
-                      )}
-                      {flFilter.type !== 'tang' && (
-                        <Bar dataKey="Giảm thực tế" fill="#f97316" radius={[3, 3, 0, 0]} maxBarSize={28} />
-                      )}
-                    </BarChart>
-                  </ResponsiveContainer>
+                  <MovementChart kind="bar" type={flFilter.type} chartData={chartData}/>
                 </div>
 
                 {/* Line chart: Biến động ròng */}
@@ -2056,23 +2021,7 @@ export default function ReportDashboard() {
                       <h4 className="font-bold text-tx text-sm">Xu hướng biến động ròng theo ngày</h4>
                     </div>
                   </div>
-                  <ResponsiveContainer width="100%" height={230}>
-                    <LineChart data={chartData} margin={{ top: 4, right: 8, left: -10, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} opacity={0.6} />
-                      <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#9CA3AF' }} interval="preserveStartEnd" axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 10, fill: '#9CA3AF' }} allowDecimals={false} axisLine={false} tickLine={false} />
-                      <Tooltip content={<CustomBarTooltip />} />
-                      <ReferenceLine y={0} stroke="#4B5563" strokeDasharray="4 4" />
-                      <Line
-                        type="monotone"
-                        dataKey="Biến động ròng"
-                        stroke="#38bdf8"
-                        strokeWidth={2.5}
-                        dot={{ r: 3, fill: '#38bdf8' }}
-                        activeDot={{ r: 5 }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
+                  <MovementChart kind="line" type={flFilter.type} chartData={chartData}/>
                 </div>
               </div>
             )}

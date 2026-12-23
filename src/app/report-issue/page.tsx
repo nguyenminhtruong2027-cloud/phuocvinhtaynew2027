@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -238,6 +239,7 @@ function ReportIssueContent() {
     }
   }, [paramTrackCode, handleLookupTicket]);
 
+  const {visible:hubVisible,loading:zoneLoading}=useHubFilter();
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
     ktxGroups.forEach(g => {
@@ -247,8 +249,8 @@ function ReportIssueContent() {
       if (f.ktx) set.add(f.ktx);
     });
     if (ktx) set.add(ktx);
-    return Array.from(set).sort(naturalSortCompare);
-  }, [ktxGroups, facilities, ktx]);
+    return Array.from(set).filter(hubVisible).sort(naturalSortCompare);
+  }, [ktxGroups, facilities, ktx,hubVisible]);
 
   const dayOptions = useMemo(() => {
     const set = new Set<string>();
@@ -300,6 +302,7 @@ function ReportIssueContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(zoneLoading||!hubVisible(ktx)){setErrorMsg(zoneLoading?'Đang kiểm tra khu, vui lòng thử lại.':'Khu đang tạm ngừng. Hãy liên hệ ban quản lý KTX.');return;}
     setErrorMsg(null);
 
     if (!ktx.trim() || !day.trim() || !phongSo.trim()) {

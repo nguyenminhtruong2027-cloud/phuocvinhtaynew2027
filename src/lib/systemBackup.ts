@@ -1,5 +1,6 @@
 'use client';
 
+import { readPages } from './verifiedPages';
 import { createClient } from '@/lib/supabase/client';
 import { exportMultiSheetExcel, ExcelSheetInput } from '@/lib/exportExcel';
 import { invalidateDomainCaches } from '@/lib/clientCache';
@@ -51,7 +52,7 @@ const BACKUP_TABLES: {
   { key: 'worker_disciplines', label: 'Sổ Vi phạm & Kỷ luật KTX', sheetName: 'Vi_Pham_Ky_Luat', maxRows: 5000, orderBy: 'created_at' },
   { key: 'worker_blacklist', label: 'Danh sách Đen (Blacklist)', sheetName: 'Danh_Sach_Den', maxRows: 5000, orderBy: 'created_at' },
   { key: 'profiles', label: 'Tài khoản & Phân quyền', sheetName: 'Tai_Khoan', maxRows: 1000 },
-  { key: 'audit_logs', label: 'Nhật ký Hệ thống (gần nhất)', sheetName: 'Nhat_Ky_He_Thong', maxRows: 2000, orderBy: 'timestamp' },
+  { key: 'audit_logs', label: 'Nhật ký Hệ thống', sheetName: 'Nhat_Ky_He_Thong', maxRows: 2000, orderBy: 'timestamp' },
 ];
 
 function formatVNFileTimestamp(date: Date): string {
@@ -105,48 +106,18 @@ async function fetchPagedTable(
     }
   }
 
-  const pageSize = 1000;
-  const collected: Record<string, unknown>[] = [];
-  let from = 0;
-  let activeOrderBy = orderBy;
-
+  const primary = table === 'system_settings' ? 'key' : 'id';
   try {
-    while (from < maxRows) {
-      const to = Math.min(from + pageSize - 1, maxRows - 1);
-      let query = supabase.from(table).select('*').range(from, to);
-      if (activeOrderBy) {
-        query = query.order(activeOrderBy, { ascending: false });
-      }
-      let { data, error } = await query;
-
-      // Graceful fallback if configured orderBy column does not exist on an older schema
-      if (
-        error &&
-        activeOrderBy &&
-        (error.code === '42703' || error.message.toLowerCase().includes('does not exist'))
-      ) {
-        activeOrderBy = undefined;
-        const retry = await supabase.from(table).select('*').range(from, to);
-        data = retry.data;
-        error = retry.error;
-      }
-
-      if (error) {
-        if (collected.length > 0) {
-          return { rows: collected, ok: true };
-        }
-        return { rows: [], ok: false, error: error.message };
-      }
-      const batch = (data || []) as Record<string, unknown>[];
-      collected.push(...batch);
-      if (batch.length < pageSize) break;
-      from += pageSize;
-    }
-    return { rows: collected, ok: true };
+    const rows = await readPages<Record<string,unknown>>((from,to) => {
+      let query = supabase.from(table).select('*',{count:'exact'});
+      if (orderBy && orderBy !== primary) query = query.order(orderBy,{ascending:false});
+      return query.order(primary).range(from,to);
+    }, Math.max(maxRows,100000), row=>String(row[primary] ?? ''));
+    return { rows, ok:true };
   } catch (err) {
     return {
-      rows: collected,
-      ok: collected.length > 0,
+      rows: [],
+      ok: false,
       error: err instanceof Error ? err.message : 'Lỗi kết nối bảng dữ liệu',
     };
   }
@@ -229,6 +200,8 @@ export async function exportFullSystemExcelBackup(
   const snapshot = await fetchFullSystemBackupSnapshot(actor, ktxScope);
   const stamp = formatVNFileTimestamp(new Date(snapshot.generatedAt));
 
+  const failed = snapshot.summaries.filter(s=>!s.ok);
+  if (failed.length) throw new Error('Bản sao Excel không đủ dữ liệu: '+failed.map(s=>s.label).join(', '));
   const overviewRows = snapshot.summaries.map((s, idx) => ({
     'STT': idx + 1,
     'PHÂN HỆ DỮ LIỆU': s.label,
@@ -253,7 +226,7 @@ export async function exportFullSystemExcelBackup(
     })),
   ];
 
-  exportMultiSheetExcel(sheets, `${buildBackupScopeSlug(ktxScope)}_${stamp}.xlsx`);
+  if (!exportMultiSheetExcel(sheets, `${buildBackupScopeSlug(ktxScope)}_${stamp}.xlsx`, false)) throw new Error('Không tạo được tệp Excel đầy đủ.');
   return snapshot;
 }
 
@@ -263,7 +236,10 @@ export async function exportFullSystemJsonBackup(
 ): Promise<FullSystemBackupSnapshot> {
   const snapshot = await fetchFullSystemBackupSnapshot(actor, ktxScope);
   const stamp = formatVNFileTimestamp(new Date(snapshot.generatedAt));
-  const jsonContent = JSON.stringify(snapshot, null, 2);
+  const failed = snapshot.summaries.filter(s=>!s.ok);
+  if (failed.length) throw new Error('Chưa thể tạo bản khôi phục. Không xác minh được: '+failed.map(s=>s.label).join(', '));
+  const jsonContent = JSON.stringify(snapshot);
+  if (new Blob([jsonContent]).size > 25*1024*1024) throw new Error('Bản sao vượt giới hạn khôi phục 25 MB. Cần chia phạm vi.');
   const blob = new Blob([jsonContent], { type: 'application/json;charset=utf-8' });
 
   if (typeof window !== 'undefined') {
@@ -361,6 +337,13 @@ export function parseAndValidateBackupJson(rawText: string): {
       return { snapshot: null, error: 'Định dạng JSON không hợp lệ (thiếu cấu trúc tables của gói sao lưu KTX).' };
     }
 
+    if (!Array.isArray(parsed.summaries) || !parsed.summaries.length ||
+        RESTORABLE_TABLES.some(t=>!parsed.summaries?.some(s=>s.key===t.key)) ||
+        new Set(parsed.summaries.map(s=>s.key)).size!==parsed.summaries.length ||
+        parsed.summaries.some(s=>!s.ok || !Array.isArray(parsed.tables?.[s.key]) || parsed.tables?.[s.key]?.length!==s.count) ||
+        parsed.totalRecords !== parsed.summaries.reduce((sum,s)=>sum+s.count,0)) {
+      return {snapshot:null,error:'Không thể xác minh tính đầy đủ của bản sao. Vui lòng kiểm tra lại tệp.'};
+    }
     const sanitizedTables: Record<string, Record<string, unknown>[]> = {};
     let totalRecords = 0;
 
@@ -373,8 +356,10 @@ export function parseAndValidateBackupJson(rawText: string): {
       const rows: Record<string, unknown>[] = [];
       for (const item of rawArr) {
         const clean = sanitizeRowRecord(item);
-        if (clean) rows.push(clean);
+        if (!clean || !String(clean[meta.pk]??'').trim()) return {snapshot:null,error:'Bản ghi thiếu khóa trong '+meta.label};
+        rows.push(clean);
       }
+      if(new Set(rows.map(r=>String(r[meta.pk]))).size!==rows.length)return {snapshot:null,error:'Trùng khóa trong '+meta.label};
       sanitizedTables[meta.key] = rows;
       totalRecords += rows.length;
     }
@@ -406,26 +391,9 @@ async function fetchLivePrimaryKeys(
 ): Promise<{ ids: Set<string>; ok: boolean; error?: string }> {
   const supabase = createClient();
   const ids = new Set<string>();
-  const pageSize = 1000;
-  let from = 0;
-
   try {
-    while (from < 20000) {
-      const { data, error } = await supabase
-        .from(table)
-        .select(pk)
-        .range(from, from + pageSize - 1);
-      if (error) {
-        return { ids, ok: false, error: error.message };
-      }
-      const batch = (data || []) as unknown as Record<string, unknown>[];
-      for (const row of batch) {
-        const val = row[pk];
-        if (val !== null && val !== undefined) ids.add(String(val));
-      }
-      if (batch.length < pageSize) break;
-      from += pageSize;
-    }
+    const rows=await readPages<Record<string,unknown>>((from,to)=>supabase.from(table).select(pk,{count:'exact'}).order(pk).range(from,to) as unknown as PromiseLike<{data:Record<string,unknown>[]|null;error:{message:string}|null;count:number|null}>,100000,row=>String(row[pk]??''));
+    rows.forEach(row=>ids.add(String(row[pk])));
     return { ids, ok: true };
   } catch (err) {
     return { ids, ok: false, error: err instanceof Error ? err.message : 'Lỗi truy vấn bảng hiện tại' };

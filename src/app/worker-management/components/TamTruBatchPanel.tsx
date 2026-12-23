@@ -106,13 +106,18 @@ export default function TamTruBatchPanel({
   const handleCreateAndSubmitBatch = async () => {
     const unregisteredActive = activeResidents.filter(w => (w.tamTruStatus || 'unregistered') !== 'registered');
     const selectedUnregistered = unregisteredActive.filter(w => selectedIds.has(w.id));
-    const targets = selectedUnregistered.length > 0 ? selectedUnregistered : unregisteredActive;
+    const targets = selectedIds.size > 0 ? selectedUnregistered : unregisteredActive;
+    if(selectedIds.size && targets.length===0){
+      toast.warning('Không có hồ sơ chưa đăng ký trong nhóm đã chọn. Không thay đổi hồ sơ khác.');
+      return;
+    }
 
     if (targets.length === 0) {
       toast.info('Tất cả công nhân đang ở đã hoàn tất khai báo tạm trú!');
       return;
     }
 
+    if(!window.confirm('Bạn đã nhận kết quả xác nhận hoàn tất tạm trú cho '+targets.length+' người '+(selectedIds.size?'đã chọn':'trong toàn bộ danh sách chưa đăng ký')+'? Thao tác này cập nhật trạng thái thật. Nếu chỉ cần lập hồ sơ hãy bấm Hủy và chọn Xuất mẫu.'))return;
     setSubmittingBatch(true);
     try {
       const today = getVNDateString();
@@ -122,8 +127,9 @@ export default function TamTruBatchPanel({
       // 1. Export full formatted CT01/ASM Excel file with all CCCD & residence columns ready for Công an xã
       const exportRows = buildFullTamTruExportRows(targets);
       const docOptions = buildTamTruExcelDocOptions(targets, { includeFormalHeader: true });
-      exportFormattedSheetToExcel(exportRows, `Dot_Tam_Tru_${batchCode}.xlsx`, 'KhaiBaoTamTru_CT01', docOptions);
+      const exported=exportFormattedSheetToExcel(exportRows, `Dot_Tam_Tru_${batchCode}.xlsx`, 'KhaiBaoTamTru_CT01', docOptions);
 
+      if(!exported) throw new Error('Không xuất được tệp, chưa đổi trạng thái tạm trú.');
       // 2. Mark all workers in batch as registered with batchCode & today's date
       const targetIds = targets.map(w => w.id);
       const atomicRes = await bulkUpdateTamTruAtomic({
@@ -224,11 +230,11 @@ export default function TamTruBatchPanel({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-bg hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors whitespace-nowrap cursor-pointer"
           >
             <FileCheck size={14} className="text-lnk" />
-            <span>Xuất mẫu Công an xã</span>
+            <span>Xuất mẫu · Không đổi trạng thái</span>
           </button>
           <button
             type="button"
-            disabled={submittingBatch || counts.unregistered === 0}
+            disabled={submittingBatch || counts.unregistered === 0 || (selectedIds.size>0 && !selectedUnregCount)}
             onClick={() => void handleCreateAndSubmitBatch()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-pri hover:opacity-95 text-white text-xs font-bold transition-opacity whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
@@ -236,9 +242,9 @@ export default function TamTruBatchPanel({
             <span>
               {submittingBatch
                 ? 'Đang chốt đợt...'
-                : selectedUnregCount > 0
-                  ? `Chốt & Xuất Đợt (${selectedUnregCount} đã chọn)`
-                  : `Chốt & Xuất Đợt (${counts.unregistered} chưa ĐK)`}
+                : selectedIds.size > 0
+                  ? `Xác nhận đã hoàn tất (${selectedUnregCount} đã chọn)`
+                  : `Xác nhận đã hoàn tất (${counts.unregistered} chưa ĐK)`}
             </span>
           </button>
         </div>
@@ -297,7 +303,7 @@ export default function TamTruBatchPanel({
               <div className="p-4 text-xs text-mu text-center">Đang tải lịch sử đợt nộp...</div>
             ) : batches.length === 0 ? (
               <div className="p-4 text-xs text-mu text-center">
-                Chưa có đợt nộp nào được ghi nhận. Bấm &ldquo;Chốt &amp; Xuất Đợt&rdquo; để tạo đợt nộp đầu tiên.
+                Chưa có đợt nộp nào được ghi nhận. Bấm &ldquo;Xác nhận đã hoàn tất&rdquo; để tạo đợt nộp đầu tiên.
               </div>
             ) : (
               <div className="overflow-x-auto">

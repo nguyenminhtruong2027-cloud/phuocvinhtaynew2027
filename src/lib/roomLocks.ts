@@ -99,19 +99,19 @@ export function extractLockedRoomKeySet(map: RoomLockMap | null | undefined): Se
   return set;
 }
 
-export async function fetchRoomLocks(forceRefresh = false): Promise<RoomLockMap> {
+export async function fetchRoomLocks(forceRefresh = false, requireServer = false): Promise<RoomLockMap> {
   const local = loadLocalRoomLocks();
 
   // 1. Primary path: normalized public.room_locks table (zero race condition)
   if (_roomLocksTableMissing !== true) {
     try {
       const supabase = createClient();
-      const { data, error } = await supabase
+      const { data, error,count } = await supabase
         .from('room_locks')
-        .select('room_key, locked, reason, updated_by, updated_at')
+        .select('room_key, locked, reason, updated_by, updated_at',{count:'exact'})
         .eq('locked', true);
 
-      if (!error && Array.isArray(data)) {
+      if (!error && Array.isArray(data)&&(!requireServer||count===data.length)) {
         _roomLocksTableMissing = false;
         const map: RoomLockMap = {};
         for (const row of data as Array<{
@@ -142,6 +142,7 @@ export async function fetchRoomLocks(forceRefresh = false): Promise<RoomLockMap>
   }
 
   // 2. Fallback path: system_settings JSON blob
+  if(requireServer)throw new Error('Chưa xác minh danh sách phòng khóa.')
   try {
     const res = await fetchSystemSetting<RoomLockMap>(SETTING_KEY, LEGACY_SENTINEL, forceRefresh);
     if (res.found && res.value && typeof res.value === 'object' && !Array.isArray(res.value)) {

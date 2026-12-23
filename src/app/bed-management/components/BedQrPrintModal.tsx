@@ -114,7 +114,6 @@ export default function BedQrPrintModal({ open, onClose, lockedBed = null }: Pro
     if (open) setScopeKtx(lockedBed ? (lockedBed.ktx || '') : '');
     setScopeDay(lockedBed ? (lockedBed.day || '') : '');
     setScopeRoom(lockedBed ? (lockedBed.phong_so || '') : '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, lockedBed]);
 
   const ktxList = useMemo(

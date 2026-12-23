@@ -1,7 +1,7 @@
 'use client';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { normalizeBedLabel, reconcileBedsWithWorkers } from '@/lib/bedSync';
+import { normalizeBedLabel } from '@/lib/bedSync';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { normalizeGender } from '@/lib/roomGender';
 
@@ -117,6 +117,12 @@ export async function swapWorkerBeds(
     return { ok: true, summaryText, auditDetailJson };
   };
 
+  try {
+    const {fetchRoomAllocationConstraints,validateTargets}=await import('./smartRoomAssign');
+    validateTargets([workerA,workerB].map(w=>({workerId:w.id,ktx:w.ktx,day:w.day,room:w.phongSo,bed:w.giuong||''})),await fetchRoomAllocationConstraints());
+  }catch(err){
+    return {ok:false,error:err instanceof Error?err.message:'Chưa xác minh được vị trí.',summaryText:'',auditDetailJson:''};
+  }
   // Primary path: Single atomic row-locked PostgreSQL transaction RPC
   const { data: rpcData, error: rpcErr } = await supabase.rpc('swap_worker_beds_atomic', {
     p_worker_a_id: workerA.id,
@@ -151,81 +157,5 @@ export async function swapWorkerBeds(
     };
   }
 
-  // Legacy fallback if comprehensive DB migration hasn't been applied yet
-  const { error: clearErr } = await supabase
-    .from('beds')
-    .update({ status: 'empty', worker_id: null, ma_nv: null, ho_va_ten: null })
-    .in('worker_id', [workerA.id, workerB.id]);
-
-  if (clearErr) {
-    return {
-      ok: false,
-      error: `Không thể chuẩn bị giường hoán đổi: ${clearErr.message}`,
-      summaryText: '',
-      auditDetailJson: '',
-    };
-  }
-
-  // Step 2: Update Worker A -> Slot B and Worker B -> Slot A
-  const updateA = supabase
-    .from('workers')
-    .update({
-      ktx: slotB.ktx,
-      day: slotB.day,
-      phong_so: slotB.phong_so,
-      giuong: slotB.giuong,
-      khoa_tra_cuu: `${slotB.ktx}|${slotB.day}|${slotB.phong_so}`,
-    })
-    .eq('id', workerA.id);
-
-  const updateB = supabase
-    .from('workers')
-    .update({
-      ktx: slotA.ktx,
-      day: slotA.day,
-      phong_so: slotA.phong_so,
-      giuong: slotA.giuong,
-      khoa_tra_cuu: `${slotA.ktx}|${slotA.day}|${slotA.phong_so}`,
-    })
-    .eq('id', workerB.id);
-
-  const [resA, resB] = await Promise.all([updateA, updateB]);
-
-  if (resA.error || resB.error) {
-    if (!resA.error && resB.error) {
-      await supabase
-        .from('workers')
-        .update({
-          ktx: slotA.ktx,
-          day: slotA.day,
-          phong_so: slotA.phong_so,
-          giuong: slotA.giuong,
-          khoa_tra_cuu: `${slotA.ktx}|${slotA.day}|${slotA.phong_so}`,
-        })
-        .eq('id', workerA.id);
-    } else if (resA.error && !resB.error) {
-      await supabase
-        .from('workers')
-        .update({
-          ktx: slotB.ktx,
-          day: slotB.day,
-          phong_so: slotB.phong_so,
-          giuong: slotB.giuong,
-          khoa_tra_cuu: `${slotB.ktx}|${slotB.day}|${slotB.phong_so}`,
-        })
-        .eq('id', workerB.id);
-    }
-    await reconcileBedsWithWorkers(supabase);
-    return {
-      ok: false,
-      error: `Hoán đổi thất bại: ${resA.error?.message || resB.error?.message}`,
-      summaryText: '',
-      auditDetailJson: '',
-    };
-  }
-
-  // Step 3: Reconcile `beds` table so both bed rows reflect their swapped occupants accurately
-  await reconcileBedsWithWorkers(supabase);
-
-  return buildSuccessResult();
+  return {ok:false,error:'Máy chủ chưa xác nhận đổi giường đồng thời. Hãy tải lại và kiểm tra.',summaryText:'',auditDetailJson:''};
 }

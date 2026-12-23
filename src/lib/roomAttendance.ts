@@ -1,5 +1,6 @@
 'use client';
 
+import {employeeKey,readPages} from './verifiedPages';
 import { createClient } from '@/lib/supabase/client';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
@@ -261,14 +262,11 @@ export async function fetchRoomAttendanceLogs(daysBack = 7, referenceDate?: stri
   if (_tableMissing !== true) {
     try {
       const supabase = createClient();
-      const { data, error } = await supabase
-        .from('room_attendance_logs')
-        .select('*')
-        .gte('attendance_date', minDate)
-        .order('attendance_date', { ascending: false })
-        .limit(3000);
-
-      if (!error && Array.isArray(data)) {
+      const data = await readPages<Record<string,unknown>>((a,b)=>supabase
+        .from('room_attendance_logs').select('*',{count:'exact'})
+        .gte('attendance_date',minDate).lte('attendance_date',base)
+        .order('attendance_date',{ascending:false}).order('id').range(a,b),100000,r=>String(r.id??''));
+      if (Array.isArray(data)) {
         _tableMissing = false;
         return data.map((row: any) => ({
           id: row.id ? String(row.id) : undefined,
@@ -292,11 +290,9 @@ export async function fetchRoomAttendanceLogs(daysBack = 7, referenceDate?: stri
         }));
       }
 
-      if (error && isMissingTableErr(error)) {
-        _tableMissing = true;
-      }
-    } catch {
-      // fall through to system_settings fallback
+    } catch(error) {
+      if (!isMissingTableErr(error as {message:string;code?:string})) throw error;
+      _tableMissing = true;
     }
   }
 
@@ -351,6 +347,7 @@ export async function upsertRoomAttendanceLog(record: RoomAttendanceRecord): Pro
         .select('*')
         .maybeSingle();
 
+      if (!error && !data) throw new Error('Máy chủ chưa xác nhận điểm danh.');
       if (!error) {
         _tableMissing = false;
         return {
@@ -476,64 +473,27 @@ export function computeThreeNightAbsenceAlerts(
 
 export interface QrCheckedInSummary {
   maNvSet: Set<string>;
-  nameSet: Set<string>;
   totalRecords: number;
   sessionCount: number;
+  unresolved: number;
+  unavailable?: boolean;
 }
 
-/**
- * Fetches workers who have already checked in via QR attendance (`attendance_sessions` + `attendance_records`)
- * on a given YYYY-MM-DD date, so Room Night Attendance can auto-recognize them and prevent double-marking.
- */
 export async function fetchQrCheckedInWorkerKeysForDate(dateYmd: string): Promise<QrCheckedInSummary> {
-  const empty: QrCheckedInSummary = {
-    maNvSet: new Set(),
-    nameSet: new Set(),
-    totalRecords: 0,
-    sessionCount: 0,
-  };
-  if (!dateYmd) return empty;
-  try {
-    const supabase = createClient();
-    const { data: sessions, error: sessErr } = await supabase
-      .from('attendance_sessions')
-      .select('id')
-      .eq('session_date', dateYmd)
-      .limit(50);
-
-    if (sessErr || !Array.isArray(sessions) || sessions.length === 0) return empty;
-    const sessionIds = sessions.map((s: { id: string }) => s.id).filter(Boolean);
-    if (sessionIds.length === 0) return empty;
-
-    const { data: records, error: recErr } = await supabase
-      .from('attendance_records')
-      .select('ma_nv, ho_va_ten, status')
-      .in('session_id', sessionIds)
-      .limit(10000);
-
-    if (recErr || !Array.isArray(records)) return empty;
-
-    const maNvSet = new Set<string>();
-    const nameSet = new Set<string>();
-    let totalRecords = 0;
-
-    for (const r of records as Array<{ ma_nv?: string | null; ho_va_ten?: string | null; status?: string | null }>) {
-      const st = (r.status || 'present').toLowerCase();
-      if (st !== 'present' && st !== 'excused') continue;
-      totalRecords++;
-      const ma = (r.ma_nv || '').trim().toLowerCase();
-      const name = (r.ho_va_ten || '').trim().toLowerCase();
-      if (ma && ma !== '-' && ma !== 'chờ mã') maNvSet.add(ma);
-      if (name) nameSet.add(name);
+  const db = createClient();
+  const sessions = await readPages<{id:string}>((a,b) => db.from('attendance_sessions')
+    .select('id',{count:'exact'}).eq('session_date',dateYmd).order('id').range(a,b),10000,r=>r.id);
+  const maNvSet = new Set<string>();
+  let unresolved = 0;
+  for (let i=0;i<sessions.length;i+=20) {
+    const records = await readPages<{id:string; ma_nv:string}>((a,b) => db.from('attendance_records')
+      .select('id,ma_nv',{count:'exact'}).eq('status','present')
+      .in('session_id',sessions.slice(i,i+20).map(s=>s.id)).order('id').range(a,b),100000,r=>r.id);
+    for (const r of records) {
+      const ma = employeeKey(r.ma_nv);
+      if (ma) maNvSet.add(ma);
+      else unresolved++;
     }
-
-    return {
-      maNvSet,
-      nameSet,
-      totalRecords,
-      sessionCount: sessionIds.length,
-    };
-  } catch {
-    return empty;
   }
+  return {maNvSet,totalRecords:maNvSet.size,sessionCount:sessions.length,unresolved};
 }

@@ -261,6 +261,19 @@ export default function WorkerDetailModal({
   const [lazyAvatar, setLazyAvatar] = useState<string | undefined>(w.avatar);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(true);
+  const [past,setPast]=useState<{id:string;rows:{ktx:string;day:string;phong_so:string;ngay_vao_ktx:string;ngay_ra_ktx:string;linked?:boolean}[];status:string}|null>(null);
+  async function viewPrevious(){
+    const id=w.id;
+    setPast({id,rows:[],status:'Đang tra cứu…'});
+    try{
+      const multi=process.env.NEXT_PUBLIC_STAY_V2==='enabled';
+      const {data,error}=multi?await createClient().rpc('pvt_stay_visits',{wid:id}):await createClient().from('worker_stay_history')
+        .select('ktx,day,phong_so,ngay_vao_ktx,ngay_ra_ktx')
+        .eq('worker_id',id).order('archived_at',{ascending:false}).limit(50);
+      if(error||!data)throw Error();
+      setPast({id,rows:data,status:multi?(data.length?'Tối đa 50 đợt gần nhất trong phạm vi của bạn':'Chưa có đợt phù hợp trong phạm vi được xem.'):data.length?'Tối đa 50 đợt gần nhất cùng mã hồ sơ':'Chưa thấy đợt lưu trú cũ cùng mã hồ sơ trong phạm vi được xem.'});
+    }catch{setPast({id,rows:[],status:'Không tải được lịch sử. Vui lòng thử lại.'})}
+  }
   const [events, setEvents] = useState<TimelineEvent[]>([]);
   const [auditItems, setAuditItems] = useState<ChangeAuditItem[]>([]);
   const [workerDisciplines, setWorkerDisciplines] = useState<DisciplineRecord[]>([]);
@@ -997,6 +1010,7 @@ export default function WorkerDetailModal({
         {/* Slide-Over Scrollable Body */}
         <div className="p-3.5 sm:p-5 overflow-y-auto flex-1 bg-bg/50">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
+            <div className="col-span-full rounded-xl border border-bdr bg-act p-3 flex flex-wrap gap-3 text-sm"><strong>Hồ sơ cư trú</strong><span>{w.ktx} · {w.day} / {w.phongSo} · Giường {w.giuong||'chưa xếp'}</span><span>{localTamTru==='registered'?'Đã đăng ký':'Chưa đăng ký'} · Hạn {localTamTruHetHan||'chưa có'}</span>{!loadingHistory&&<span>{events.length} mốc lịch sử</span>}{!loadingDisciplines&&<span>{workerDisciplines.length} ghi nhận kỷ luật</span>}</div>
             {/* CARD 1: THÔNG TIN CÁ NHÂN & CCCD (Chuẩn hiển thị theo thẻ CCCD Việt Nam) */}
             <section className="rounded-xl bg-surf border border-bdr p-4 flex flex-col gap-3">
               <div className="flex items-center gap-2 text-xs font-extrabold text-lnk tracking-wide">
@@ -1317,6 +1331,10 @@ export default function WorkerDetailModal({
               )}
             </section>
 
+            <section className="col-span-full rounded-xl border border-bdr p-3 text-sm">
+              <button type="button" className="font-semibold text-pri" onClick={viewPrevious}>Xem các đợt cư trú trước</button>
+              {past?.id===w.id&&<div className="max-h-48 overflow-auto"><p role="status">{past.status}</p>{past.rows.map((r,i)=><p key={i} className="border-t border-bdr py-2">{r.linked&&<strong>Khớp thông tin · </strong>}{r.ngay_vao_ktx||'Chưa rõ'} → {r.ngay_ra_ktx||'Chưa rõ'} · {r.ktx} / {r.day} / {r.phong_so}</p>)}</div>}
+            </section>
             {/* CARD 5: LỊCH SỬ CƯ TRÚ */}
             <section className="rounded-xl bg-surf border border-bdr p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">

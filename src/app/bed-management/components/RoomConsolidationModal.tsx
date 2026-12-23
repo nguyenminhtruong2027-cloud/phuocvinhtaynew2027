@@ -15,7 +15,6 @@ import {
   Layers,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
@@ -31,7 +30,7 @@ import {
   ConsolidationMoveGroup,
 } from '@/lib/roomConsolidation';
 import { fetchRoomAllocationConstraints } from '@/lib/smartRoomAssign';
-import { reconcileBedsWithWorkers, releaseBedByLocation } from '@/lib/bedSync';
+import {applyPlacementBatch} from '@/lib/smartRoomAssign';
 import { printHtmlViaIframe } from '@/lib/printHtml';
 import { exportToExcel } from '@/lib/exportExcel';
 import { getVNDateString } from '@/lib/vnDate';
@@ -164,43 +163,11 @@ export default function RoomConsolidationModal({
   const handleExecuteConsolidation = async () => {
     if (selectedMoves.length === 0 || executing) return;
     setExecuting(true);
-    const supabase = createClient();
     const snapshotMoves = [...selectedMoves];
-
     try {
-      let movedOk = 0;
-      const allWorkerMoves = snapshotMoves.flatMap(g => g.workerMoves);
-
-      for (const wm of allWorkerMoves) {
-        const khoaTraCuu = `${wm.toKtx}|${wm.toDay}|${wm.toRoom}`;
-        const { error } = await supabase
-          .from('workers')
-          .update({
-            ktx: wm.toKtx,
-            day: wm.toDay,
-            phong_so: wm.toRoom,
-            giuong: wm.suggestedBed,
-            khoa_tra_cuu: khoaTraCuu,
-          })
-          .eq('id', wm.worker.id);
-
-        if (!error) {
-          movedOk++;
-          if (wm.fromBed) {
-            await releaseBedByLocation(supabase, {
-              workerIds: [wm.worker.id],
-              ktx: wm.worker.ktx || wm.toKtx,
-              day: wm.fromDay,
-              phongSo: wm.fromRoom,
-              giuong: wm.fromBed,
-            }).catch(() => {});
-          }
-        }
-      }
-
-      // Reconcile beds table cleanly with updated workers
-      await reconcileBedsWithWorkers(supabase).catch(() => {});
-
+      const movedOk=await applyPlacementBatch(snapshotMoves.flatMap(g=>g.workerMoves.map(w=>({
+        workerId:w.worker.id,ktx:w.toKtx,day:w.toDay,room:w.toRoom,bed:w.suggestedBed
+      }))));
       addLog(
         currentUser?.email || currentUser?.name || 'system',
         'ROOM_CONSOLIDATION',

@@ -1,13 +1,14 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import QRPortalClient from './QRPortalClient';
-import AttendancePortalClient from './AttendancePortalClient';
-import CheckoutPortalClient from './CheckoutPortalClient';
-import CheckoutApprovalPanel from './CheckoutApprovalPanel';
-import BedInspectClient from './BedInspectClient';
-import RoomIssueQrPortalTab from './RoomIssueQrPortalTab';
-import WorkerPortalQrTab from './WorkerPortalQrTab';
+const QRPortalClient = dynamic(()=>import('./QRPortalClient'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
+const AttendancePortalClient = dynamic(()=>import('./AttendancePortalClient'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
+const CheckoutPortalClient = dynamic(()=>import('./CheckoutPortalClient'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
+const CheckoutApprovalPanel = dynamic(()=>import('./CheckoutApprovalPanel'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
+const BedInspectClient = dynamic(()=>import('./BedInspectClient'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
+const RoomIssueQrPortalTab = dynamic(()=>import('./RoomIssueQrPortalTab'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
+const WorkerPortalQrTab = dynamic(()=>import('./WorkerPortalQrTab'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
@@ -37,7 +38,7 @@ const TECHNICIAN_TABS: readonly PortalTab[] = ['self_service', 'attendance_inspe
 
 export default function QRPortalTabsWrapper() {
   const { isAdmin, isTechnician, canWriteBlock } = useAuth();
-  const { setSelectedKtxScope } = useOperations();
+  const { setViewScope } = useOperations();
   const [isMounted, setIsMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<PortalTab>('registration');
   const [attendanceSub, setAttendanceSub] = useState<'attendance' | 'bed_inspect'>('attendance');
@@ -65,7 +66,7 @@ export default function QRPortalTabsWrapper() {
       const qs = new URLSearchParams(window.location.search);
       const qKtx = qs.get('ktx');
       if (qKtx && qKtx.trim()) {
-        setSelectedKtxScope(qKtx.trim());
+        setViewScope(qKtx.trim());
       }
       const rawTab = qs.get('tab');
       if (!rawTab) return;
@@ -100,7 +101,7 @@ export default function QRPortalTabsWrapper() {
         });
       }
     } catch {}
-  }, []);
+  }, [setViewScope]);
 
   // Ensure Technician lands on allowed tabs & sub-tabs
   useEffect(() => {

@@ -84,19 +84,7 @@ async function safeSupabaseFetch(input: RequestInfo | URL, init?: RequestInit): 
       );
     }
 
-    // Read requests: return empty list with 200 instead of failing with unhandled rejection
-    const method = (init?.method || 'GET').toUpperCase();
-    if (method === 'GET' || method === 'HEAD') {
-      return new Response(JSON.stringify([]), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Range': '0-0/0',
-        },
-      });
-    }
-
-    // Write requests: return structured 503 error for Supabase SDK to parse into { error }
+    // Never report a failed read as an empty successful result.
     return new Response(
       JSON.stringify({
         message: 'Lỗi kết nối máy chủ Supabase. Vui lòng thử lại sau.',

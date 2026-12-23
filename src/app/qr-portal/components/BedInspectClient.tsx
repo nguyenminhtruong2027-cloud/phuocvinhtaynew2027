@@ -12,8 +12,6 @@ import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import {
-  releaseBedsForWorkers,
-  releaseBedByLocation,
   normalizeBedLabel,
   normalizeDayKey,
   normalizeKtxCompact,
@@ -27,7 +25,12 @@ import {
   FacilityItem,
 } from '@/lib/facilityCapacity';
 import { preserveDeletedWorkerEntries } from '@/lib/workerFluctuation';
-import { verifyWorkerDeletionIntegrity } from '@/lib/workerDeletionIntegrity';
+import {InspectNote,HandoverOption} from '@/components/StayActions'
+import StayHistory from '@/components/StayHistory'
+import {confirmedCheckout} from '@/lib/confirmedCheckout'
+import {useHubFilter} from '@/lib/useHubView'
+import {bedState} from '@/lib/stayChecks'
+import {applyPlacementBatch} from '@/lib/smartRoomAssign'
 import { invalidateWorkerHierarchyCache } from '@/lib/workerHierarchy';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
 import { toast } from 'sonner';
@@ -156,6 +159,9 @@ export default function BedInspectClient() {
   const [pickerRoom, setPickerRoom] = useState('');
   const [quickSearch, setQuickSearch] = useState('');
   const [pasteQrCode, setPasteQrCode] = useState('');
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin')
+  const [handoverId,setHandoverId]=useState('')
+  const [scanId,setScanId]=useState('')
   const [showCameraScanner, setShowCameraScanner] = useState(false);
 
   // Recent inspection logs
@@ -512,10 +518,31 @@ export default function BedInspectClient() {
   }, [syncUrlBedQr]);
 
   const handleQrDecoded = useCallback(
-    (rawText: string) => {
-      setShowCameraScanner(false);
+    async (rawText: string) => {
+      setShowCameraScanner(false)
+      const raw=rawText.trim()
+      if(raw.startsWith('PVT1:')){
+        setScanId('')
+        const {data,error}=await supabase.rpc('pvt_stay_action',{a:'scan',j:{token:raw.slice(5)}})
+        if(error||!data?.id){toast.error('QR không hợp lệ, đã hết hạn hoặc ngoài quyền.');return}
+        setScanId(data.id);setAssignSearch('');toast.success('Đã nhận diện QR cá nhân. Quét tem giường.');return
+      }
+      if(raw.split('|').length>=6||/^\d{12}$/.test(raw)){
+        setScanId('')
+        try{
+          const {parseVietnameseCCCDQR}=await import('@/lib/cccdQrDecoder')
+          const code=parseVietnameseCCCDQR(raw)?.cccd
+          if(!code||!/^\d{12}$/.test(code))throw new Error()
+          const {data,error}=await supabase.from('workers').select('id,day,ktx,ngay_ra_ktx').eq('cccd',code).limit(3)
+          if(error||data?.length!==1||data[0].ngay_ra_ktx||(!isAdmin&&!canWriteBlock(data[0].day,data[0].ktx)))throw new Error()
+          setScanId(data[0].id)
+          setAssignSearch('')
+          toast.success('Đã nhận diện hồ sơ. Quét tem giường để đối chiếu.')
+        }catch{toast.error('Không xác minh được duy nhất một hồ sơ đang ở trong phạm vi quản lý.')}
+        return
+      }
       const parsed = parseRawQrInput(rawText);
-      if (!parsed.qr) {
+      if (!parsed.qr||parsed.qr.split('|').length>=6||/^\d{12}$/.test(parsed.qr)||parsed.qr.length>256||parsed.qr.includes('://')) {
         toast.error('Mã QR không hợp lệ hoặc không chứa định danh giường.');
         return;
       }
@@ -524,7 +551,7 @@ export default function BedInspectClient() {
       syncUrlBedQr(parsed.qr);
       toast.success('Đã quét mã QR giường.');
     },
-    [syncUrlBedQr]
+    [syncUrlBedQr,supabase,isAdmin,canWriteBlock]
   );
 
   const handlePasteQrSubmit = (e: React.FormEvent) => {
@@ -635,7 +662,8 @@ export default function BedInspectClient() {
       setBusy(true);
       setMessage('');
       try {
-        const { error } = await supabase.from('beds').update({ status }).eq('id', bed.id);
+        if(bed.worker_id||bed.status==='occupied')throw new Error('Chuyển người đang ở trước khi bảo trì giường.')
+        const { error } = await supabase.from('beds').update({ status }).eq('id', bed.id).eq('status',bed.status).is('worker_id',null).select('id').single();
         if (error) throw new Error(error.message);
         const msg = status === 'maintenance' ? 'Đã chuyển giường sang trạng thái bảo trì.' : 'Giường đã sẵn sàng sử dụng lại.';
         setMessage(msg);
@@ -660,6 +688,9 @@ export default function BedInspectClient() {
     setBusy(true);
     setMessage('');
     try {
+      if(!bed.worker_id||worker?.id!==bed.worker_id||(scanId&&scanId!==bed.worker_id))throw new Error('Hồ sơ không khớp. Không thể xác nhận có mặt.')
+      const {error:changed}=await supabase.from('beds').select('id').eq('id',bed.id).eq('worker_id',worker.id).eq('status','occupied').single()
+      if(changed)throw new Error('Không thể xác minh giường hiện tại.')
       const logId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `log-${Date.now()}`;
       const actorName = currentUser?.name || currentUser?.email || 'Kiểm tra giường';
       const { error } = await supabase.from('audit_logs').insert({
@@ -690,7 +721,7 @@ export default function BedInspectClient() {
     } finally {
       setBusy(false);
     }
-  }, [bed, canWriteBed, currentUser, worker, supabase, loadRecentInspections]);
+  }, [bed, canWriteBed, currentUser, worker, supabase, loadRecentInspections,scanId]);
 
   const checkoutImmediate = useCallback(async () => {
     if (!bed) return;
@@ -701,177 +732,18 @@ export default function BedInspectClient() {
     setBusy(true);
     setMessage('');
     try {
-      const targetWorkerId = bed.worker_id || worker?.id || null;
-      const targetName = bed.ho_va_ten || worker?.hoVaTen || '';
-      const targetMaNv = bed.ma_nv || worker?.maNV || '';
-      const targetCccd = worker?.cccd || '';
-      const targetPhoneDigits = String(worker?.soDienThoai || '').replace(/\D/g, '');
-      const now = new Date().toISOString();
-
-      const collectedMap = new Map<string, { id: string; hoVaTen: string; maNV: string; ktx: string; day: string }>();
-      if (targetWorkerId) {
-        collectedMap.set(targetWorkerId, {
-          id: targetWorkerId,
-          hoVaTen: targetName,
-          maNV: targetMaNv,
-          ktx: bed.ktx || '',
-          day: bed.day || '',
-        });
-      }
-
-      const isValidCode = (raw?: string | null) => {
-        const s = String(raw || '').normalize('NFC').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '').toLowerCase();
-        return Boolean(s && !['-', '—', 'chờmã', 'chưacó', 'n/a', 'null'].includes(s));
-      };
-      const normTargetName = targetName.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
-      const rawCodes = Array.from(new Set([targetMaNv.trim(), targetCccd.trim()].filter(v => isValidCode(v))));
-
-      for (const code of rawCodes) {
-        const [{ data: sameMa }, { data: sameCccd }] = await Promise.all([
-          supabase.from('workers').select('id, ho_va_ten, ma_nv, ktx, day').eq('ma_nv', code),
-          supabase.from('workers').select('id, ho_va_ten, ma_nv, ktx, day').eq('cccd', code),
-        ]);
-        [...(sameMa || []), ...(sameCccd || [])].forEach((r: any) => {
-          if (!r?.id) return;
-          const rName = String(r.ho_va_ten || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
-          if (!normTargetName || rName === normTargetName || code.replace(/\D/g, '').length >= 9) {
-            collectedMap.set(String(r.id), {
-              id: String(r.id),
-              hoVaTen: r.ho_va_ten || targetName,
-              maNV: r.ma_nv || targetMaNv,
-              ktx: r.ktx || bed.ktx || '',
-              day: r.day || bed.day || '',
-            });
-          }
-        });
-      }
-
-      if (normTargetName && targetPhoneDigits.length >= 8) {
-        const cleanToken = targetName.trim().replace(/\s+/g, ' ').replace(/[%_]/g, '');
-        if (cleanToken) {
-          const { data: sameNameRows } = await supabase
-            .from('workers')
-            .select('id, ho_va_ten, ma_nv, so_dien_thoai, ktx, day')
-            .ilike('ho_va_ten', `%${cleanToken}%`);
-          (sameNameRows || []).forEach((r: any) => {
-            if (!r?.id) return;
-            const rName = String(r.ho_va_ten || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
-            const rPhone = String(r.so_dien_thoai || '').replace(/\D/g, '');
-            if (rName === normTargetName && rPhone === targetPhoneDigits) {
-              collectedMap.set(String(r.id), {
-                id: String(r.id),
-                hoVaTen: r.ho_va_ten || targetName,
-                maNV: r.ma_nv || targetMaNv,
-                ktx: r.ktx || bed.ktx || '',
-                day: r.day || bed.day || '',
-              });
-            }
-          });
-        }
-      }
-
-      const normKtx = (bed.ktx || '').trim().toLowerCase();
-      const normDay = normalizeDayKey(bed.day || '');
-      const normRoom = normalizeRoomLabel(bed.phong_so || '');
-      const normBed = normalizeBedLabel(bed.giuong || '');
-      if (normKtx && normRoom) {
-        const { data: ktxRows } = await supabase
-          .from('workers')
-          .select('id, ho_va_ten, ma_nv, ktx, day, phong_so, giuong')
-          .ilike('ktx', bed.ktx.trim());
-        (ktxRows || []).forEach((r: any) => {
-          if (!r?.id) return;
-          const sameDay = !normDay || !r.day || normalizeDayKey(String(r.day)) === normDay;
-          const sameRoom = normalizeRoomLabel(String(r.phong_so || '')) === normRoom;
-          const sameBed = normBed && normalizeBedLabel(String(r.giuong || '')) === normBed;
-          const rName = String(r.ho_va_ten || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
-          const sameName = normTargetName && rName === normTargetName;
-          if (sameDay && sameRoom && ((sameBed && (!normTargetName || sameName)) || (sameName && !r.giuong))) {
-            collectedMap.set(String(r.id), {
-              id: String(r.id),
-              hoVaTen: r.ho_va_ten || targetName,
-              maNV: r.ma_nv || targetMaNv,
-              ktx: r.ktx || bed.ktx || '',
-              day: r.day || bed.day || '',
-            });
-          }
-        });
-      }
-
-      const idsToDelete = Array.from(collectedMap.keys());
-      let verifiedDeletedIds: string[] = [];
-
-      if (idsToDelete.length > 0) {
-        try {
-          await supabase.from('worker_deletion_log').insert(
-            Array.from(collectedMap.values()).map(item => ({
-              worker_id: item.id,
-              ho_va_ten: item.hoVaTen || null,
-              ma_nv: item.maNV || null,
-              ktx: item.ktx || null,
-              day: item.day || null,
-              deleted_at: now,
-            }))
-          );
-        } catch {}
-
-        const { data: deletedRows, error: delErr } = await supabase
-          .from('workers')
-          .delete()
-          .in('id', idsToDelete)
-          .select('id');
-
-        if (delErr) throw new Error(delErr.message);
-
-        const { data: survivors, error: verifyErr } = await supabase
-          .from('workers')
-          .select('id')
-          .in('id', idsToDelete);
-        if (verifyErr) throw new Error(verifyErr.message);
-        if (survivors && survivors.length > 0) {
-          throw new Error(`Không thể xóa ${survivors.length} hồ sơ công nhân khỏi CSDL (kiểm tra quyền RLS tại ${bed.ktx} · ${bed.day}).`);
-        }
-
-        verifiedDeletedIds = (deletedRows || []).map((r: any) => String(r.id)).filter(Boolean);
-        if (verifiedDeletedIds.length === 0) verifiedDeletedIds = idsToDelete;
-
-        preserveDeletedWorkerEntries(Array.from(collectedMap.values()));
-      }
-
-      await releaseBedByLocation(supabase, {
-        workerIds: verifiedDeletedIds,
-        bedId: bed.id,
-        ktx: bed.ktx,
-        day: bed.day,
-        phongSo: bed.phong_so,
-        giuong: bed.giuong,
-      });
-
-      const actor = currentUser?.name || currentUser?.email || 'Admin';
-      const deleteTargets = Array.from(collectedMap.values()).map(item => ({
-        id: item.id,
-        hoVaTen: item.hoVaTen,
-        maNV: item.maNV,
-        cccd: targetCccd,
-        soDienThoai: worker?.soDienThoai,
-        ktx: item.ktx,
-        day: item.day,
-        phongSo: bed.phong_so,
-        giuong: bed.giuong,
-      }));
-      const integrity = await verifyWorkerDeletionIntegrity(supabase, {
-        workerIds: verifiedDeletedIds.length > 0 ? verifiedDeletedIds : idsToDelete,
-        codes: rawCodes,
-        hoVaTen: targetName,
-        soDienThoai: worker?.soDienThoai,
-        account: actor,
-        sourceContext: 'BedInspectClient.checkoutImmediate',
-        targets: deleteTargets,
-      });
-      if (!integrity.isClean) {
-        throw new Error(integrity.message);
-      }
-
+      const id=bed.worker_id
+      if((scanId&&scanId!==id)||!id||!worker||worker.id!==id||bed.status!=='occupied')throw new Error('Không xác định được duy nhất người đang ở. Vui lòng đối soát.')
+      const targetName=worker.hoVaTen
+      const targetMaNv=worker.maNV
+      if(!window.confirm('Trả giường và xóa hồ sơ đang ở của '+targetName+' ('+targetMaNv+') tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+'? Nếu cần lưu hồ sơ nghỉ việc, hãy dùng Điều chuyển · Nghỉ việc.'))return
+      const actor=currentUser?.name||currentUser?.email||'Admin'
+      const handover=handoverId===bed.id
+      const verifiedDeletedIds=await confirmedCheckout(supabase,bed,worker,handover)
+      setHandoverId('')
+      window.dispatchEvent(new Event('stay_refresh'))
+      setScanId('')
+      preserveDeletedWorkerEntries([worker])
       addLog(
         actor,
         'CHECKOUT_APPROVED',
@@ -886,9 +758,8 @@ export default function BedInspectClient() {
         window.dispatchEvent(new CustomEvent('ktx_workers_updated'));
       }
 
-      const bedDisp = normalizeBedLabel(bed.giuong) || bed.giuong;
-      setMessage(`Đã check-out "${targetName || 'công nhân'}" và giải phóng Giường ${bedDisp} tức thì.`);
-      toast.success(`Đã giải phóng Giường ${bedDisp}.`);
+      const notice=handover?'Đã trả chỗ · Chờ bàn giao.':'Đã trả giường.'
+      setMessage(notice);toast.success(notice)
       await Promise.all([loadBedData(true), loadDirectoryBeds()]);
     } catch (err: any) {
       console.error('[bed-inspector] immediate checkout failed:', err);
@@ -898,7 +769,7 @@ export default function BedInspectClient() {
     } finally {
       setBusy(false);
     }
-  }, [bed, canWriteBed, worker, supabase, currentUser, addLog, loadBedData, loadDirectoryBeds]);
+  }, [bed, canWriteBed, worker, supabase, currentUser, addLog, loadBedData, loadDirectoryBeds,scanId,handoverId]);
 
   const requestCheckout = useCallback(async () => {
     if (!bed) return;
@@ -909,9 +780,10 @@ export default function BedInspectClient() {
     setBusy(true);
     setMessage('');
     try {
-      const targetWorkerId = bed.worker_id || worker?.id || null;
+      if(!bed.worker_id||worker?.id!==bed.worker_id||(scanId&&scanId!==bed.worker_id))throw new Error('Đối soát hồ sơ trước khi gửi yêu cầu.')
+      const targetWorkerId = bed.worker_id;
       const targetMaNv = bed.ma_nv || worker?.maNV || '';
-      const { data: existingPending } = await supabase
+      const { data: existingPending,error:pendingError } = await supabase
         .from('worker_registrations')
         .select('id')
         .eq('status', 'pending')
@@ -921,6 +793,7 @@ export default function BedInspectClient() {
         .eq('phong_so', bed.phong_so)
         .eq('giuong', bed.giuong)
         .limit(1);
+      if(pendingError)throw new Error("Không kiểm tra được yêu cầu đang chờ.")
       if (existingPending && existingPending.length > 0) {
         setMessage('Giường này đã có yêu cầu check-out đang chờ duyệt.');
         return;
@@ -951,7 +824,7 @@ export default function BedInspectClient() {
     } finally {
       setBusy(false);
     }
-  }, [bed, canWriteBed, worker, supabase]);
+  }, [bed, canWriteBed, worker, supabase,scanId]);
 
   const handleAssign = useCallback(
     async (candidate: WorkerLite) => {
@@ -963,24 +836,20 @@ export default function BedInspectClient() {
       setBusy(true);
       setMessage('');
       try {
-        await releaseBedsForWorkers(supabase, [candidate.id]);
-        const { error: workerErr } = await supabase
-          .from('workers')
-          .update({ ktx: bed.ktx, day: bed.day, phong_so: bed.phong_so, giuong: bed.giuong })
-          .eq('id', candidate?.id ?? '');
-        if (workerErr) throw new Error(workerErr.message);
-
-        const { error: bedErr } = await supabase
-          .from('beds')
-          .update({
-            status: 'occupied',
-            worker_id: candidate.id,
-            ma_nv: candidate.maNV || null,
-            ho_va_ten: candidate.hoVaTen || null,
-          })
-          .eq('id', bed.id);
-        if (bedErr) throw new Error(bedErr.message);
-
+        if(scanId&&candidate.id!==scanId)throw new Error('Sai hồ sơ đã quét.')
+        if(!hubVisible(bed.ktx)||!isAdmin&&!canWriteBlock(candidate.day,candidate.ktx))throw new Error('Ngoài phạm vi được xếp giường.')
+        if(!window.confirm('Xếp '+candidate.hoVaTen+' vào '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+'?'))return
+        const [person,slot]=await Promise.all([
+          supabase.from('workers').select('id,ktx,day,phong_so,giuong,ngay_ra_ktx,cccd,updated_at').eq('id',candidate.id).single(),
+          supabase.from('beds').select(BED_INSPECT_COLUMNS).eq('id',bed.id).single()
+        ])
+        const p=person.data,b=slot.data
+        if(!p||!b||person.error||slot.error||p.ngay_ra_ktx||p.giuong||(p.ktx||'')!==candidate.ktx||(p.day||'')!==candidate.day||
+           (p.cccd||'')!==candidate.cccd||bedState(b,false,false)!=='ready'||b.ktx!==bed.ktx||b.day!==bed.day||b.phong_so!==bed.phong_so||b.giuong!==bed.giuong)
+          throw new Error('Hồ sơ hoặc giường đã thay đổi. Hãy tải lại.')
+        await applyPlacementBatch([{workerId:p.id,unassigned:true,version:p.updated_at,ktx:b.ktx,day:b.day,room:b.phong_so,bed:b.giuong}])
+        window.dispatchEvent(new CustomEvent('ktx_workers_updated'))
+        setScanId('')
         setShowAssign(false);
         setAssignSearch('');
         setMessage('Đã gán công nhân vào giường và đồng bộ hệ thống.');
@@ -993,7 +862,7 @@ export default function BedInspectClient() {
         setBusy(false);
       }
     },
-    [bed, canWriteBed, loadBedData, loadWorkers, loadDirectoryBeds, supabase]
+    [bed, canWriteBed, loadBedData, loadWorkers, loadDirectoryBeds, supabase,hubVisible,isAdmin,canWriteBlock,scanId]
   );
 
   const occupiedIds = useMemo(() => {
@@ -1008,12 +877,18 @@ export default function BedInspectClient() {
     const q = assignSearch.trim().toLowerCase();
     return (workers || []).filter(w => {
       if (!w?.id) return false;
+      if(scanId&&w.id!==scanId)return false
       if (occupiedIds.has(w.id)) return false;
       if (!q) return true;
       return [w.hoVaTen, w.maNV, w.cccd, w.donVi].some(v => String(v ?? '').toLowerCase().includes(q));
     });
-  }, [workers, occupiedIds, assignSearch]);
+  }, [workers, occupiedIds, assignSearch, scanId]);
 
+  useEffect(()=>{
+    if(!scanId)return
+    const timer=setTimeout(()=>setScanId(''),120000)
+    return ()=>clearTimeout(timer)
+  },[scanId])
   if (!isMounted) return renderSkeleton();
 
   const female = (() => {
@@ -1034,6 +909,15 @@ export default function BedInspectClient() {
         onDecoded={handleQrDecoded}
       />
 
+      <div className="rounded-xl border border-bdr bg-surf p-3 flex flex-wrap gap-3 items-center text-sm">
+        <ScanLine size={18} className="text-pri2"/>
+        <div className="flex-1 min-w-48"><strong>Đối chiếu CCCD và giường</strong>
+        <p className="text-xs text-mu">{!scanId?'Quét QR cá nhân hoặc CCCD rồi quét tem giường. Chỉ ghi sau khi xác nhận.':!bed?'Đã nhận diện · Chờ quét giường':bed.worker_id===scanId?'Khớp người đang ở':bed.status==='empty'&&!bed.worker_id?'Giường trống · Chọn Gán nhanh để kiểm tra trước khi xếp':'Không khớp · Kiểm tra lại trước khi xử lý'}</p></div>
+        {scanId&&<button type="button" onClick={()=>setScanId('')}>Bỏ đối chiếu</button>}
+        <button type="button" className="text-pri2 font-bold" onClick={()=>setShowCameraScanner(true)}>Quét {scanId?'giường':'QR / CCCD'}</button>
+      </div>
+      {bed&&canWriteBed&&<InspectNote bed={bed.id} key={'inspect-'+bed.id}/>}
+      {bed&&canWriteBed&&<StayHistory key={bed.id} kind="bed" id={bed.id}/>}
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-bdr">
         <div>
@@ -1539,6 +1423,7 @@ export default function BedInspectClient() {
                           <span>Báo hỏng / Bảo trì</span>
                         </button>
                         <div className="pt-2 border-t border-bdr space-y-2">
+                          <HandoverOption active={bed.id===handoverId} change={on=>setHandoverId(on?bed.id:'')}/>
                           <button
                             type="button"
                             disabled={busy}
@@ -1546,7 +1431,7 @@ export default function BedInspectClient() {
                             className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-dgr hover:opacity-90 text-white text-xs font-bold transition-opacity disabled:opacity-50 cursor-pointer"
                           >
                             {busy ? <Loader2 size={14} className="animate-spin" /> : <UserX size={14} />}
-                            <span>Check-out &amp; Trả giường ngay</span>
+                            <span>Kiểm tra và trả giường</span>
                           </button>
                           <button
                             type="button"

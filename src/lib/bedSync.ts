@@ -646,11 +646,11 @@ export async function syncBedsForFacilityRoom(
     room_type?: 'accommodation' | 'functional';
     is_visible?: boolean;
   }
-): Promise<{ created: number; removed: number }> {
+): Promise<{ created: number; removed: number; failed?: boolean }> {
   const ktx = (room.ktx || '').trim();
   const day = (room.day || '').trim();
   const rawRoom = (room.phong_khu_vuc || '').trim();
-  if (!ktx || !day || !rawRoom) return { created: 0, removed: 0 };
+  if (!ktx || !day || !rawRoom) return { created: 0, removed: 0, failed: true };
 
   const normTarget = normalizeRoomLabel(rawRoom);
   const roomKey = normTarget || rawRoom;
@@ -667,7 +667,7 @@ export async function syncBedsForFacilityRoom(
       .eq('day', day);
 
     if (error || !Array.isArray(existingBeds)) {
-      return { created: 0, removed: 0 };
+      return { created: 0, removed: 0, failed: true };
     }
 
     const roomBeds = (existingBeds as CanonicalBedLike[]).filter(
@@ -680,7 +680,7 @@ export async function syncBedsForFacilityRoom(
 
     // Delete any duplicate formatted rows for the same bed number (e.g. 'G1' alongside '1')
     for (const dup of duplicateRows) {
-      if (dup.status === 'empty' || !dup.worker_id) {
+      if (dup.status === 'empty' && !dup.worker_id) {
         idsToRemove.push(String(dup.id));
       }
     }
@@ -702,8 +702,9 @@ export async function syncBedsForFacilityRoom(
       const CHUNK = 200;
       for (let i = 0; i < idsToRemove.length; i += CHUNK) {
         const chunk = idsToRemove.slice(i, i + CHUNK);
-        const { error: delErr } = await supabase.from('beds').delete().in('id', chunk);
-        if (!delErr) removed += chunk.length;
+        const { data: deleted, error: delErr } = await supabase.from('beds').delete().in('id', chunk).eq('status','empty').is('worker_id',null).select('id');
+        if (delErr || deleted?.length !== chunk.length) throw Error("Trạng thái giường đã thay đổi");
+        removed += chunk.length;
       }
     }
 
@@ -726,14 +727,15 @@ export async function syncBedsForFacilityRoom(
         const { error: insErr } = await supabase
           .from('beds')
           .upsert(toInsert, { onConflict: 'ktx,day,phong_so,giuong', ignoreDuplicates: true });
-        if (!insErr) created = toInsert.length;
+        if (insErr) throw insErr;
+        created = toInsert.length;
       }
     }
 
     return { created, removed };
   } catch (err) {
     console.warn('[bedSync] syncBedsForFacilityRoom warning:', err);
-    return { created: 0, removed: 0 };
+    return { created: 0, removed: 0, failed: true };
   }
 }
 

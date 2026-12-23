@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -48,6 +49,7 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
   const { workers } = useWorkers();
   const { isAdmin, currentUser } = useAuth();
   const { zones } = useKtxZones();
+  const {visible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const {
     facilitiesList,
     allActiveTickets,
@@ -98,7 +100,7 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
 
   const { zoneRows, totals, detailsByKey } = useMemo(
     () =>
-      buildMultiZoneAnalytics({
+      buildMultiZoneAnalytics({visible,
         workers,
         facilities: facilitiesList,
         tickets: allActiveTickets,
@@ -109,7 +111,7 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
         overdueWorkerIds,
         allowedKtxKeys,
       }),
-    [workers, facilitiesList, allActiveTickets, pendingHandovers, allDisciplines, roomLocks, zones, overdueWorkerIds, allowedKtxKeys]
+    [workers, facilitiesList, allActiveTickets, pendingHandovers, allDisciplines, roomLocks, zones, overdueWorkerIds, allowedKtxKeys,visible]
   );
 
   const sortedZones = useMemo(() => {
@@ -121,7 +123,7 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
     return copy;
   }, [zoneRows, sortKey, sortAsc]);
 
-  const focusedDetail = focusedKtxKey ? detailsByKey.get(focusedKtxKey) || null : null;
+  const focusedDetail = zoneRows.length===1?detailsByKey.get(zoneRows[0].ktxKey)||null:focusedKtxKey ? detailsByKey.get(focusedKtxKey) || null : null;
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) setSortAsc(v => !v);
@@ -185,7 +187,7 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-surf rounded-2xl border border-bdr p-4">
         <div className="flex items-center gap-3 min-w-0">
-          {focusedDetail ? (
+          {focusedDetail && zoneRows.length>1 ? (
             <button
               type="button"
               onClick={() => {
@@ -212,7 +214,7 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
             <p className="text-xs text-mu truncate">
               {focusedDetail
                 ? `${focusedDetail.summary.blockCount} dãy · ${focusedDetail.summary.accommodationRooms} phòng ở · Cập nhật trực tiếp từ dữ liệu đang đồng bộ`
-                : 'Bấm vào bất kỳ khu KTX nào để xem sâu đến cấp dãy, phòng, đơn vị và sự cố'}
+                : 'Phạm vi tất cả khu được xem · Tính theo chỗ vận hành, chưa trừ giữ chỗ và khóa phòng. Chọn từng khu để xem chi tiết.'}
             </p>
           </div>
         </div>

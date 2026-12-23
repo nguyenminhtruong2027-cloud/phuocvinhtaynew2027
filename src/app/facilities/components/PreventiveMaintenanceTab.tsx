@@ -1,5 +1,7 @@
 'use client';
 
+import {useAuth as useHubAuth} from '@/context/AuthContext';
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarCheck2,
@@ -60,6 +62,8 @@ export default function PreventiveMaintenanceTab() {
 
   const actorLabel = currentUser?.name || currentUser?.email || 'Kỹ thuật / Quản lý';
 
+  const {currentUser:viewer}=useHubAuth();
+  const {visible:hubVisible}=useHubFilter(viewer?.id,viewer?.role==='super_admin');
   const ktxList = useMemo(() => {
     const set = new Set<string>();
     ktxZones.forEach(z => {
@@ -69,8 +73,8 @@ export default function PreventiveMaintenanceTab() {
       if (k) set.add(k);
     });
     if (set.size === 0) set.add('KTX Chính');
-    return Array.from(set);
-  }, [ktxZones, facilityKtxList]);
+    return Array.from(set).filter(hubVisible);
+  }, [hubVisible,ktxZones, facilityKtxList]);
 
   useEffect(() => {
     if (selectedKtxScope !== 'all') {
@@ -104,6 +108,7 @@ export default function PreventiveMaintenanceTab() {
   const scopedTasks = useMemo(() => {
     return tasks
       .filter(t => {
+        if (!hubVisible(t.ktx)) return false;
         if (selectedKtxScope !== 'all' && t.ktx && t.ktx !== selectedKtxScope) return false;
         if (!isAdmin && t.day && t.day !== 'Toàn khu') {
           if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
@@ -112,7 +117,7 @@ export default function PreventiveMaintenanceTab() {
         return true;
       })
       .sort((a, b) => (a.next_due_date || '').localeCompare(b.next_due_date || ''));
-  }, [tasks, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]);
+  }, [hubVisible, tasks, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]);
 
   const summary = useMemo(() => {
     let overdue = 0;

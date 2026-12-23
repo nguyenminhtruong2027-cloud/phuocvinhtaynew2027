@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -99,7 +100,7 @@ interface MaintenanceBedRow {
   giuong: string;
 }
 
-type StatusFilter = 'active' | 'overdue' | 'open' | 'in_progress' | 'resolved' | 'all';
+type StatusFilter = 'repeat' | 'unassigned' | 'active' | 'overdue' | 'open' | 'in_progress' | 'resolved' | 'all';
 
 function formatVnDateTime(iso?: string | null): string {
   if (!iso) return '—';
@@ -129,6 +130,7 @@ export default function MaintenanceCenterClient() {
     canAccessMaintenanceBlock,
   } = useAuth();
   const { addLog } = useAudit();
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const { selectedKtxScope } = useOperations();
   const { openRoom360 } = useWorkspace();
   const { ktxGroups } = useKtxStructure();
@@ -330,6 +332,7 @@ export default function MaintenanceCenterClient() {
   // Scope-filtered tickets
   const scopedTickets = useMemo(() => {
     return tickets.filter(t => {
+      if (!hubVisible(t.ktx)) return false;
       if (
         selectedKtxScope !== 'all' &&
         (t.ktx || '').trim().toLowerCase() !== selectedKtxScope.trim().toLowerCase()
@@ -341,7 +344,7 @@ export default function MaintenanceCenterClient() {
       // Staff can monitor tickets across blocks or within their assigned blocks (all visible from RLS)
       return true;
     });
-  }, [tickets, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock]);
+  }, [hubVisible, tickets, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock]);
 
   // Analytics & SLA metrics
   const analytics = useMemo(
@@ -372,6 +375,7 @@ export default function MaintenanceCenterClient() {
   }, [scopedTickets, analytics.slaOverdueCount]);
 
   // Available KTX / Day / Room options from facilities + ktxGroups
+
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
     ktxGroups.forEach(g => {
@@ -380,28 +384,28 @@ export default function MaintenanceCenterClient() {
     facilities.forEach(f => {
       if (f.ktx) set.add(f.ktx);
     });
-    return Array.from(set).sort(naturalSortCompare);
-  }, [ktxGroups, facilities]);
+    return Array.from(set).filter(hubVisible).sort(naturalSortCompare);
+  }, [ktxGroups, facilities,hubVisible]);
 
   const getDaysForKtx = useCallback(
     (selectedKtx: string) => {
       const set = new Set<string>();
       ktxGroups.find(g => g.ktx === selectedKtx)?.days.forEach(d => set.add(d));
       facilities
-        .filter(f => !selectedKtx || f.ktx === selectedKtx)
+        .filter(f => hubVisible(f.ktx) && (!selectedKtx || f.ktx === selectedKtx))
         .forEach(f => {
           if (f.day) set.add(f.day);
         });
       return Array.from(set).sort(naturalSortCompare);
     },
-    [ktxGroups, facilities]
+    [ktxGroups, facilities, hubVisible]
   );
 
   const getRoomsForKtxDay = useCallback(
     (selectedKtx: string, selectedDay: string) => {
       const byNorm = new Map<string, string>();
       facilities
-        .filter(f => (!selectedKtx || f.ktx === selectedKtx) && (!selectedDay || f.day === selectedDay))
+        .filter(f => hubVisible(f.ktx) && (!selectedKtx || f.ktx === selectedKtx) && (!selectedDay || f.day === selectedDay))
         .forEach(f => {
           const norm = normalizeRoomLabel(f.phong_khu_vuc);
           const displayKey = extractRoomNumber(f.phong_khu_vuc);
@@ -411,7 +415,7 @@ export default function MaintenanceCenterClient() {
         });
       return Array.from(byNorm.values()).sort(naturalSortCompare);
     },
-    [facilities]
+    [facilities, hubVisible]
   );
 
   // Initialize create & QR defaults once options load
@@ -459,12 +463,24 @@ export default function MaintenanceCenterClient() {
     return sum;
   }, [scopedTickets]);
 
+  const incidentKey=(t:MaintenanceTicket)=>[t.ktx,t.day,normalizeRoomLabel(t.phong_so),t.category].join('||');
+  const recentRepeats=useMemo(()=>{
+    const groups=new Map<string,number>();
+    for(const t of scopedTickets){
+      if(Date.parse(t.created_at)>=nowTick-30*86400000)groups.set(incidentKey(t),(groups.get(incidentKey(t))||0)+1);
+    }
+    return groups;
+  },[scopedTickets,nowTick]);
   const filteredTickets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scopedTickets
       .filter(t => {
         if (statusFilter === 'active' && t.status === 'resolved') return false;
-        if (statusFilter === 'overdue') {
+        if(statusFilter==='repeat'){
+          if(Date.parse(t.created_at)<nowTick-30*86400000||(recentRepeats.get(incidentKey(t))||0)<2)return false;
+        }else if(statusFilter==='unassigned'){
+          if(t.status==='resolved'||t.assigned_to_id||t.assigned_to_name)return false;
+        }else if (statusFilter === 'overdue') {
           if (t.status === 'resolved') return false;
           if (getTicketSlaStatus(t, nowTick).state !== 'overdue') return false;
         } else if (statusFilter !== 'all' && statusFilter !== 'active' && t.status !== statusFilter) {
@@ -491,7 +507,7 @@ export default function MaintenanceCenterClient() {
         if (diff !== 0) return diff;
         return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
       });
-  }, [scopedTickets, statusFilter, categoryFilter, dayFilter, search, nowTick]);
+  }, [recentRepeats,scopedTickets, statusFilter, categoryFilter, dayFilter, search, nowTick]);
 
   // Deletable resolved tickets among currently visible list
   const deletableResolvedVisible = useMemo(() => {
@@ -1361,6 +1377,8 @@ export default function MaintenanceCenterClient() {
               {(
                 [
                   { id: 'active', label: `Chưa xong (${kpis.active})` },
+                  {id:'unassigned',label:'Chưa phân công'},
+                  {id:'repeat',label:'Cùng phòng và loại sự cố ≥ 2 lần / 30 ngày'},
                   { id: 'overdue', label: `Quá hạn SLA (${kpis.slaOverdue})` },
                   { id: 'open', label: `Mới báo (${kpis.open})` },
                   { id: 'in_progress', label: `Đang sửa (${kpis.inProgress})` },

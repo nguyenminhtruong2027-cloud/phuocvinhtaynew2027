@@ -1,5 +1,9 @@
 'use client';
 
+import {getAccessibleKtxNames,normKtxText} from '@/lib/blockScope';
+import HubControls from './HubControls';
+import {inventory} from '@/lib/inventory';
+import {useHubView} from '@/lib/useHubView';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -14,7 +18,7 @@ import {
   GitMerge,
   Loader2,
   MapPin,
-  MoreHorizontal,
+  Eye, EyeOff, MoreHorizontal,
   Pencil,
   Plus,
   PlusSquare,
@@ -64,7 +68,10 @@ type EditModalTab = 'info' | 'rename' | 'merge' | 'delete';
 
 export default function KtxZonesManagerTab() {
   const router = useRouter();
-  const { currentUser, isAdmin } = useAuth();
+  const { currentUser, isAdmin,isSuperAdmin } = useAuth();
+  const visibilityRef = React.useRef<(name: string) => void>(null);
+  const hub=useHubView(currentUser?.id,isSuperAdmin);
+  const [statusTab,setStatusTab]=useState('active');
   const { workers, refreshWorkers } = useWorkers();
   const { selectedKtxScope, setSelectedKtxScope, allActiveTickets } = useOperations();
   const { addLog } = useAudit();
@@ -153,8 +160,9 @@ export default function KtxZonesManagerTab() {
         lockedRooms: number;
       }
     >();
+    const operational=new Set(inventory(facilities).rows);
     facilities.forEach(f => {
-      if (f.is_visible === false) return;
+      if (f.is_visible === false|| (f.room_type!=='functional'&&!operational.has(f))) return;
       const k = (f.ktx || '').trim();
       if (!k) return;
       const entry = facByKtx.get(k) || {
@@ -467,6 +475,12 @@ export default function KtxZonesManagerTab() {
     [originalZoneName, zones]
   );
 
+  const permittedCards=useMemo(()=>{
+    const allowed=getAccessibleKtxNames(currentUser?.assignedBlocks,isAdmin);
+    if(!allowed)return campusCards;
+    const ids=new Set(allowed.map(normKtxText));
+    return campusCards.filter(c=>ids.has(normKtxText(c.meta.name)));
+  },[currentUser?.assignedBlocks,isAdmin,campusCards]);
   const busyModal = savingEdit || renameRunning || mergeRunning || deleteRunning;
 
   return (
@@ -479,7 +493,7 @@ export default function KtxZonesManagerTab() {
           </div>
           <div>
             <h1 className="text-lg sm:text-xl font-extrabold text-tx tracking-tight">
-              Trung Tâm Đa Khu KTX (Multi-KTX Hub)
+              Quản lý khu KTX · Multi-Hub
             </h1>
             <p className="text-xs sm:text-sm text-mu mt-0.5">
               Tiếp quản khu mới 1 chạm, đổi tên nguyên tử bảo toàn QR cũ, đồng bộ Bản đồ 3D &amp; phân quyền theo khu
@@ -512,6 +526,7 @@ export default function KtxZonesManagerTab() {
         </div>
       </div>
 
+      <HubControls visibilityRef={visibilityRef} cards={permittedCards} busy={zonesLoading||facLoading} tab={statusTab} setTab={setStatusTab}/>
       {/* Campus Cards Grid */}
       {zonesLoading && facLoading && campusCards.length === 0 ? (
         <div className="py-16 flex items-center justify-center gap-2 text-xs text-mu">
@@ -519,12 +534,27 @@ export default function KtxZonesManagerTab() {
           <span>Đang tải danh mục khu KTX...</span>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {campusCards.map(card => {
+        <div className="pvt-zones grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {permittedCards.filter(c=>statusTab==='all'||statusTab===(hub.preview.includes(c.meta.name)?'hidden':c.meta.status)).map(card => {
             const { meta } = card;
+            const hidden = meta.status === 'hidden' || hub.preview.includes(meta.name);
+            const label = (hidden ? 'Hiện lại ' : 'Kiểm tra trước khi ẩn ') + meta.name;
+            const eye = isSuperAdmin && (meta.status === 'active' || meta.status === 'hidden') && (
+              <button type="button" title={label} aria-label={label}
+                disabled={zonesLoading || facLoading || (meta.status === 'hidden' && (hub.preview.length > 0 || process.env.NEXT_PUBLIC_KTX_HUB_V2 !== 'enabled'))}
+                className="inline-flex items-center justify-center h-8 w-8 rounded-lg text-mu hover:text-lnk hover:bg-act focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40 transition-colors"
+                onClick={e => {
+                  e.stopPropagation();
+                  setOpenMenuZone(null);
+                  visibilityRef.current?.(meta.name);
+                }}>
+                {hidden ? <EyeOff size={17} aria-hidden className="text-wn" /> : <Eye size={17} aria-hidden />}
+              </button>
+            );
             const accent = getKtxAccentToken(meta.accent_color);
             const barColor =
               card.fillPct >= 95 ? 'bg-dgr' : card.fillPct >= 80 ? 'bg-wn' : 'bg-ok';
+            if(hidden)return <div key={meta.name} className="rounded-2xl bg-surf border border-bdr p-5 space-y-2"><div className="flex items-center justify-between gap-2"><b>{meta.name} · {meta.status==='hidden'?'Tạm ẩn':'Tạm ẩn thử'}</b>{eye}</div><p>{card.accRooms} phòng · {card.capacity} chỗ · {card.openTickets} việc bảo trì mở</p><p className="text-sm text-mu">Giữ nguyên dữ liệu, phòng, giường và lịch sử.</p></div>;
             const statusText =
               meta.status === 'archived'
                 ? 'Đã lưu trữ'
@@ -577,7 +607,8 @@ export default function KtxZonesManagerTab() {
                       )}
                     </div>
 
-                    <div className="relative shrink-0" onClick={e => e.stopPropagation()}>
+                    <div className="relative shrink-0 flex items-center gap-1" onClick={e => e.stopPropagation()}>
+                      {eye}
                       <button
                         type="button"
                         onClick={() => setOpenMenuZone(menuOpen ? null : meta.name)}
@@ -695,7 +726,7 @@ export default function KtxZonesManagerTab() {
                   </div>
 
                   {/* Flat 3-Column Metrics Strip */}
-                  <div className="grid grid-cols-3 divide-x divide-bdr border-y border-bdr py-2.5">
+                  <div className="pvt-zone-data grid grid-cols-3 divide-x divide-bdr border-y border-bdr py-2.5">
                     <div className="pr-2">
                       <p className="text-[10.5px] text-mu font-medium">Dãy / Phòng</p>
                       <p className="text-sm font-extrabold text-tx font-mono tabular-nums mt-0.5">

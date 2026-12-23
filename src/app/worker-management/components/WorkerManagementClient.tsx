@@ -1,6 +1,11 @@
 'use client';
+import {reviewImport} from '@/lib/stayChecks'
+import {useHubFilter} from '@/lib/useHubView';
+import {isActiveResident} from '@/data/workers';
+import {applyPlacementBatch} from '@/lib/smartRoomAssign';
 import React, { useState, useMemo, useCallback, useRef, useEffect, useDeferredValue } from 'react';
 import dynamic from 'next/dynamic';
+const StayReview=dynamic(()=>import('@/components/StayReview'),{ssr:false});
 import { toast } from 'sonner';
 import { Worker, getProfileStatus, calcSoNgay, DEFAULT_ROOM_CAPACITY, removeAccents } from '@/data/workers';
 import WorkerTable from './WorkerTable';
@@ -295,7 +300,7 @@ function ExcelImportModal({
   onImport: (rows: Worker[]) => Promise<void>;
   existingWorkers: Worker[];
 }) {
-  const { ktxNames } = useKtxStructure();
+  const { ktxNames } = useLiveStructure();
   const [parsedRows, setParsedRows] = useState<ParsedWorkerRow[]>([]);
   const [total, setTotal] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -305,6 +310,11 @@ function ExcelImportModal({
   const [importing, setImporting] = useState(false);
   const [selectedKtx, setSelectedKtx] = useState<string>('');
   const [hasKtxColumn, setHasKtxColumn] = useState(false);
+  const [excluded,setExcluded]=useState<string[]>([])
+  const columns={
+    hoVaTen:'Họ tên',maNV:'Mã NV',cccd:'CCCD',gioiTinh:'Giới tính',ngaySinh:'Ngày sinh',donVi:'Đơn vị',tieuDoan:'Tiểu đoàn',soDienThoai:'Điện thoại',ngayVaoKTX:'Ngày vào',ghiChu:'Ghi chú',
+    hoKhauTinh:'Hộ khẩu',hoKhauMoi:'Địa chỉ mới',queQuan:'Quê quán',ngheNghiep:'Nghề nghiệp',danToc:'Dân tộc',quocTich:'Quốc tịch',cmndCu:'CMND',cccdNgayCap:'Ngày cấp CCCD',cccdNgayHetHan:'Hạn CCCD',cccdNoiCap:'Nơi cấp CCCD',tamTruNgayDK:'Ngày đăng ký',tamTruHetHan:'Hạn tạm trú',tamTruMaHoSo:'Mã tạm trú'
+  }
   const [dupMode, setDupMode] = useState<DuplicateResolutionMode>('skip');
   const [capacities, setCapacities] = useState<RoomCapacityMap>({});
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>(() => loadSavedRoomGenderMap());
@@ -873,7 +883,7 @@ function ExcelImportModal({
       const ktxValue = getEffectiveKtx(r);
       const dayNorm = normalizeDayNha(r.dayNha);
       const phongNorm = normalizePhong(r.soPhong);
-      return {
+      const next:Worker = {
         id: matched?.id || `import-${batchTs}-${seq}`,
         stt: matched?.stt || 0,
         hoVaTen: r.hoTen,
@@ -910,8 +920,14 @@ function ExcelImportModal({
         tamTruHetHan: r.tamTruHetHan || matched?.tamTruHetHan || '',
         tamTruMaHoSo: r.tamTruMaHoSo || matched?.tamTruMaHoSo || '',
       };
+      if(matched){
+        for(const key of Object.keys(columns) as (keyof typeof columns)[]){
+          if(excluded.includes(key))Object.assign(next,{[key]:matched[key]})
+        }
+      }
+      return next
     });
-
+    if(capacityCheck.overloadedList.length>0&&!window.confirm('Có '+capacityCheck.overloadedList.length+' phòng dự kiến vượt sức chứa. Xem tiếp bước kiểm tra cuối?'))return
     setImporting(true);
     try {
       await onImport(workersToCommit);
@@ -919,8 +935,8 @@ function ExcelImportModal({
         toast.warning(`Lưu ý: Có ${capacityCheck.overloadedList.length} phòng vượt sức chứa sau khi nhập.`);
       }
       onClose();
-    } catch {
-      toast.error('Lỗi khi nhập dữ liệu. Vui lòng thử lại.');
+    } catch (error) {
+      toast.error(error instanceof Error?error.message:'Chưa xác nhận nhập dữ liệu. Hãy đối soát trước khi thử lại.');
     } finally {
       setImporting(false);
     }
@@ -1113,6 +1129,12 @@ function ExcelImportModal({
                   </div>
                 )}
 
+                {dupMode==='update'&&<details className="rounded-xl bg-page border border-bdr p-3 text-xs">
+                  <summary className="cursor-pointer font-semibold">Cột cập nhật hồ sơ cũ · {Object.keys(columns).length-excluded.length}/{Object.keys(columns).length}</summary>
+                  <p className="mt-2 text-mu">Bỏ chọn để giữ giá trị cũ. Thay đổi khu, phòng hoặc giường cần dùng Điều chuyển.</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">{Object.entries(columns).map(([key,label])=>
+                    <label className="flex items-center gap-2" key={key}><input type="checkbox" checked={!excluded.includes(key)} onChange={()=>setExcluded(old=>old.includes(key)?old.filter(k=>k!==key):[...old,key])}/>{label}</label>)}</div>
+                </details>}
                 {/* Expandable overloaded rooms preview */}
                 {capacityCheck.overloadedList.length > 0 && showOverloadDetails && (
                   <div className="pt-2 border-t border-dgr/30 space-y-1.5 max-h-36 overflow-y-auto">
@@ -1284,7 +1306,7 @@ function BulkAssignKtxModal({
   onClose: () => void;
   onAssign: (ids: string[], ktx: string) => Promise<void>;
 }) {
-  const { ktxNames } = useKtxStructure();
+  const { ktxNames } = useLiveStructure();
   const noKtxWorkers = useMemo(
     () =>
       workers.filter(
@@ -2026,13 +2048,13 @@ function BulkTransferWorkersModal({
   isAdmin: boolean;
   canWriteBlock: (day: string, ktx?: string) => boolean;
 }) {
-  const { ktxGroups, ktxNames } = useKtxStructure();
+  const { ktxGroups, ktxNames, visible } = useLiveStructure();
 
   const ktxOptions = useMemo(() => {
     const set = new Set<string>(ktxNames);
     allWorkers.forEach(w => { if (w.ktx?.trim()) set.add(w.ktx.trim()); });
-    return [...set].sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
-  }, [ktxNames, allWorkers]);
+    return [...set].filter(visible).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
+  }, [ktxNames, allWorkers, visible]);
 
   const authorizedSelected = useMemo(
     () => selectedWorkers.filter(w => isAdmin || canWriteBlock(w.day, w.ktx)),
@@ -2288,6 +2310,7 @@ export function WorkerManagementClient() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showQuickReentry, setShowQuickReentry] = useState(false);
   const [reentryPrefill, setReentryPrefill] = useState<Partial<Worker> | null>(null);
+  const [stayReview,setStayReview]=useState(()=>searchParams.get('stayReview')==='1');
   const [showImport, setShowImport] = useState(false);
   const [showTamTruExport, setShowTamTruExport] = useState(false);
   const [tamTruBatchState, setTamTruBatchState] = useState<{
@@ -2687,7 +2710,7 @@ export function WorkerManagementClient() {
     setNewViewName('');
     setShowSaveViewInput(false);
     toast.success(`Đã lưu bộ lọc "${trimmed}" (đồng bộ theo tài khoản)`);
-  }, [newViewName, filters, quickChip, updatePreferences]);
+  }, [newViewName, filters, quickChip, updatePreferences, preferences]);
 
   const handleApplySavedView = useCallback((view: SavedWorkerView) => {
     setFilters({ ...DEFAULT_FILTERS, ...view.filters });
@@ -2709,7 +2732,7 @@ export function WorkerManagementClient() {
       void updatePreferences({ savedWorkerViews: next as unknown as NonNullable<typeof preferences.savedWorkerViews> });
       return next;
     });
-  }, [updatePreferences]);
+  }, [updatePreferences, preferences]);
 
   const noKtxCount = useMemo(
     () =>
@@ -2738,8 +2761,9 @@ export function WorkerManagementClient() {
 
   const deferredSearch = useDeferredValue(filters.search);
 
+  const {visible:hubVisible,zones:reviewZones,preview:reviewHidden,loading:reviewLoading}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const filtered = useMemo(() => {
-    let list = [...workers];
+    let list = workers.filter(w=>hubVisible(w.ktx));
     const s = removeAccents(deferredSearch);
     if (s) {
       list = list.filter(w => (searchIndexById.get(w.id) || '').includes(s));
@@ -2806,7 +2830,7 @@ export function WorkerManagementClient() {
         return days === 0;
       });
     } else if (quickChip === 'no_bed') {
-      list = list.filter(w => !w.ngayRaKTX && !(w.giuong || '').trim());
+      list = list.filter(w => isActiveResident(w) && !(w.giuong || '').trim());
     }
 
     list.sort((a, b) => {
@@ -2820,14 +2844,14 @@ export function WorkerManagementClient() {
       return sortDir === 'asc' ? cmp : -cmp;
     });
     return list;
-  }, [workers, searchIndexById, deferredSearch, filters.ktx, filters.building, filters.room, filters.platoon, filters.profileStatus, filters.toTruong, filters.province, filters.tamTruStatus, quickChip, sortKey, sortDir, hubTab, tamTruCardFilter, policy.tamTruOverdueDays]);
+  }, [hubVisible,workers, searchIndexById, deferredSearch, filters.ktx, filters.building, filters.room, filters.platoon, filters.profileStatus, filters.toTruong, filters.province, filters.tamTruStatus, quickChip, sortKey, sortDir, hubTab, tamTruCardFilter, policy.tamTruOverdueDays]);
 
   const hygieneStats = useMemo(
     () => analyzeWorkerHygiene(workers, policy.tamTruOverdueDays),
     [workers, policy.tamTruOverdueDays]
   );
   const enteredTodayCount = useMemo(
-    () => workers.filter(w => !w.ngayRaKTX && daysSinceVN(w.ngayVaoKTX || w.createdAt) === 0).length,
+    () => workers.filter(w => isActiveResident(w) && daysSinceVN(w.ngayVaoKTX || w.createdAt) === 0).length,
     [workers]
   );
 
@@ -3006,6 +3030,11 @@ export function WorkerManagementClient() {
     const reasonLabel = DEPARTURE_REASON_META[reason]?.label ?? 'Nghỉ việc';
     const archiveForRestore = payload?.archiveForRestore ?? true;
     try {
+      const selectedIds=new Set(ids)
+      if(!ids.length||selectedIds.size!==ids.length||arr.some(w=>!isAdmin&&!canWriteBlock(w.day,w.ktx)))throw new Error('Kiểm tra lại quyền xử lý danh sách.')
+      const live=new Map(workers.map(w=>[w.id,w]))
+      if(arr.some(w=>!live.has(w.id)||live.get(w.id)?.updatedAt!==w.updatedAt))throw new Error('Hồ sơ đã thay đổi. Hãy chọn lại.')
+      if((arr.length>1||!archiveForRestore)&&!window.confirm((archiveForRestore?'Chuyển ra: ':'Xóa hẳn: ')+arr.length+' hồ sơ · '+arr.filter(w=>w.giuong).length+' có giường · '+arr.filter(w=>w.tamTruStatus==='registered').length+' đã đăng ký tạm trú. Tiếp tục?'))return
       if (archiveForRestore) {
         await recordDepartedWorkers(arr, {
           reason,
@@ -3031,20 +3060,23 @@ export function WorkerManagementClient() {
     } catch (err) {
       toast.error(`Lỗi xử lý: ${err instanceof Error ? err.message : 'Không thể thực hiện'}`);
     }
-  }, [currentUser, writeAuditLog, deleteWorkers]);
+  }, [currentUser, writeAuditLog, deleteWorkers,workers,isAdmin,canWriteBlock]);
 
   const handleBulkDeleteByFilter = useCallback(async (ids: string[]) => {
     const userEmail = currentUser?.email ?? 'unknown';
     const userName = currentUser?.name ?? userEmail;
     const now = formatDateVN(nowVN());
-    const targets = workers.filter(w => ids.includes(w.id));
+    const chosen=new Set(ids)
+    const targets = workers.filter(w => chosen.has(w.id))
+    if(!ids.length||targets.length!==ids.length||targets.some(w=>!isAdmin&&!canWriteBlock(w.day,w.ktx)))throw new Error('Phạm vi đã thay đổi. Chọn lại hồ sơ.')
+    if(!window.confirm('Xóa '+ids.length+' hồ sơ theo bộ lọc? Có '+targets.filter(w=>w.giuong).length+' hồ sơ gắn giường. Nếu nghỉ việc, hãy dùng Điều chuyển · Nghỉ việc.'))throw new Error('Đã hủy xóa.')
     await deleteWorkers(ids);
     setSelectedIds(new Set());
     writeAuditLog('DELETE', `Xóa hàng loạt ${ids.length} công nhân theo bộ lọc`);
     targets.forEach(w => {
       writeAuditLog('DELETE', `Xóa công nhân: ${w.hoVaTen} (Mã NV: ${w.maNV || w.cccd || 'N/A'})`);
     });
-  }, [currentUser, writeAuditLog, deleteWorkers, workers]);
+  }, [currentUser, writeAuditLog, deleteWorkers, workers,canWriteBlock,isAdmin]);
 
   const handleDeleteAll = useCallback(async () => {
     setDeleteAllLoading(true);
@@ -3285,33 +3317,20 @@ export function WorkerManagementClient() {
       const valid = plan.filter(p => p.assigned !== null);
       if (valid.length === 0) return;
       setApplyingSmartAssign(true);
-      let okCount = 0;
-      let skipCount = 0;
       try {
-        for (const item of valid) {
-          const target = item.assigned!;
-          const existing = workers.find(w => w.id === item.workerId);
-          if (!existing) {
-            skipCount++;
-            continue;
-          }
-          if (!(isAdmin || (canWriteBlock(existing.day, existing.ktx) && canWriteBlock(target.day, target.ktx)))) {
-            skipCount++;
-            continue;
-          }
-          await updateWorker({
-            ...existing,
-            ktx: target.ktx,
-            day: target.day,
-            phongSo: target.room,
-            giuong: target.bed,
-            khoaTraCuu: `${target.ktx}|${target.day}|${target.room}`,
-          });
-          okCount++;
-        }
+        const byId = new Map(workers.map(w=>[w.id,w]));
+        const plan = valid.map(item=>{
+          const target=item.assigned!;
+          const existing=byId.get(item.workerId);
+          if(!existing || !(isAdmin || (canWriteBlock(existing.day,existing.ktx) && canWriteBlock(target.day,target.ktx))))
+            throw new Error('Phạm vi phân công thay đổi. Hãy tải lại danh sách.');
+          return {workerId:item.workerId,...target};
+        });
+        const okCount = await applyPlacementBatch(plan);
+        await refreshWorkers();
         writeAuditLog(
           'UPDATE',
-          `Xếp phòng & giường tự động thông minh cho ${okCount} công nhân${skipCount > 0 ? ` (bỏ qua ${skipCount})` : ''}`
+          `Xếp phòng & giường tự động thông minh cho ${okCount} công nhân`
         );
         setSelectedIds(new Set());
         setShowBatchSmartAssign(false);
@@ -3322,7 +3341,7 @@ export function WorkerManagementClient() {
         setApplyingSmartAssign(false);
       }
     },
-    [workers, isAdmin, canWriteBlock, updateWorker, writeAuditLog]
+    [workers, isAdmin, canWriteBlock, refreshWorkers, writeAuditLog]
   );
 
   const handleExport = useCallback(() => {
@@ -3334,7 +3353,7 @@ export function WorkerManagementClient() {
   }, [filtered]);
 
   const handleImport = useCallback(async (rows: Worker[]) => {
-    const normalizedRows = rows.map(r => {
+    const proposed = rows.map(r => {
       const baseKtx = normalizeKtxLabel(r.ktx || '');
       const ktx = resolveCanonicalKtxName(baseKtx) || baseKtx;
       const day = normalizeDayLabel(r.day || '');
@@ -3346,15 +3365,32 @@ export function WorkerManagementClient() {
       };
     });
 
+    const permitted=proposed.filter(w=>isAdmin||canWriteBlock(w.day,w.ktx))
+    if(!permitted.length)throw new Error('Không có dòng trong phạm vi nhập.')
+    const review=reviewImport(permitted,workers)
+    if(review.errors.length)throw new Error(review.errors.slice(0,5).join(' · ')+(review.errors.length>5?' · Tổng '+review.errors.length+' lỗi':''))
+    const normalizedRows=review.checked
+    const existing=new Map(workers.map(w=>[w.id,w]))
+    const plan=[]
+    for(const w of normalizedRows){
+      const old=existing.get(w.id)
+      if((old&&!isAdmin&&!canWriteBlock(old.day,old.ktx))||(w.ktx&&!hubVisible(w.ktx)))throw new Error('Kiểm tra quyền và khu của hồ sơ trước khi nhập.')
+      w.khoaTraCuu=[w.ktx,w.day,w.phongSo||''].join('|')
+      if(!old&&w.giuong)plan.push({ktx:w.ktx,day:w.day,room:w.phongSo,bed:w.giuong,workerId:w.id})
+    }
+    if(plan.length){
+      const {validateTargets,fetchRoomAllocationConstraints}=await import('@/lib/smartRoomAssign')
+      validateTargets(plan,await fetchRoomAllocationConstraints())
+    }
+    if(!window.confirm('Kiểm tra trước khi nhập\nThêm mới: '+(normalizedRows.length-review.updates)+' · Cập nhật: '+review.updates+'\nGiữ lại '+review.preserved+' ô đã có dữ liệu · Bỏ qua '+(rows.length-permitted.length)+' dòng ngoài quyền.\nTiếp tục?'))throw new Error('Đã dừng nhập trước khi ghi.')
     if (!isAdmin) {
       const authorizedRows = normalizedRows.filter(r => canWriteBlock(r.day, r.ktx));
       const blockedCount = normalizedRows.length - authorizedRows.length;
       if (authorizedRows.length === 0) {
         const scopeHint = formatAssignedBlocksSummary(currentUser?.assignedBlocks);
-        toast.error(
+        throw new Error(
           `Không thể nhập: tất cả ${normalizedRows.length} dòng đều ngoài phạm vi phụ trách (${scopeHint}).`
         );
-        return;
       }
       await importWorkers(authorizedRows);
       writeAuditLog('IMPORT', `Import ${authorizedRows.length} công nhân từ file Excel/CSV`);
@@ -3371,10 +3407,10 @@ export function WorkerManagementClient() {
     await importWorkers(normalizedRows);
     writeAuditLog('IMPORT', `Import ${normalizedRows.length} công nhân từ file Excel/CSV`);
     toast.success(`Đã nhập thành công ${normalizedRows.length} công nhân vào hệ thống`);
-  }, [writeAuditLog, importWorkers, isAdmin, canWriteBlock, currentUser?.assignedBlocks]);
+  }, [writeAuditLog, importWorkers, isAdmin, canWriteBlock, currentUser?.assignedBlocks,workers,hubVisible]);
 
   const hubStats = useMemo(() => {
-    const activeResidents = workers.filter(w => !w.ngayRaKTX);
+    const activeResidents = workers.filter(w => isActiveResident(w));
     let tamTruReg = 0;
     let tamTruUnreg = 0;
     let tamTruOverdue3 = 0;
@@ -3550,6 +3586,7 @@ export function WorkerManagementClient() {
                   <Upload size={15} className="text-lnk shrink-0" />
                   <span>Nhập từ Excel</span>
                 </button>
+{isAdmin&&<button type="button" className="flex gap-2 px-3 py-2 text-xs text-tx font-semibold hover:bg-act w-full" onClick={()=>{setMobileMoreOpen(false);setStayReview(true)}}><RotateCcw size={15}/>Kiểm soát lưu trú</button>}
                 <button
                   type="button"
                   onClick={() => { setMobileMoreOpen(false); handleExport(); }}
@@ -3655,6 +3692,7 @@ export function WorkerManagementClient() {
                     <Upload size={14} className="text-ok shrink-0" />
                     <span>Nhập danh sách từ Excel</span>
                   </button>
+{isAdmin&&<button type="button" className="flex gap-2 px-3 py-2 text-xs text-tx font-semibold hover:bg-act w-full" onClick={()=>{setExcelMenuOpen(false);setStayReview(true)}}><RotateCcw size={15}/>Kiểm soát lưu trú</button>}
                   <button
                     type="button"
                     onClick={() => { setExcelMenuOpen(false); handleExport(); }}
@@ -4215,6 +4253,7 @@ export function WorkerManagementClient() {
         );
       })()}
       {deleteTarget && canDeleteSingle && <DeleteConfirmModal target={deleteTarget} onConfirm={(payload) => handleDelete(deleteTarget, payload)} onClose={() => setDeleteTarget(null)} />}
+      {isAdmin&&stayReview&&<StayReview scope={filters.ktx||(selectedKtxScope==='all'?'':selectedKtxScope)||''} workers={workers} zones={reviewZones} preview={reviewHidden} loading={reviewLoading} close={()=>setStayReview(false)} refresh={()=>refreshWorkers({forceFull:true})}/>}
       {showImport && <ExcelImportModal onClose={() => setShowImport(false)} onImport={handleImport} existingWorkers={workers} />}
       {showTamTruExport && (
         <TamTruExportModal
@@ -4310,4 +4349,11 @@ export function WorkerManagementClient() {
       </div>
     </div>
   );
+}
+
+function useLiveStructure() {
+  const {currentUser} = useAuth();
+  const {visible} = useHubFilter(currentUser?.id, currentUser?.role === 'super_admin');
+  const {ktxNames, ktxGroups} = useKtxStructure();
+  return {visible, ktxGroups, ktxNames: useMemo(() => ktxNames.filter(visible), [ktxNames, visible])};
 }

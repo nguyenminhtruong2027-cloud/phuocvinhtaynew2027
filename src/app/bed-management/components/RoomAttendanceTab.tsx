@@ -1,5 +1,6 @@
 'use client';
 
+import {employeeKey,uniqueCodes} from '@/lib/verifiedPages';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -23,7 +24,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
-import { compareKtxNames, naturalSortCompare, Worker } from '@/data/workers';
+import { isActiveResident, compareKtxNames, naturalSortCompare, Worker } from '@/data/workers';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
 import {
@@ -67,9 +68,10 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
 
   const [leadersMap, setLeadersMap] = useState<RoomLeaderMap>(() => loadLocalRoomLeaders());
   const [logs, setLogs] = useState<RoomAttendanceRecord[]>([]);
+  const [logError,setLogError]=useState(false);
   const [qrSummary, setQrSummary] = useState<QrCheckedInSummary>({
     maNvSet: new Set(),
-    nameSet: new Set(),
+    unresolved: 0,
     totalRecords: 0,
     sessionCount: 0,
   });
@@ -82,36 +84,38 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
   const [leaderEditRoomKey, setLeaderEditRoomKey] = useState<string | null>(null);
 
   const activeWorkers = useMemo(
-    () => workers.filter(w => !(w.ngayRaKTX || '').trim()),
+    () => workers.filter(isActiveResident),
     [workers]
   );
 
-  const isWorkerQrCheckedIn = useCallback(
-    (w: Worker): boolean => {
-      if (qrSummary.totalRecords === 0) return false;
-      const ma = (w.maNV || '').trim().toLowerCase();
-      if (ma && ma !== '-' && ma !== 'chờ mã' && qrSummary.maNvSet.has(ma)) return true;
-      const name = (w.hoVaTen || '').trim().toLowerCase();
-      return Boolean(name && qrSummary.nameSet.has(name));
-    },
-    [qrSummary]
-  );
-
+  const validCodes = useMemo(() => uniqueCodes(activeWorkers), [activeWorkers]);
+  const isWorkerQrCheckedIn = useCallback((w: Worker) => {
+    const code = employeeKey(w.maNV);
+    return validCodes.has(code) && qrSummary.maNvSet.has(code);
+  }, [validCodes,qrSummary]);
+  const request = React.useRef(0);
   const loadData = useCallback(async () => {
+    const seq = ++request.current;
     setLoading(true);
+    setLogError(false);
+    setLogs([]);
+    setQrSummary({maNvSet:new Set(),totalRecords:0,sessionCount:0,unresolved:0});
     try {
       const [leaders, recentLogs, qrRes] = await Promise.all([
         fetchRoomLeaders(),
         fetchRoomAttendanceLogs(Math.max(7, policy.absenceAlertNights + 2), selectedDate),
-        fetchQrCheckedInWorkerKeysForDate(selectedDate),
+        fetchQrCheckedInWorkerKeysForDate(selectedDate).catch(() => ({maNvSet:new Set<string>(),totalRecords:0,sessionCount:0,unresolved:0,unavailable:true})),
       ]);
+      if (seq !== request.current) return;
       setLeadersMap(leaders);
       setLogs(recentLogs);
       setQrSummary(qrRes);
     } catch (err: any) {
+      if(seq!==request.current)return;
+      setLogError(true);
       toast.error(err?.message || 'Không thể tải dữ liệu điểm danh phòng.');
     } finally {
-      setLoading(false);
+      if (seq === request.current) setLoading(false);
     }
   }, [selectedDate, policy.absenceAlertNights]);
 
@@ -272,6 +276,7 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
   };
 
   const handleMarkRoomFull = async (room: RoomBucket) => {
+    if(logError||loading){toast.error('Chưa tải được lịch sử, không ghi đè điểm danh.');return;}
     setSavingRoomKey(room.key);
     try {
       const leader = leadersMap[room.key];
@@ -303,6 +308,7 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
   };
 
   const handleSaveRoomDetail = async (room: RoomBucket) => {
+    if(logError||loading){toast.error('Chưa tải được lịch sử, không ghi đè điểm danh.');return;}
     setSavingRoomKey(room.key);
     try {
       const unexcused: string[] = [];
@@ -452,11 +458,14 @@ export default function RoomAttendanceTab({ initialAlertOnly = false }: { initia
             <p className="text-xs text-mu mt-0.5">
               Bấm 1 chạm &ldquo;Đủ quân số&rdquo; cho phòng đầy đủ, hoặc mở phòng chỉ tick 1–2 người vắng. Hệ thống tự nhận diện công nhân đã quét QR và cảnh báo vắng {policy.absenceAlertNights} đêm liên tiếp.
             </p>
+            {logError && <p role="alert">Chưa tải được lịch sử. <button type="button" onClick={()=>void loadData()}>Thử lại</button></p>}
+            {qrSummary.unavailable && <p role="alert">Chưa xác minh được QR. Không dùng kết quả này để kết luận vắng mặt.</p>}
+            {!loading && (qrSummary.unresolved > 0 || activeWorkers.some(w=>!validCodes.has(employeeKey(w.maNV)))) && <p role="status">Có mã nhân viên thiếu hoặc trùng. Vui lòng đối chiếu thủ công.</p>}
             {qrMatchedCountInScope > 0 && (
               <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-okbg/50 border border-ok2/40 text-[11px] font-semibold text-ok">
                 <CheckCircle2 size={12} />
                 <span>
-                  Đã liên thông điểm danh QR ngày {selectedDate}: {qrMatchedCountInScope} cư dân đã tự quét QR (tự ghi nhận Có mặt)
+                  Đã liên thông điểm danh QR ngày {selectedDate}: {qrMatchedCountInScope} cư dân khớp mã có mặt
                 </span>
               </div>
             )}

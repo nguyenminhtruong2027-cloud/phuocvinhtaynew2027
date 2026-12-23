@@ -153,6 +153,7 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
   );
 
   const handleExport = () => {
+    if(fromDate && toDate && fromDate>toDate){toast.error('Ngày kết thúc phải từ ngày bắt đầu trở đi.');return;}
     const res = exportTamTruDeclaration(workers, scope, ktxFilter, template, {
       includeFormalHeader,
       fromDate,
@@ -165,7 +166,7 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
       return;
     }
     toast.success(
-      `Đã xuất ${template === 'asm' ? 'Mẫu ASM/DVC' : 'Mẫu CT01 đầy đủ'} (${res.count} công nhân).`
+      `Đã xuất ${template === 'asm' ? 'Mẫu ASM/DVC' : 'Mẫu CT01 đầy đủ'} (${res.count} công nhân). Chưa xác nhận đã nộp hoặc hoàn tất tạm trú.`
     );
     onClose();
   };

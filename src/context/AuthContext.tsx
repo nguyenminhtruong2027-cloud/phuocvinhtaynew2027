@@ -647,16 +647,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       currentUser
         ? resolveEffectiveCapabilities(currentUser.role, currentUser.permissions)
         : resolveEffectiveCapabilities('technician', { maintenance_operate: false }),
-    [currentUser?.role, currentUser?.permissions]
+    [currentUser]
   );
 
   const can = useCallback(
     (capability: CapabilityKey): boolean => {
-      const u = currentUserRef.current;
+      const u = currentUser;
       if (!u) return false;
       return hasCapability(u.role, u.permissions, capability);
     },
-    [currentUser?.role, currentUser?.permissions]
+    [currentUser]
   );
 
   const preferences = useMemo<UserCloudPreferences>(
@@ -769,10 +769,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const canWriteBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
-    const u = currentUserRef.current;
+    const u = currentUser;
     if (!u || !effectiveCapabilities.workers_write) return false;
     return matchesAssignedBlock(u.assignedBlocks, blockName, ktxName);
-  }, [isAdmin, currentUser?.assignedBlocks, effectiveCapabilities.workers_write]);
+  }, [isAdmin, currentUser, effectiveCapabilities.workers_write]);
 
   /**
    * Maintenance scope check:
@@ -782,12 +782,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const canAccessMaintenanceBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
-    const u = currentUserRef.current;
+    const u = currentUser;
     if (!u) return false;
     const assigned = u.assignedBlocks ?? [];
     if ((isTechnician || effectiveCapabilities.maintenance_operate) && assigned.length === 0) return true;
     return matchesAssignedBlock(assigned, blockName, ktxName);
-  }, [isAdmin, isTechnician, currentUser?.assignedBlocks, effectiveCapabilities.maintenance_operate]);
+  }, [isAdmin, isTechnician, currentUser, effectiveCapabilities.maintenance_operate]);
 
   const addUser = useCallback((_user: Omit<AppUser, 'id'>) => {}, []);
   const updateUser = useCallback((_id: string, _updates: Partial<AppUser>) => {}, []);

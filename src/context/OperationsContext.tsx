@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
 import React, { createContext, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -74,8 +75,11 @@ const EMPTY_SCOPED_TRUTH: ScopedOperationalTruth = {
 
 interface OperationsContextValue {
   loading: boolean;
+  syncWarning: string;
+  verifiedAt: string;
   policy: OperationalPolicy;
   selectedKtxScope: string;
+  setViewScope:(name:string)=>void;
   setSelectedKtxScope: (ktx: string) => void;
   /** Shared physical facilities catalog (deduplicated & realtime-synced) */
   facilitiesList: FacilityItem[];
@@ -138,6 +142,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     preferences,
     updatePreferences,
   } = useAuth();
+
   const { workers } = useWorkers();
   const deferredWorkers = useDeferredValue(workers);
   const pathname = usePathname();
@@ -147,6 +152,11 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const isPublicPath = PUBLIC_PATHS.some(p => pathname?.startsWith(p));
   const shouldRun = !authLoading && Boolean(currentUser) && !isPublicPath;
 
+  const hubView = useHubFilter(currentUser?.id, currentUser?.role === 'super_admin', shouldRun);
+  const { visible } = hubView;
+  const liveWorkers = useMemo(() => deferredWorkers.filter(w => visible(w.ktx)), [deferredWorkers, visible]);
+  const [syncWarning,setSyncWarning] = useState('');
+  const [verifiedAt,setVerifiedAt] = useState('');
   const [loading, setLoading] = useState(false);
   const [policy, setPolicy] = useState<OperationalPolicy>(() => loadOperationalPolicy());
   const [selectedKtxScope, setSelectedKtxScopeState] = useState<string>('all');
@@ -200,6 +210,9 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     (ktx: string) => {
       const clean = (ktx || 'all').trim() || 'all';
       setSelectedKtxScopeState(prev => (prev === clean ? prev : clean));
+      if(hubView.preview.length)return;
+      if(hubView.prefs.remember)hubView.save({last:clean});
+      if(hubView.prefs.primary||hubView.prefs.hidden.length||hubView.prefs.remember)return;
       try {
         localStorage.setItem(GLOBAL_KTX_SCOPE_KEY, clean);
       } catch {}
@@ -207,7 +220,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         void updatePreferences({ defaultKtxScope: clean });
       }
     },
-    [preferences.defaultKtxScope, updatePreferences]
+    [preferences.defaultKtxScope, updatePreferences,hubView]
   );
 
   const openIntegrityCenter = useCallback(() => setIntegrityModalOpen(true), []);
@@ -266,13 +279,16 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
       const [ticketRes, qrRes] = await Promise.all([ticketPromise, qrPromise]);
 
+      const failed = [ticketRes.tableMissing && 'bảo trì',qrRes.error && 'phiếu QR'].filter(Boolean);
+      setSyncWarning(failed.length ? 'Chưa xác minh được ' + failed.join(' và ') + '. Số liệu có thể thiếu hoặc đã cũ.' : '');
+      if (!failed.length) setVerifiedAt(new Date().toLocaleTimeString('vi-VN'));
       // Enforce block scope for non-admin staff & technicians
       const accessibleTickets = ticketRes.tickets.filter(t => {
         if (isAdmin) return true;
         if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
         return canWriteBlock(t.day, t.ktx);
       });
-      setRawActiveTickets(accessibleTickets);
+      if(!ticketRes.tableMissing) setRawActiveTickets(accessibleTickets);
 
       // Fire urgent maintenance chime & toast ONCE globally
       const urgentOpen = accessibleTickets.filter(t => t.priority === 'urgent' && t.status === 'open');
@@ -305,7 +321,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
           return canWriteBlock(r.day || '', r.ktx || '');
         });
         setRawPendingQrs(accessibleQrs);
-      } else {
+      } else if (isTechnician) {
         setRawPendingQrs([]);
       }
     } finally {
@@ -441,6 +457,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   useEffect(() => {
     if (!shouldRun) {
       setFacilitiesList([]);
+      setVerifiedAt('');
+      setSyncWarning('');
       setRawActiveTickets([]);
       setRawPendingQrs([]);
       setRawPendingHandovers([]);
@@ -569,12 +587,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     [facilitiesList]
   );
 
+  const liveTickets = useMemo(() => rawActiveTickets.filter(t => visible(t.ktx)), [rawActiveTickets, visible]);
   const activeTickets = useMemo(
     () =>
-      rawActiveTickets.filter(t =>
+      liveTickets.filter(t =>
         matchesKtxScope(t.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })
       ),
-    [rawActiveTickets, selectedKtxScope]
+    [liveTickets, selectedKtxScope]
   );
 
   const { pendingRegCount, pendingCheckoutCount, allPendingRegCount, allPendingCheckoutCount } = useMemo(() => {
@@ -583,6 +602,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     let allReg = 0;
     let allChk = 0;
     for (const r of rawPendingQrs) {
+      if (!visible(r.ktx)) continue;
       const isChk = Boolean(r.ghi_chu?.startsWith('[CHECKOUT]'));
       if (isChk) allChk += 1;
       else allReg += 1;
@@ -596,14 +616,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       allPendingRegCount: allReg,
       allPendingCheckoutCount: allChk,
     };
-  }, [rawPendingQrs, selectedKtxScope]);
+  }, [rawPendingQrs, selectedKtxScope, visible]);
 
   const pendingHandovers = useMemo(
     () =>
       rawPendingHandovers.filter(h =>
-        matchesKtxScope(h.ktx_scope, selectedKtxScope, { treatEmptyAsGlobal: true })
+        visible(h.ktx_scope) && matchesKtxScope(h.ktx_scope, selectedKtxScope, { treatEmptyAsGlobal: true })
       ),
-    [rawPendingHandovers, selectedKtxScope]
+    [rawPendingHandovers, selectedKtxScope, visible]
   );
   const pendingHandoverCount = pendingHandovers.length;
 
@@ -615,23 +635,23 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const overdueDisciplines = useMemo(
     () =>
       rawOverdueDisciplines.filter(rec =>
-        matchesKtxScope(rec.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })
+        visible(rec.ktx) && matchesKtxScope(rec.ktx, selectedKtxScope, { treatEmptyAsGlobal: true })
       ),
-    [rawOverdueDisciplines, selectedKtxScope]
+    [rawOverdueDisciplines, selectedKtxScope, visible]
   );
   const overdueDefenseCount = overdueDisciplines.length;
 
   const scopedTruth = useMemo<ScopedOperationalTruth>(() => {
     if (!shouldRun || isTechnician) return EMPTY_SCOPED_TRUTH;
     return computeScopedOperationalTruth({
-      workers: deferredWorkers,
+      workers: liveWorkers,
       selectedKtx: selectedKtxScope,
       policy,
       capacities: roomCapacities,
       isAdmin,
       canWriteBlock,
     });
-  }, [shouldRun, isTechnician, deferredWorkers, selectedKtxScope, policy, roomCapacities, isAdmin, canWriteBlock]);
+  }, [shouldRun, isTechnician, liveWorkers, selectedKtxScope, policy, roomCapacities, isAdmin, canWriteBlock]);
 
   const urgentTicketsCount = useMemo(
     () => activeTickets.filter(t => t.priority === 'urgent' && t.status === 'open').length,
@@ -647,15 +667,16 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
   const value = useMemo<OperationsContextValue>(
     () => ({
-      loading,
+      loading, syncWarning, verifiedAt,
       policy,
       selectedKtxScope,
       setSelectedKtxScope,
+      setViewScope:setSelectedKtxScopeState,
       facilitiesList,
       roomCapacities,
       allDisciplines: rawAllDisciplines,
       activeTickets,
-      allActiveTickets: rawActiveTickets,
+      allActiveTickets: liveTickets,
       allPendingRegCount,
       allPendingCheckoutCount,
       pendingRegCount,
@@ -684,7 +705,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       refreshOperations,
     }),
     [
-      loading,
+      loading, syncWarning, verifiedAt,
       policy,
       selectedKtxScope,
       setSelectedKtxScope,
@@ -692,7 +713,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       roomCapacities,
       rawAllDisciplines,
       activeTickets,
-      rawActiveTickets,
+      liveTickets,
       allPendingRegCount,
       allPendingCheckoutCount,
       pendingRegCount,
@@ -720,9 +741,10 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 }
 
 const FALLBACK_OPS: OperationsContextValue = {
-  loading: false,
+  loading: false, syncWarning:'', verifiedAt:'',
   policy: DEFAULT_OPERATIONAL_POLICY,
   selectedKtxScope: 'all',
+  setViewScope:()=>{},
   setSelectedKtxScope: () => {},
   facilitiesList: [],
   roomCapacities: {},

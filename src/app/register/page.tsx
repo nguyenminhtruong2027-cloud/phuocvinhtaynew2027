@@ -1,4 +1,5 @@
 'use client';
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useKtxStructure, normalizeKtxLabel, normalizeDayLabel } from '@/lib/ktxStructure';
@@ -233,13 +234,14 @@ export default function RegisterPage() {
   }, [form.ktx, form.day, form.phong_so, hierarchy]);
 
   // Cascading lists - merge real worker residency hierarchy + facilities structure
+  const {visible:hubVisible,loading:zoneLoading}=useHubFilter();
   const availableKtxList = useMemo(() => {
     const set = new Set<string>();
     (hierarchy.ktxList || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
     (ktxNames || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
     if (form.ktx?.trim() && !isCustomKtx) set.add(form.ktx.trim());
-    return Array.from(set).sort(naturalCompare);
-  }, [hierarchy.ktxList, ktxNames, form.ktx, isCustomKtx]);
+    return Array.from(set).filter(hubVisible).sort(naturalCompare);
+  }, [hierarchy.ktxList, ktxNames, form.ktx, isCustomKtx,hubVisible]);
 
   const availableDayList = useMemo(() => {
     const currentKtx = (form.ktx || '').trim();
@@ -397,6 +399,7 @@ export default function RegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(zoneLoading||!hubVisible(form.ktx)){setError(zoneLoading?'Đang kiểm tra khu, vui lòng thử lại.':'Khu đang tạm ngừng. Hãy liên hệ ban quản lý KTX.');return;}
     // Required field validation
     const missing: string[] = [];
     if (!form.ngay_sinh.trim()) missing.push('Ngày sinh');

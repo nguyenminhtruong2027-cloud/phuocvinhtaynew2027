@@ -1,5 +1,7 @@
 'use client';
 
+import {useAuth as useHubAuth} from '@/context/AuthContext';
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Download,
@@ -54,12 +56,14 @@ export default function CheckoutPortalClient({
     }
   }, [selectedKtxScope]);
 
+  const {currentUser:viewer}=useHubAuth();
+  const {visible:hubVisible}=useHubFilter(viewer?.id,viewer?.role==='super_admin');
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
     ktxGroups.forEach(g => { if (g.ktx) set.add(g.ktx); });
     ktxZones.forEach(z => { if (z.name && z.status !== 'archived') set.add(z.name); });
-    return Array.from(set).sort(naturalSortCompare);
-  }, [ktxGroups, ktxZones]);
+    return Array.from(set).filter(hubVisible).sort(naturalSortCompare);
+  }, [hubVisible,ktxGroups, ktxZones]);
 
   const dayOptions = useMemo(() => {
     if (!selectedKtx) return [];

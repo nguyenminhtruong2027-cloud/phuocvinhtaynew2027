@@ -1,4 +1,5 @@
 'use client';
+import {useHubView} from '@/lib/useHubView';
 import React, { useEffect, useMemo } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { Building2, Layers, ShieldCheck } from 'lucide-react';
@@ -38,9 +39,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     !isPublicPath &&
     !TECHNICIAN_ALLOWED_PATHS.some(p => pathname?.startsWith(p));
 
+  const hub=useHubView(currentUser?.id,currentUser?.role==='super_admin');
   const activeZones = useMemo(
-    () => ktxZones.filter(z => z.status !== 'archived'),
-    [ktxZones]
+    ()=>{const list=hub.options(ktxZones.map(z=>z.name),ktxZones).shown;return ktxZones.filter(z=>list.includes(z.name))},[hub,ktxZones]
   );
 
   const showConsolidatedStrip =
@@ -97,10 +98,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen lg:h-screen lg:overflow-hidden bg-architectural" suppressHydrationWarning>
+    <div className="pvt-workspace flex min-h-screen lg:h-screen lg:overflow-hidden bg-architectural" suppressHydrationWarning>
       <Sidebar />
       <div className="flex-1 min-w-0 flex flex-col lg:h-screen lg:overflow-hidden">
         <GlobalTopBar />
+        {hub.preview.length>0&&<aside className="px-4 py-2 text-sm bg-amber-100 text-amber-950 flex flex-wrap gap-3 justify-between items-center"><span>Xem thử ẩn {hub.preview.join(', ')} · Dữ liệu thật vẫn có thể ghi</span><button type="button" className="underline font-semibold" onClick={()=>hub.simulate([])}>Kết thúc xem thử</button></aside>}
         {showConsolidatedStrip && (
           <div
             aria-label="Chỉ báo chế độ hợp nhất đa khu KTX"

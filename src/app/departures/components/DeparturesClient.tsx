@@ -1,5 +1,6 @@
 'use client';
 
+import { returnIssue,type ReturnMode } from '@/lib/returnPlan';
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
@@ -57,6 +58,11 @@ export default function DeparturesClient() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [restoringIds, setRestoringIds] = useState<Set<string>>(new Set());
   const [bulkRestoring, setBulkRestoring] = useState(false);
+  const [review,setReview]=useState<DepartedWorkerRecord[]>([]);
+  const [returnMode,setReturnMode]=useState<ReturnMode>('new');
+  const [entryDate,setEntryDate]=useState(getVNDateString());
+  const startReview=(rows:DepartedWorkerRecord[])=>{setEntryDate(getVNDateString());setReturnMode('new');setReview(rows)};
+  const issue=review.length?returnIssue(review,activeWorkers,returnMode,entryDate,getVNDateString()):'';
   const [blacklistConflict, setBlacklistConflict] = useState<{
     targets: DepartedWorkerRecord[];
     matches: Array<{ record: DepartedWorkerRecord; reason: string }>;
@@ -171,6 +177,8 @@ export default function DeparturesClient() {
   const executeRestore = useCallback(
     async (targets: DepartedWorkerRecord[]) => {
       if (targets.length === 0) return;
+      const warning=returnIssue(targets,activeWorkers,returnMode,entryDate,getVNDateString());
+      if(warning){toast.error(warning);return;}
       const isBulk = targets.length > 1;
       if (isBulk) setBulkRestoring(true);
       setRestoringIds(prev => {
@@ -187,6 +195,8 @@ export default function DeparturesClient() {
         for (const rec of targets) {
           try {
             const workerPayload = buildRestoredWorker(rec);
+            workerPayload.ngayVaoKTX=returnMode==='new'?entryDate:rec.ngayVaoKTX;
+            workerPayload.ghiChu=[rec.note,returnMode==='new'?'[Tiếp nhận lại '+entryDate+']':'[Sửa thao tác rời KTX '+getVNDateString()+']'].filter(Boolean).join(' ');
             await addWorker(workerPayload);
             restoredRecordIds.push(rec.id);
             const reasonLabel = DEPARTURE_REASON_META[rec.reason]?.label || 'Rời KTX';
@@ -227,7 +237,7 @@ export default function DeparturesClient() {
         });
       }
     },
-    [addWorker, addLog, currentUser, refreshWorkers]
+    [addWorker, addLog, currentUser, refreshWorkers, activeWorkers,returnMode,entryDate]
   );
 
   const requestRestore = useCallback(
@@ -298,7 +308,7 @@ export default function DeparturesClient() {
               Điều chuyển · Nghỉ việc
             </h1>
             <p className="text-xs sm:text-sm text-mu mt-0.5">
-              Danh sách theo dõi công nhân đã điều chuyển, nghỉ việc hoặc chuyển ra ngoài ở (lưu {DEPARTURE_RETENTION_DAYS} ngày để khôi phục nhanh)
+              Danh sách theo dõi công nhân đã điều chuyển, nghỉ việc hoặc chuyển ra ngoài ở (lưu {DEPARTURE_RETENTION_DAYS} ngày để khôi phục nhanh). Khôi phục dùng lại hồ sơ cũ. Nếu công nhân quay lại, kiểm tra ngày vào và vị trí mới trước khi tiếp nhận.
             </p>
           </div>
         </div>
@@ -413,7 +423,7 @@ export default function DeparturesClient() {
               <button
                 type="button"
                 disabled={selectedTargets.length === 0 || bulkRestoring}
-                onClick={() => requestRestore(selectedTargets)}
+                onClick={() => startReview(selectedTargets)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:pointer-events-none text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {bulkRestoring ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
@@ -547,7 +557,7 @@ export default function DeparturesClient() {
                       <button
                         type="button"
                         disabled={isRestoring || bulkRestoring}
-                        onClick={() => requestRestore([rec])}
+                        onClick={() => startReview([rec])}
                         className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-bg hover:bg-act border border-bdr2 text-xs font-bold text-tx transition-colors disabled:opacity-50 cursor-pointer"
                       >
                         {isRestoring ? (
@@ -555,7 +565,7 @@ export default function DeparturesClient() {
                         ) : (
                           <RotateCcw size={14} className="text-pri2" />
                         )}
-                        <span>Khôi phục / Tái nhập KTX</span>
+                        <span>Khôi phục hồ sơ</span>
                       </button>
                     </div>
                   </div>
@@ -662,7 +672,7 @@ export default function DeparturesClient() {
                           <button
                             type="button"
                             disabled={isRestoring || bulkRestoring}
-                            onClick={() => requestRestore([rec])}
+                            onClick={() => startReview([rec])}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-bg hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors disabled:opacity-50 cursor-pointer"
                           >
                             {isRestoring ? (
@@ -683,7 +693,17 @@ export default function DeparturesClient() {
         )}
       </div>
 
-      {/* Blacklist Conflict Confirmation Modal */}
+      {review.length>0&&<div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+ <section role="dialog" aria-modal="true" aria-label="Xem trước tiếp nhận" className="bg-surf rounded-2xl p-5 w-full max-w-xl text-tx space-y-4 max-h-[90vh] overflow-auto">
+ <h2 className="text-lg font-bold">Xem trước · {review.length} hồ sơ</h2>
+ <div className="flex flex-wrap gap-2">{(['new','correction'] as const).map(m=><button key={m} type="button" aria-pressed={returnMode===m} className={'rounded-lg px-3 py-2 '+(returnMode===m?'bg-pri text-white':'border border-bdr')} onClick={()=>setReturnMode(m)}>{m==='new'?'Tiếp nhận lại':'Sửa thao tác nhầm'}</button>)}</div>
+ {returnMode==='new'?<label>Ngày vào đợt mới <input className="bg-act rounded p-2" type="date" max={getVNDateString()} value={entryDate} onChange={e=>setEntryDate(e.target.value)}/></label>:<p>Giữ ngày vào cũ. Hệ thống tạo lại hồ sơ với mã mới và giữ lịch sử đã lưu.</p>}
+ <p className="text-sm">Giữ vị trí phòng cũ để kiểm tra. Chưa xếp giường, cần kiểm tra lại tạm trú.</p>
+ <ul className="max-h-48 overflow-auto divide-y divide-bdr">{review.map(r=><li key={r.id} className="py-2">{r.hoVaTen} · {r.ktx} / {r.day} / {r.phongSo}<p className="text-sm">Vào {r.ngayVaoKTX||'—'} · Ra {r.departedDate||'—'} · Ngày vào dự kiến {returnMode==='new'?entryDate:r.ngayVaoKTX}</p></li>)}</ul>
+ {issue&&<p role="alert" className="text-dgr">{issue}</p>}
+ <div className="flex justify-between"><button type="button" autoFocus onClick={()=>setReview([])}>Hủy</button><button type="button" disabled={!!issue||bulkRestoring} className="bg-pri text-white rounded-lg px-3 py-2 disabled:opacity-40" onClick={()=>{setReview([]);requestRestore(review)}}>Xác nhận ghi {review.length} hồ sơ</button></div>
+ </section></div>}
+ {/* Blacklist Conflict Confirmation Modal */}
       {blacklistConflict && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop-scrim fade-in"

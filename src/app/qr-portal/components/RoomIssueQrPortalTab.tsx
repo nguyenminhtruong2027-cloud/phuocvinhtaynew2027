@@ -1,5 +1,7 @@
 'use client';
 
+import {useAuth as useHubAuth} from '@/context/AuthContext';
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -85,6 +87,8 @@ export default function RoomIssueQrPortalTab() {
     };
   }, []);
 
+  const {currentUser:viewer}=useHubAuth();
+  const {visible:hubVisible}=useHubFilter(viewer?.id,viewer?.role==='super_admin');
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
     ktxGroups.forEach(g => {
@@ -96,8 +100,8 @@ export default function RoomIssueQrPortalTab() {
     facilities.forEach(f => {
       if (f.ktx) set.add(f.ktx);
     });
-    return Array.from(set).sort(naturalSortCompare);
-  }, [ktxGroups, ktxZones, facilities]);
+    return Array.from(set).filter(hubVisible).sort(naturalSortCompare);
+  }, [hubVisible,ktxGroups, ktxZones, facilities]);
 
   useEffect(() => {
     if (!selectedKtx && ktxOptions.length > 0) setSelectedKtx(ktxOptions[0]);

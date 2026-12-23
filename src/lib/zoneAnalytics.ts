@@ -1,3 +1,4 @@
+import { inventory } from '@/lib/inventory';
 import type { Worker } from '@/data/workers';
 import type { FacilityItem } from '@/lib/facilityCapacity';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
@@ -106,6 +107,7 @@ export interface BuildZoneAnalyticsInput {
   zones: KtxZoneRecord[];
   overdueWorkerIds?: Set<string>;
   allowedKtxKeys?: Set<string> | null;
+  visible?:(name:string)=>boolean;
 }
 
 export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
@@ -129,7 +131,7 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
   const ktxDisplayMap = new Map<string, string>();
   const registerKtx = (raw?: string | null) => {
     const clean = (raw || '').trim();
-    if (!clean) return;
+    if (!clean || (input.visible&&!input.visible(clean))) return;
     const key = normKtxText(clean);
     if (!key) return;
     if (allowedKtxKeys && allowedKtxKeys.size > 0 && !allowedKtxKeys.has(key)) return;
@@ -238,15 +240,11 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
       ticketCatMap.set(t.category || 'other', (ticketCatMap.get(t.category || 'other') || 0) + 1);
     }
 
-    for (const f of zFacs) {
+    functionalRooms = zFacs.filter(f=>f.room_type==='functional').length;
+    for (const f of inventory(zFacs).rows) {
       const day = (f.day || '').trim();
       if (day) blockSet.add(day);
-      const isFunc = f.room_type === 'functional';
-      if (isFunc) {
-        functionalRooms += 1;
-        continue;
-      }
-      if (f.is_visible === false) continue;
+
 
       accommodationRooms += 1;
       const cap = Math.max(0, Number(f.giuong || 0));

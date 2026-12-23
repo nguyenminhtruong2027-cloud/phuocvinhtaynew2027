@@ -1,4 +1,7 @@
 'use client';
+import {StayBadge} from '@/components/StayActions'
+import StayHistory from '@/components/StayHistory'
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { Worker, calcSoNgay, compareKtxNames, removeAccents } from '@/data/workers';
@@ -14,7 +17,7 @@ import { parseVNDateSafe } from '@/lib/vnDate';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
 import { createClient } from '@/lib/supabase/client';
 import {
-  fetchRoomAllocationConstraints,
+  validateTargets, fetchRoomAllocationConstraints,
   RoomAssignmentCandidate,
   suggestOptimalRooms,
 } from '@/lib/smartRoomAssign';
@@ -55,7 +58,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   const [showScanner, setShowScanner] = useState(false);
   const [scanSuccess, setScanSuccess] = useState(false);
   const [addressAutoTrigger, setAddressAutoTrigger] = useState(0);
-  const [confirmDuplicateCccd, setConfirmDuplicateCccd] = useState(false);
+
   const [confirmGenderMismatch, setConfirmGenderMismatch] = useState(false);
   const [blacklistRecords, setBlacklistRecords] = useState<BlacklistRecord[]>([]);
   const [confirmBlacklistOverride, setConfirmBlacklistOverride] = useState(false);
@@ -87,11 +90,12 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     return Array.from(set).sort(compareDayNames);
   }, [ktxGroups, allWorkers]);
 
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const rawKtxList = useMemo(() => {
     const set = new Set<string>(ktxNames);
     allWorkers.forEach(w => { if (w.ktx) set.add(w.ktx); });
-    return Array.from(set).sort(compareKtxNames);
-  }, [ktxNames, allWorkers]);
+    return Array.from(set).filter(hubVisible).sort(compareKtxNames);
+  }, [ktxNames, allWorkers,hubVisible]);
 
   const staffAssignedPairs = useMemo(
     () => extractAssignedBlockPairs(assignedBlocks, rawKtxList),
@@ -114,9 +118,9 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
         set.add(w.ktx);
       }
     });
-    const list = Array.from(set).sort(compareKtxNames);
+    const list = Array.from(set).filter(hubVisible).sort(compareKtxNames);
     return list.length > 0 ? list : rawKtxList;
-  }, [isAdmin, rawKtxList, staffAssignedPairs, ktxGroups, allWorkers, canWriteBlock]);
+  }, [isAdmin, rawKtxList, staffAssignedPairs, ktxGroups, allWorkers, canWriteBlock,hubVisible]);
 
   const platoonList = [...new Set(allWorkers.map(w => w.tieuDoan).filter(Boolean))].sort();
 
@@ -524,7 +528,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
   }, [isEdit, blacklistRecords, watchedCccd, watchedMaNV]);
 
   useEffect(() => {
-    setConfirmDuplicateCccd(false);
+
     setConfirmBlacklistOverride(false);
   }, [watchedCccd, watchedMaNV]);
 
@@ -724,7 +728,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     if (reservedBedConflict) {
       return `Giường ${normalizeBedLabel(watchedGiuong)} đang giữ chỗ cho đoàn "${reservedBedConflict.group_name}" (dự kiến ${reservedBedConflict.expected_date})`;
     }
-    if (hasActiveCccdDup && !confirmDuplicateCccd) return 'Cần tick xác nhận trùng CCCD trước khi lưu';
+    if (hasActiveCccdDup) return 'CCCD đã có hồ sơ đang ở. Hãy kiểm tra hồ sơ hiện có.';
     if (roomGenderWarning && !confirmGenderMismatch) return 'Cần tick xác nhận khác giới tính phòng trước khi lưu';
     return null;
   }, [
@@ -747,7 +751,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     reservedBedConflict,
     watchedGiuong,
     hasActiveCccdDup,
-    confirmDuplicateCccd,
+
     roomGenderWarning,
     confirmGenderMismatch,
   ]);
@@ -798,6 +802,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
     setSaving(true);
     try {
       const normalizedKtx = normalizeKtxLabel(data.ktx || '');
+      if(!hubVisible(normalizedKtx)&&(!worker||worker.ktx!==normalizedKtx)){toast.error('Khu đang ngừng tiếp nhận');return;}
       const normalizedDay = normalizeDayLabel(data.day || '');
       const hasCheckoutDate = Boolean((data.ngayRaKTX || '').trim());
       const saved: Worker = {
@@ -805,11 +810,29 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
         ktx: normalizedKtx,
         day: normalizedDay,
         giuong: hasCheckoutDate ? '' : (data.giuong || ''),
+        updatedAt:worker?.updatedAt,
         id: worker?.id ?? `new-${Date.now()}`,
         stt: worker?.stt ?? 0,
         khoaTraCuu: `${normalizedKtx}|${normalizedDay}|${data.phongSo || ''}`,
         avatar: data.avatar !== undefined ? data.avatar : worker?.avatar,
       };
+      const changed = !worker || worker.ktx!==saved.ktx || worker.day!==saved.day || worker.phongSo!==saved.phongSo || worker.giuong!==saved.giuong;
+      if(changed && saved.phongSo && saved.giuong && !hasCheckoutDate){
+        try{
+          validateTargets([{workerId:saved.id,ktx:saved.ktx,day:saved.day,room:saved.phongSo,bed:saved.giuong}],await fetchRoomAllocationConstraints());
+        }catch(error){
+          toast.error(error instanceof Error?error.message:'Không xác minh được vị trí.');
+          return;
+        }
+      }
+      if(worker){
+        const fields={hoVaTen:'Họ tên',maNV:'Mã nhân viên',cccd:'CCCD',donVi:'Đơn vị',ktx:'Khu',day:'Dãy',phongSo:'Phòng',giuong:'Giường',ngayRaKTX:'Ngày ra'}
+        const lines=(Object.keys(fields) as (keyof typeof fields)[]).filter(k=>(worker[k]||'')!==(saved[k]||'')).map(k=>{
+          const display=(v?:string)=>k==='cccd'&&v?'••••'+v.slice(-4):v||'—'
+          return fields[k]+': '+display(worker[k])+' → '+display(saved[k])
+        })
+        if(lines.length&&!window.confirm('Xác nhận cập nhật '+worker.hoVaTen+'?\n'+lines.join('\n')))return
+      }
       const result = await onSave(saved);
       if (!isEdit && result !== false) clearWorkerDraft();
     } finally {
@@ -865,6 +888,8 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                 </div>
               )}
 
+              {worker?.id&&isAdmin&&<StayBadge key={'qr-'+worker.id} id={worker.id}/>}
+              {worker?.id&&isAdmin&&<StayHistory kind="worker" id={worker.id} key={worker.id}/>}
               {/* Thông tin cá nhân */}
               <div>
                 <div className="flex items-center justify-between mb-3 pb-1 border-b border-border">
@@ -928,17 +953,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                         </div>
                       ))}
                     </div>
-                    {hasActiveCccdDup && (
-                      <label className="flex items-center gap-2 pt-1.5 border-t border-wn/30 cursor-pointer select-none text-tx font-medium">
-                        <input
-                          type="checkbox"
-                          checked={confirmDuplicateCccd}
-                          onChange={e => setConfirmDuplicateCccd(e.target.checked)}
-                          className="w-4 h-4 accent-amber-500 rounded cursor-pointer"
-                        />
-                        <span>Xác nhận đây không phải hồ sơ trùng và vẫn muốn lưu CCCD này</span>
-                      </label>
-                    )}
+                    {hasActiveCccdDup && <p className="text-dgr">Không tạo hồ sơ trùng. Kiểm tra hồ sơ đang ở hoặc điều chuyển.</p>}
                   </div>
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

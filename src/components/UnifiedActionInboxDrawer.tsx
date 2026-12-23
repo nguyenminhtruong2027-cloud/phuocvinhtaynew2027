@@ -638,6 +638,10 @@ export default function UnifiedActionInboxDrawer() {
                 </section>
               )}
 
+              {showReview&&!isTechnician&&<div className="grid grid-cols-2 gap-2 text-xs">
+                <button type="button" className="p-3 bg-surf border border-bdr rounded-xl text-lnk font-semibold" onClick={()=>go('/bed-management?dispatchReview=1')}>Đối soát giường và giữ chỗ</button>
+                <button type="button" className="p-3 bg-surf border border-bdr rounded-xl text-lnk font-semibold" onClick={()=>go('/qr-portal?tab=bed_inspect')}>Kiểm kê bằng QR</button>
+              </div>}
               {/* ── TIER 3: CẦN RÀ SOÁT ── */}
               {showReview && reviewCount > 0 && (
                 <section className="space-y-2">

@@ -907,11 +907,15 @@ export async function deleteWorkersAtomic(
     };
   }
 
+  const confirmed=Array.isArray(res.deleted_ids)?res.deleted_ids.map(String):[]
+  const returned=new Set(confirmed)
+  if(res.deleted_count!==cleanIds.length||confirmed.length!==cleanIds.length||cleanIds.some(id=>!returned.has(id)))
+    return {ok:false,rpcMissing:false,error:'Máy chủ chưa xác nhận đủ hồ sơ. Hãy tải lại và đối soát.'}
   return {
     ok: true,
     rpcMissing: false,
-    deletedCount: res.deleted_count ?? cleanIds.length,
-    deletedIds: Array.isArray(res.deleted_ids) ? res.deleted_ids.map(String) : cleanIds,
+    deletedCount: res.deleted_count,
+    deletedIds: confirmed,
     releasedBeds: res.released_beds ?? 0,
   };
 }

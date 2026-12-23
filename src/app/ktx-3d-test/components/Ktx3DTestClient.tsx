@@ -1,5 +1,7 @@
 'use client';
 
+import {liveHubOrAll} from '@/lib/hubPolicy';
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -700,6 +702,13 @@ export default function Ktx3DTestClient() {
   }, [refreshing, roomGenderMap, refreshWorkers]);
 
   // Build hierarchical KTX -> Building -> Room model + Functional Areas + Unit/Platoon catalogs from real data
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
+  useEffect(() => {
+    if (liveHubOrAll(selectedKtxFilter, hubVisible) !== selectedKtxFilter) {
+      setSelectedKtxFilter(selectedKtxScope !== 'all' && hubVisible(selectedKtxScope) ? selectedKtxScope : 'all');
+    }
+  }, [selectedKtxFilter, selectedKtxScope, hubVisible]);
+
   const { allKtxNodes, allRoomsFlat, roomByKeyMap, xrayOptions } = useMemo(() => {
     const facilityByKey = new Map<string, FacilityItem>();
     const functionalAreasByKtx = new Map<string, FunctionalAreaNode[]>();
@@ -739,6 +748,7 @@ export default function Ktx3DTestClient() {
     };
 
     (facilities || []).forEach((f, idx) => {
+      if (!hubVisible(f.ktx)) return;
       if (isStandaloneFunctionalFacility(f)) {
         if (f.is_visible === false) return;
         const k = (f.ktx || '').trim();
@@ -769,6 +779,7 @@ export default function Ktx3DTestClient() {
     });
 
     (workers || []).forEach(w => {
+      if (!hubVisible(w.ktx)) return;
       const fullKey = ensureRoomSlot(w.ktx || '', w.day || '', w.phongSo || '');
       if (!fullKey) return;
       let list = roomWorkersMap.get(fullKey);
@@ -1042,12 +1053,13 @@ export default function Ktx3DTestClient() {
       roomByKeyMap: byKey,
       xrayOptions: { platoons: platoonOptions, units: unitOptions },
     };
-  }, [facilities, workers, capacities, roomGenderMap, customLabels, roomOrderMap, maintenanceBedsByRoom, activeTicketsByRoom, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]);
+  }, [hubVisible, facilities, workers, capacities, roomGenderMap, customLabels, roomOrderMap, maintenanceBedsByRoom, activeTicketsByRoom, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock]);
 
   const visibleKtxNodes = useMemo(() => {
     if (selectedKtxFilter === 'all') return allKtxNodes;
     return allKtxNodes.filter(n => n.ktx === selectedKtxFilter);
   }, [allKtxNodes, selectedKtxFilter]);
+
 
   const ktxSwitcherOptions = useMemo(() => {
     const names = new Set<string>();
@@ -1055,13 +1067,12 @@ export default function Ktx3DTestClient() {
     ktxZones.forEach(z => {
       if (z.name && z.status !== 'archived') names.add(z.name);
     });
-    return Array.from(names).sort(compareKtxNames);
-  }, [allKtxNodes, ktxZones]);
+    return Array.from(names).filter(hubVisible).sort(compareKtxNames);
+  }, [allKtxNodes, ktxZones,hubVisible]);
 
   const visibleRoomsFlat = useMemo(() => {
-    if (selectedKtxFilter === 'all') return allRoomsFlat;
-    return allRoomsFlat.filter(r => r.ktx === selectedKtxFilter);
-  }, [allRoomsFlat, selectedKtxFilter]);
+    return allRoomsFlat.filter(r => hubVisible(r.ktx)&&(selectedKtxFilter === 'all'||r.ktx === selectedKtxFilter));
+  }, [allRoomsFlat, selectedKtxFilter,hubVisible]);
 
   const maxVisibleFloors = useMemo(() => {
     let maxFloor = 1;
@@ -2619,7 +2630,7 @@ export default function Ktx3DTestClient() {
     setRoomLabelPanelOpen(false);
     setRoomLabelDraft(activeRoom?.customName || '');
     setRoomRowLabelDraft(
-      activeRoom
+      activeRoom?.ktx && activeRoom?.day
         ? customLabels.buildings[makeBuildingLabelKey(activeRoom.ktx, activeRoom.day)] || ''
         : ''
     );

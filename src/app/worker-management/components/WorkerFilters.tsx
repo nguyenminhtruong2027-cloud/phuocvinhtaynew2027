@@ -248,6 +248,7 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
   const toTruongList = useMemo(() => getUniqueToTruongList(workers), [workers]);
 
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  useEffect(()=>{try{setMobileFiltersOpen(sessionStorage.getItem('ktx-filter-open')==='true')}catch{}},[]);
 
   const activeAdvancedFilterCount = [
     filters.ktx,
@@ -307,8 +308,8 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
 
           <button
             type="button"
-            onClick={() => setMobileFiltersOpen(prev => !prev)}
-            className={`md:hidden shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            aria-expanded={mobileFiltersOpen} onClick={() => setMobileFiltersOpen(prev => {try{sessionStorage.setItem('ktx-filter-open',String(!prev))}catch{}return !prev})}
+            className={`shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
               mobileFiltersOpen || activeAdvancedFilterCount > 0
                 ? 'bg-bdg text-lnk border-pri2/50'
                 : 'bg-act text-tx border-bdr hover:bg-act/80'
@@ -391,10 +392,10 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
         </div>
       </div>
 
-      {/* ── Multi-attribute Filter Grid (Collapsible on mobile, always expanded on md+) ── */}
+      {/* ── Bộ lọc mở rộng trên mọi thiết bị ── */}
       <div
         className={`${
-          mobileFiltersOpen ? 'grid' : 'hidden md:grid'
+          mobileFiltersOpen ? 'grid' : 'hidden'
         } grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-8 gap-2.5 sm:gap-3 items-end pt-2 border-t border-bdr3`}
       >
         {/* KTX */}

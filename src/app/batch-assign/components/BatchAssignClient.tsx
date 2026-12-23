@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -43,7 +44,7 @@ import {
 } from '@/lib/roomGender';
 import {
   BatchAssignmentPlanItem,
-  fetchRoomAllocationConstraints,
+  applyPlacementBatch, fetchRoomAllocationConstraints,
   formatBatchPlanForZalo,
   hasFacilityIssueNote,
   planBatchSmartAssignments,
@@ -202,15 +203,17 @@ export default function BatchAssignClient({
   }, [loadMetadata]);
 
   // Writable accommodation facilities scoped to RBAC
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const writableFacilities = useMemo(() => {
     return facilities.filter(f => {
+      if(!hubVisible(f.ktx))return false;
       if ((f.room_type || 'accommodation') !== 'accommodation') return false;
       if (f.is_visible === false) return false;
       if (!f.ktx?.trim() || !f.day?.trim() || !f.phong_khu_vuc?.trim()) return false;
       if (!isAdmin && !canWriteBlock(f.day, f.ktx)) return false;
       return Number(f.giuong || 0) > 0;
     });
-  }, [facilities, isAdmin, canWriteBlock]);
+  }, [facilities, isAdmin, canWriteBlock,hubVisible]);
 
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
@@ -624,7 +627,6 @@ export default function BatchAssignClient({
   const handleCommitBatch = async () => {
     if (committing || assignedItems.length === 0) return;
     setCommitting(true);
-    const supabase = createClient();
     const workerById = new Map(workers.map(w => [w.id, w]));
 
     // Snapshot previous positions for 1-click Undo
@@ -642,71 +644,11 @@ export default function BatchAssignClient({
     });
 
     let successCount = 0;
-    let failCount = 0;
+
 
     try {
       setCommitProgress(`Đang đồng bộ ${assignedItems.length} công nhân...`);
-      const rpcPayload = assignedItems.map(item => ({
-        worker_id: item.workerId,
-        ktx: item.assigned!.ktx,
-        day: item.assigned!.day,
-        phong_so: item.assigned!.room,
-        giuong: item.assigned!.bed,
-      }));
-
-      const { data: rpcRes, error: rpcErr } = await supabase.rpc('batch_assign_workers_atomic', {
-        p_assignments: rpcPayload,
-      });
-
-      const isMissingRpc =
-        rpcErr &&
-        (rpcErr.code === 'PGRST202' ||
-          rpcErr.code === '42883' ||
-          String(rpcErr.message || '').toLowerCase().includes('could not find the function'));
-
-      if (!rpcErr && rpcRes && typeof rpcRes === 'object' && (rpcRes as { ok?: boolean }).ok) {
-        successCount = Number((rpcRes as { assigned_count?: number }).assigned_count ?? assignedItems.length);
-      } else if (!isMissingRpc && rpcErr) {
-        toast.error(rpcErr.message || 'Xếp phòng hàng loạt bị hủy để bảo toàn dữ liệu.');
-        return;
-      } else {
-        for (let i = 0; i < assignedItems.length; i++) {
-          const item = assignedItems[i];
-          const a = item.assigned!;
-          const prevWorker = workerById.get(item.workerId);
-          setCommitProgress(`Đang đồng bộ ${i + 1}/${assignedItems.length} giường...`);
-
-          const { error } = await supabase
-            .from('workers')
-            .update({
-              ktx: a.ktx,
-              day: a.day,
-              phong_so: a.room,
-              giuong: a.bed,
-              khoa_tra_cuu: `${a.ktx}|${a.day}|${a.room}`,
-            })
-            .eq('id', item.workerId);
-
-          if (error) {
-            failCount++;
-            console.warn('[batch-assign] worker update failed:', item.workerName, error.message);
-            continue;
-          }
-
-          const nextWorkerPayload: Worker = {
-            ...(prevWorker || ({} as Worker)),
-            id: item.workerId,
-            maNV: prevWorker?.maNV || item.maNV || '',
-            hoVaTen: item.workerName,
-            ktx: a.ktx,
-            day: a.day,
-            phongSo: a.room,
-            giuong: a.bed,
-          };
-          await syncBedForWorkerSave(supabase, prevWorker, nextWorkerPayload);
-          successCount++;
-        }
-      }
+      successCount = await applyPlacementBatch(assignedItems.map(item=>({workerId:item.workerId,...item.assigned!})));
 
       if (successCount > 0) {
         const actor = currentUser?.name || currentUser?.email || 'Quản trị viên';
@@ -732,12 +674,8 @@ export default function BatchAssignClient({
         setDirectRooms([]);
       }
 
-      if (failCount === 0) {
-        toast.success(`Đã xếp phòng & đồng bộ giường thành công cho ${successCount} công nhân`);
-      } else {
-        toast.warning(`Hoàn tất ${successCount} công nhân, lỗi ${failCount} trường hợp`);
-      }
-    } finally {
+      toast.success(`Đã xếp phòng & đồng bộ giường thành công cho ${successCount} công nhân`);
+    } catch(err) { toast.error(err instanceof Error ? err.message : 'Chưa xác nhận xếp phòng'); } finally {
       setCommitting(false);
       setCommitProgress('');
     }

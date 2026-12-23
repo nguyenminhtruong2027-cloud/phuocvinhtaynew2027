@@ -346,23 +346,7 @@ export async function acknowledgeShiftHandover(
 ): Promise<{ record: ShiftHandoverLog | null; savedRemote: boolean }> {
   const nowIso = new Date().toISOString();
   const local = loadLocalShiftHandovers();
-  let updatedLocal: ShiftHandoverLog | null = null;
-
-  const nextLocal = local.map(item => {
-    if (item.id !== id) return item;
-    updatedLocal = {
-      ...item,
-      status: 'acknowledged',
-      handover_to_id: receiver.id ?? item.handover_to_id,
-      handover_to_name: receiver.name,
-      ack_notes: receiver.ackNotes?.trim() || item.ack_notes || null,
-      acknowledged_at: nowIso,
-      updated_at: nowIso,
-    };
-    return updatedLocal;
-  });
   invalidateShiftHandoversCache();
-  saveLocalShiftHandovers(nextLocal);
 
   try {
     const supabase = createClient();
@@ -377,30 +361,30 @@ export async function acknowledgeShiftHandover(
         updated_at: nowIso,
       })
       .eq('id', id)
+      .eq('status','pending_ack')
       .select(SHIFT_HANDOVER_COLUMNS)
       .single();
 
     if (error || !data) {
-      return { record: updatedLocal, savedRemote: false };
+      return { record: null, savedRemote: false };
     }
 
     const remoteRec = normalizeDbRow(data as Record<string, unknown>);
-    saveLocalShiftHandovers(nextLocal.map(x => (x.id === id ? remoteRec : x)));
+    saveLocalShiftHandovers([remoteRec,...local.filter(x=>x.id!==id)]);
     return { record: remoteRec, savedRemote: true };
   } catch {
-    return { record: updatedLocal, savedRemote: false };
+    return { record: null, savedRemote: false };
   }
 }
 
 export async function deleteShiftHandover(id: string): Promise<{ deletedRemote: boolean }> {
   invalidateShiftHandoversCache();
   const nextLocal = loadLocalShiftHandovers().filter(x => x.id !== id);
-  saveLocalShiftHandovers(nextLocal);
-
   try {
-    const supabase = createClient();
-    const { error } = await supabase.from('shift_handover_logs').delete().eq('id', id);
-    return { deletedRemote: !error };
+    const {data,error} = await createClient().from('shift_handover_logs').delete().eq('id',id).select('id').single();
+    if(error || data?.id !== id) return {deletedRemote:false};
+    saveLocalShiftHandovers(nextLocal);
+    return {deletedRemote:true};
   } catch {
     return { deletedRemote: false };
   }

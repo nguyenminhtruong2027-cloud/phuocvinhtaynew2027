@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -96,6 +97,7 @@ type WorkerInlinePanel = 'none' | 'move' | 'address' | 'checkout';
 export default function GlobalInspectorDrawer() {
   const router = useRouter();
   const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const { addLog } = useAudit();
   const { workers, workerIndex, updateWorker, deleteWorker, updateTamTruStatus } = useWorkers();
   const { activeTickets, allActiveTickets, policy, selectedKtxScope, refreshOperations } = useOperations();
@@ -322,12 +324,12 @@ export default function GlobalInspectorDrawer() {
     }
 
     return {
-      ktxList: Array.from(ktxSet).sort(compareKtxNames),
+      ktxList: Array.from(ktxSet).filter(hubVisible).sort(compareKtxNames),
       getDays: (k: string) => Array.from(daysByKtx.get(k) || []).sort(naturalSortCompare),
       getRooms: (k: string, d: string) =>
         Array.from(roomsByKtxDay.get(`${k}||${d}`) || []).sort(naturalSortCompare),
     };
-  }, [ktxZones, facilities, workers]);
+  }, [hubVisible,ktxZones, facilities, workers]);
 
   // Fetch live bed availability when moving a worker
   useEffect(() => {

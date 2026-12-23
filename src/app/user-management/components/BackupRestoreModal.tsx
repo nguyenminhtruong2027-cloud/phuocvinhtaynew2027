@@ -79,6 +79,7 @@ export default function BackupRestoreModal({ onClose, onRestoreComplete }: Props
   };
 
   const toggleTable = (key: string) => {
+    setConfirmOverwrite(false);
     setSelectedTables(prev => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -93,6 +94,7 @@ export default function BackupRestoreModal({ onClose, onRestoreComplete }: Props
       .reduce((sum, d) => sum + (mode === 'missing_only' ? d.missingCount : d.backupCount), 0);
   }, [diffs, selectedTables, mode]);
 
+  const missingTotal=diffs.filter(d=>selectedTables.has(d.key)&&d.available).reduce((sum,d)=>sum+d.missingCount,0);
   const handleRunRestore = async () => {
     if (!snapshot || selectedTables.size === 0 || totalToRestore === 0) return;
     if (mode === 'upsert' && !confirmOverwrite) {
@@ -336,7 +338,8 @@ export default function BackupRestoreModal({ onClose, onRestoreComplete }: Props
                 })}
               </div>
 
-              {mode === 'upsert' && (
+              <div className="rounded-xl border border-bdr bg-act p-3 text-sm" aria-live="polite"><b>Dự kiến khôi phục {totalToRestore} dòng</b><p>{missingTotal} dòng còn thiếu · {Math.max(0,totalToRestore-missingTotal)} dòng có thể ghi đè</p><p>Kiểm tra phạm vi và bản sao lưu hiện tại trước khi xác nhận.</p></div>
+ {mode === 'upsert' && (
                 <label className="flex items-start gap-2.5 p-3 rounded-xl tint-wn border border-wn/40 text-xs text-tx cursor-pointer">
                   <input
                     type="checkbox"

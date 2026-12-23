@@ -1,5 +1,7 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
+import dynamic from 'next/dynamic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ClipboardCheck,
@@ -122,6 +124,7 @@ function normalizeDatePrefix(raw?: string | null): string {
 }
 
 export default function ShiftHandoverClient() {
+  const [draftOpen,setDraftOpen]=useState(false);
   const { currentUser, isAdmin, isTechnician } = useAuth();
   const { workers } = useWorkers();
   const { addLog } = useAudit();
@@ -183,6 +186,9 @@ export default function ShiftHandoverClient() {
     buildDefaultHandoverChecklist()
   );
   const [handoverNotes, setHandoverNotes] = useState('');
+  const [taskText,setTaskText]=useState('');
+  const [taskOwner,setTaskOwner]=useState('');
+  const [taskDue,setTaskDue]=useState('');
   const [pendingTasks, setPendingTasks] = useState('');
   const [incidentsSummary, setIncidentsSummary] = useState('');
   const [receiverId, setReceiverId] = useState<string>('');
@@ -320,6 +326,7 @@ export default function ShiftHandoverClient() {
   }, [loadGateSummary, isTechnician]);
 
   // Distinct KTX scope choices
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
     for (const f of facilities) {
@@ -328,14 +335,14 @@ export default function ShiftHandoverClient() {
     for (const w of workers) {
       if (w.ktx?.trim()) set.add(w.ktx.trim());
     }
-    return ['Tất cả KTX', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'))];
-  }, [facilities, workers]);
+    return ['Tất cả KTX', ...Array.from(set).filter(hubVisible).sort((a, b) => a.localeCompare(b, 'vi'))];
+  }, [facilities, workers,hubVisible]);
 
   // Live operational metrics filtered by selected KTX scope
   const liveSnapshot: ShiftSnapshotMetrics = useMemo(() => {
     const scopeAll = ktxScope === 'Tất cả KTX';
     const matchKtx = (val?: string | null) =>
-      scopeAll || (val || '').trim().toLowerCase() === ktxScope.trim().toLowerCase();
+      hubVisible(val) && (scopeAll || (val || '').trim().toLowerCase() === ktxScope.trim().toLowerCase());
 
     const activeWorkers = workers.filter(w => isActiveResident(w) && matchKtx(w.ktx));
     const totalWorkers = activeWorkers.length;
@@ -388,7 +395,7 @@ export default function ShiftHandoverClient() {
       unassignedBedCount,
       capturedAt: new Date().toISOString(),
     };
-  }, [ktxScope, workers, facilities, pendingQrRows, activeTickets, todayVN, todayFluctuation]);
+  }, [hubVisible, ktxScope, workers, facilities, pendingQrRows, activeTickets, todayVN, todayFluctuation]);
 
   const pendingAckLogs = useMemo(
     () => logs.filter(l => l.status === 'pending_ack'),
@@ -470,6 +477,10 @@ export default function ShiftHandoverClient() {
   const handleCreateHandover = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if(taskText.trim()||taskOwner.trim()||taskDue){
+      showToast('wn','Hãy thêm đầu việc vào bàn giao hoặc xóa phần đang nhập trước khi gửi.');
+      return;
+    }
     setSubmitting(true);
     try {
       const selectedStaff = staffOptions.find(s => s.id === receiverId);
@@ -493,6 +504,10 @@ export default function ShiftHandoverClient() {
       });
 
       if (missing) setIsTableMissing(true);
+      if (!savedRemote) {
+        showToast('wn','Chỉ lưu trên thiết bị. Đã giữ bản nháp, hãy kiểm tra lịch sử máy chủ trước khi gửi lại.');
+        return;
+      }
       clearHandoverDraft();
       setHandoverNotes('');
       setPendingTasks('');
@@ -507,12 +522,7 @@ export default function ShiftHandoverClient() {
         `Bàn giao ca ${record.shift_date} · ${getShiftLabel(record.shift_type)} (${record.ktx_scope}): ${record.snapshot_metrics.totalWorkers}/${record.snapshot_metrics.totalCapacity} chỗ, ${record.snapshot_metrics.openMaintenanceTickets} sự cố mở${finalReceiverName ? `, gửi ${finalReceiverName}` : ''}`
       );
 
-      showToast(
-        savedRemote ? 'ok' : 'wn',
-        savedRemote
-          ? 'Đã lưu biên bản giao ca lên hệ thống và chuyển chờ ca sau ký nhận.'
-          : 'Đã lưu biên bản giao ca trên thiết bị này (chưa chạy SQL đồng bộ Supabase).'
-      );
+      showToast('ok','Đã lưu biên bản giao ca lên hệ thống và chuyển chờ ca sau ký nhận.');
     } finally {
       setSubmitting(false);
     }
@@ -523,11 +533,15 @@ export default function ShiftHandoverClient() {
     const signer = ackName.trim() || currentUser?.name || currentUser?.email || 'Cán bộ nhận ca';
     setAcknowledging(true);
     try {
-      const { record } = await acknowledgeShiftHandover(log.id, {
+      const { record, savedRemote } = await acknowledgeShiftHandover(log.id, {
         id: currentUser?.id ?? null,
         name: signer,
         ackNotes: ackNotes.trim(),
       });
+      if (!savedRemote || !record) {
+        showToast('wn', 'Máy chủ chưa xác nhận nhận ca. Giữ nguyên biên bản, kiểm tra mạng và thử lại.');
+        return;
+      }
       if (record) {
         setLogs(prev => prev.map(x => (x.id === log.id ? record : x)));
         setAckNotes('');
@@ -544,7 +558,11 @@ export default function ShiftHandoverClient() {
   };
 
   const handleDeleteLog = async (log: ShiftHandoverLog) => {
-    await deleteShiftHandover(log.id);
+    const {deletedRemote} = await deleteShiftHandover(log.id);
+    if (!deletedRemote) {
+      showToast('wn','Chưa xác nhận được việc xóa. Biên bản vẫn được giữ trên máy.');
+      return;
+    }
     setLogs(prev => {
       const remaining = prev.filter(x => x.id !== log.id);
       setSelectedId(remaining[0]?.id ?? null);
@@ -726,7 +744,8 @@ export default function ShiftHandoverClient() {
         </div>
       </div>
 
-      {/* Inline Toast */}
+      <button className="text-sm text-pri font-bold py-2" aria-expanded={draftOpen} onClick={()=>setDraftOpen(v=>!v)}>{draftOpen?'Đóng':'Mở'} sổ nháp giao ca · Tài sản · Điện nước</button>
+      {draftOpen&&<ShiftPlan/>}
       {toast && (
         <div
           className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border text-xs font-semibold ${
@@ -1078,6 +1097,22 @@ export default function ShiftHandoverClient() {
                         </button>
                       )}
                     </div>
+                  </div>
+                  <div className="mb-2 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                    <input className="rounded-lg bg-page border border-bdr p-2" aria-label="Đầu việc" placeholder="Đầu việc" maxLength={220} value={taskText} onChange={e=>setTaskText(e.target.value)}/>
+                    <input className="rounded-lg bg-page border border-bdr p-2" aria-label="Người phụ trách" placeholder="Người phụ trách" maxLength={80} value={taskOwner} onChange={e=>setTaskOwner(e.target.value)}/>
+                    <input className="rounded-lg bg-page border border-bdr p-2" aria-label="Hạn xử lý" type="datetime-local" value={taskDue} onChange={e=>setTaskDue(e.target.value)}/>
+                    <button type="button" className="rounded-lg bg-pri p-2 text-primary-foreground disabled:opacity-50" disabled={!taskText.trim()||!taskOwner.trim()||!taskDue} onClick={()=>{
+                      appendPendingTaskSnippet('[ ] '+taskText.trim()+' · '+taskOwner.trim()+' · '+taskDue.replace('T',' '));
+                      setTaskText('');setTaskOwner('');setTaskDue('');
+                    }}>Thêm vào bàn giao</button>
+                    <button type="button" className="text-left text-pri2 font-bold" onClick={()=>{
+                      const prev=logs.filter(l=>l.ktx_scope===ktxScope).sort((a,b)=>b.created_at.localeCompare(a.created_at))[0];
+                      const lines=prev?.pending_tasks.split('\n').filter(line=>line.startsWith('- [ ] '))||[];
+                      if(!lines.length) showToast('wn','Không có việc đánh dấu [ ] ở biên bản gần nhất cùng phạm vi.');
+                      lines.forEach(line=>appendPendingTaskSnippet(line.slice(2)));
+                    }}>Lấy việc [ ] từ ca trước</button>
+                    <p className="text-mu">Đổi [ ] thành [x] khi đã xử lý để ngừng chuyển tiếp.</p>
                   </div>
                   <textarea
                     rows={3}
@@ -1567,3 +1602,5 @@ export default function ShiftHandoverClient() {
     </div>
   );
 }
+
+const ShiftPlan=dynamic(()=>import('@/app/components/ShiftPlan'));

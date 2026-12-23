@@ -3,7 +3,7 @@ import { FacilityItem, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facil
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { getRoomGenderInfo, normalizeGender } from '@/lib/roomGender';
 import { createClient } from '@/lib/supabase/client';
-import { fetchRoomLocks } from '@/lib/roomLocks';
+import { readPages } from './verifiedPages';
 
 export const FACILITY_ISSUE_REGEX = /hỏng|hư|sửa|bảo trì|lỗi|thay|kém|yếu|chập/i;
 
@@ -60,7 +60,7 @@ export interface RoomAllocationConstraints {
  * Fetches live room locks, maintenance beds, and active bed reservations in parallel
  * so Smart Room Assignment, Batch Assignment, QR Approval, and Room Consolidation never collide.
  */
-export async function fetchRoomAllocationConstraints(): Promise<RoomAllocationConstraints> {
+export async function fetchRoomAllocationConstraints(confirmedReservationId?:string): Promise<RoomAllocationConstraints> {
   const lockedRoomKeys = new Set<string>();
   const blockedBedsByRoom = new Map<string, Set<string>>();
 
@@ -79,37 +79,21 @@ export async function fetchRoomAllocationConstraints(): Promise<RoomAllocationCo
     set.add(b);
   };
 
-  try {
-    const supabase = createClient();
-    const [locksMap, maintRes, reservRes] = await Promise.all([
-      fetchRoomLocks().catch(() => ({} as Record<string, unknown>)),
-      supabase.from('beds').select('ktx, day, phong_so, giuong').eq('status', 'maintenance').limit(2000),
-      supabase.from('bed_reservations').select('ktx, day, phong_so, giuong').eq('status', 'active').limit(2000),
-    ]);
-
-    Object.keys(locksMap || {}).forEach(rawKey => {
-      lockedRoomKeys.add(rawKey);
-      const parts = rawKey.split('||');
-      if (parts.length === 3) {
-        lockedRoomKeys.add(`${parts[0].trim()}||${parts[1].trim()}||${normalizeRoomLabel(parts[2])}`);
-      }
-    });
-
-    if (!maintRes.error && Array.isArray(maintRes.data)) {
-      for (const row of maintRes.data as Array<{ ktx?: string; day?: string; phong_so?: string; giuong?: string }>) {
-        addBlockedBed(row.ktx, row.day, row.phong_so, row.giuong);
-      }
-    }
-
-    if (!reservRes.error && Array.isArray(reservRes.data)) {
-      for (const row of reservRes.data as Array<{ ktx?: string; day?: string; phong_so?: string; giuong?: string }>) {
-        addBlockedBed(row.ktx, row.day, row.phong_so, row.giuong);
-      }
-    }
-  } catch {
-    // non-blocking
+  const db = createClient();
+  type Slot = {id:string;ktx:string;day:string;phong_so:string;giuong:string};
+  const [locks, maintenance, reserved] = await Promise.all([
+    readPages<{room_key:string}>((a,b)=>db.from('room_locks').select('room_key',{count:'exact'}).eq('locked',true).order('room_key').range(a,b),100000,r=>r.room_key),
+    ...['beds','bed_reservations'].map(table=>readPages<Slot>((a,b)=>db.from(table)
+      .select('id,ktx,day,phong_so,giuong',{count:'exact'}).eq('status',table==='beds'?'maintenance':'active')
+      .order('id').range(a,b),100000,r=>r.id)),
+  ]);
+  for (const {room_key} of locks) {
+    const parts = room_key.split('||');
+    if(parts.length!==3) throw new Error('Không xác minh được mã phòng khóa.');
+    lockedRoomKeys.add(parts[0].trim()+'||'+parts[1].trim()+'||'+normalizeRoomLabel(parts[2]));
   }
-
+  if(confirmedReservationId&&!reserved.some(r=>r.id===confirmedReservationId))throw new Error('Lượt giữ chỗ đã thay đổi.')
+  for(const row of [...maintenance,...reserved.filter(r=>r.id!==confirmedReservationId)]) addBlockedBed(row.ktx,row.day,row.phong_so,row.giuong);
   return { lockedRoomKeys, blockedBedsByRoom };
 }
 
@@ -795,4 +779,34 @@ export function formatBatchPlanForZalo(items: BatchAssignmentPlanItem[], title?:
   }
 
   return lines.join('\n');
+}
+
+export type Placement = {unassigned?:boolean;version?:string;workerId:string;ktx:string;day:string;room:string;bed:string};
+export function validateTargets(plan:Placement[], rules:RoomAllocationConstraints) {
+  const slots = new Set<string>(), people = new Set<string>();
+  for(const p of plan) {
+    const key = p.ktx.trim()+'||'+p.day.trim()+'||'+normalizeRoomLabel(p.room);
+    const bed = normalizeBedLabel(p.bed);
+    const slot = key+'||'+bed;
+    if(!p.workerId || !p.ktx.trim() || !p.day.trim() || !normalizeRoomLabel(p.room) || !bed)
+      throw new Error('Phương án thiếu vị trí hoặc định danh.');
+    if(people.has(p.workerId)||slots.has(slot)) throw new Error('Trùng công nhân hoặc giường trong phương án.');
+    if(rules.lockedRoomKeys.has(key)||rules.blockedBedsByRoom.get(key)?.has(bed))
+      throw new Error('Phòng đã khóa hoặc giường đang bảo trì, giữ chỗ. Hãy lập lại phương án.');
+    slots.add(slot);
+    people.add(p.workerId);
+  }
+}
+
+export async function applyPlacementBatch(plan:Placement[],confirmedReservationId?:string,holdVersion?:string) {
+  if(!plan.length) throw new Error('Chưa có vị trí được chọn.');
+  const rules = await fetchRoomAllocationConstraints(confirmedReservationId);
+  validateTargets(plan,rules);
+  const {data,error}=await createClient().rpc('pvt_stay_assign',{
+    plan:plan.map(p=>({worker_id:p.workerId,ktx:p.ktx,day:p.day,phong_so:p.room,giuong:p.bed,unassigned:p.unassigned,version:p.version})),
+    hold_id:confirmedReservationId||null,hold_version:holdVersion||null
+  });
+  if(error || data?.ok!==true || Number(data.assigned_count)!==plan.length)
+    throw new Error(error?.message || 'Máy chủ chưa xác nhận đủ vị trí. Tải lại trước khi tiếp tục.');
+  return plan.length;
 }

@@ -1230,7 +1230,13 @@ export default function UserManagementClient() {
         </div>
       </div>
 
-      {/* Tier Authority Summary Banner */}
+      {isSuperAdmin&&<details className="rounded-xl border border-bdr bg-surf p-4">
+ <summary className="cursor-pointer font-semibold">So sánh quyền ứng dụng · {filteredProfiles.length} tài khoản theo bộ lọc</summary>
+ <p className="text-sm my-3">Quyền tính từ vai trò và tùy chỉnh của từng tài khoản. Phạm vi dãy và quyền cơ sở dữ liệu vẫn áp dụng riêng.</p>
+ <div className="overflow-auto max-h-96"><table className="text-sm w-full text-left"><thead className="sticky top-0 bg-surf"><tr><th className="p-2">Tài khoản / phạm vi</th>{CAPABILITY_DEFINITIONS.map(c=><th key={c.key} title={c.description} className="p-2 min-w-28">{c.label}</th>)}</tr></thead>
+ <tbody>{filteredProfiles.map(p=>{const rights=resolveEffectiveCapabilities(p.role,sanitizePermissionsMap(p.permissions));return <tr key={p.id} className="border-t border-bdr"><th className="sticky left-0 bg-surf p-2 min-w-48">{p.full_name||p.email}<p className="font-normal">{p.role} · {p.assigned_blocks?.join(', ')||'Theo vai trò'}</p></th>{CAPABILITY_DEFINITIONS.map(c=><td key={c.key} className={rights[c.key]?'p-2 text-ok':'p-2 text-mu'}>{rights[c.key]?'Có':'Không'}</td>)}</tr>})}</tbody></table></div>
+ </details>}
+ {/* Tier Authority Summary Banner */}
       <div className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
         isSuperAdmin ? 'tint-wn border-wn/40' : 'surface-elevated'
       }`}>

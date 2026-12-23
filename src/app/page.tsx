@@ -1,4 +1,6 @@
 'use client';
+import {useHubFilter} from '@/lib/useHubView';
+import { inventory } from '@/lib/inventory';
 import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from 'react';
 import { useRouter } from 'next/navigation';
 import AppLayout from '@/components/AppLayout';
@@ -572,11 +574,15 @@ function BlockTitle({
   );
 }
 
+const OperationsDesk=dynamic(()=>import('./components/OperationsDesk'));
+const IntakeReview=dynamic(()=>import('./components/IntakeReview'),{loading:()=> <p>Đang tải công cụ đối soát…</p>});
 // ─── Main Executive Dashboard Page ─────────────────────────────────────────
 export default function OccupancyDashboardPage() {
   const { currentUser, isAdmin, canWriteBlock, isTechnician } = useAuth();
   const { addLog } = useAudit();
-  const { workers, loading, addWorker } = useWorkers();
+  const {visible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
+  const { workers:sourceWorkers, loading, addWorker } = useWorkers();
+  const workers=useMemo(()=>sourceWorkers.filter(w=>visible(w.ktx)),[sourceWorkers,visible]);
   const {
     loading: opsLoading,
     selectedKtxScope,
@@ -589,10 +595,11 @@ export default function OccupancyDashboardPage() {
     allPendingCheckoutCount,
     pendingRegCount,
     pendingCheckoutCount,
-    activeTickets: opsActiveTickets,
+    activeTickets: opsActiveTickets, syncWarning, verifiedAt,
     policy,
   } = useOperations();
-  const { ktxNames } = useKtxStructure();
+  const { ktxNames:sourceNames } = useKtxStructure();
+  const ktxNames=useMemo(()=>sourceNames.filter(visible),[visible,sourceNames]);
   const router = useRouter();
   const selectedKTX = selectedKtxScope || 'all';
   const setSelectedKTX = useCallback(
@@ -616,8 +623,8 @@ export default function OccupancyDashboardPage() {
 
   // Reuse single-source-of-truth facilities & capacities from OperationsContext (fallback to warm cache while hydrating)
   const facilitiesList = useMemo<FacilityItem[]>(
-    () => (opsFacilitiesList.length > 0 ? opsFacilitiesList : (cachedDashboardFacilities ?? [])),
-    [opsFacilitiesList, cachedDashboardFacilities]
+    () => (opsFacilitiesList.length > 0 ? opsFacilitiesList : (cachedDashboardFacilities ?? [])).filter(f=>visible(f.ktx)),
+    [opsFacilitiesList, cachedDashboardFacilities,visible]
   );
   const capacities = useMemo<RoomCapacityMap>(
     () =>
@@ -635,8 +642,8 @@ export default function OccupancyDashboardPage() {
     () => (cachedDashboardSupport?.allMaintenanceTickets?.length ? cachedDashboardSupport.allMaintenanceTickets : null)
   );
   const allMaintenanceTickets = useMemo<MaintenanceTicket[]>(
-    () => (historicalTickets && historicalTickets.length >= opsAllActiveTickets.length ? historicalTickets : opsAllActiveTickets),
-    [historicalTickets, opsAllActiveTickets]
+    () => (historicalTickets && historicalTickets.length >= opsAllActiveTickets.length ? historicalTickets : opsAllActiveTickets).filter(t => visible(t.ktx)),
+    [historicalTickets, opsAllActiveTickets, visible]
   );
   const openMaintenanceByKtx = useMemo<Record<string, number>>(() => {
     const map: Record<string, number> = {};
@@ -681,6 +688,7 @@ export default function OccupancyDashboardPage() {
   const [showBriefingModal, setShowBriefingModal] = useState(false);
   const [showHallwayInspector, setShowHallwayInspector] = useState(false);
   const [bulkModalMode, setBulkModalMode] = useState<'gender' | 'print' | null>(null);
+  const [reviewOpen,setReviewOpen]=useState(false);
   const [dashboardTab, setDashboardTab] = useState<'overview' | 'heatmap' | 'analytics' | 'risk'>('overview');
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
@@ -1018,7 +1026,7 @@ export default function OccupancyDashboardPage() {
       capacityMode,
       todayEntered: todayStats.entered,
       todayLeft: todayStats.left,
-      tickets: allMaintenanceTickets,
+      tickets: selectedKTX === 'all' ? allMaintenanceTickets : allMaintenanceTickets.filter(t => !t.ktx || t.ktx === selectedKTX),
       riskReport,
     });
   }, [
@@ -1115,12 +1123,7 @@ export default function OccupancyDashboardPage() {
   );
 
   // Active accommodation facilities (excluding functional and hidden)
-  const accommodationFacilities = useMemo(() => {
-    return (facilitiesList || []).filter(f =>
-      (f.room_type || 'accommodation') === 'accommodation' &&
-      f.is_visible !== false
-    );
-  }, [facilitiesList]);
+  const accommodationFacilities = useMemo(() => inventory(facilitiesList || []).rows, [facilitiesList]);
 
   const hiddenOrFunctionalKeys = useMemo(() => {
     const set = new Set<string>();
@@ -1867,11 +1870,22 @@ export default function OccupancyDashboardPage() {
 
   return (
     <AppLayout>
+      {syncWarning && <p role="alert" className="rounded-xl border border-amber-500/50 p-3 text-sm font-semibold">{syncWarning} {verifiedAt && 'Lần xác minh gần nhất: '+verifiedAt}</p>}
       <div className="min-h-screen bg-transparent text-tx transition-colors duration-200">
         <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 max-w-screen-2xl mx-auto space-y-4 w-full overflow-x-clip">
 
+          {isAdmin && <div className="space-y-2">
+            <div className="pvt-scope flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surf border border-bdr px-4 py-3 text-sm">
+              <div><strong>{selectedKTX==='all'?'Toàn hệ thống':selectedKTX}</strong> · {systemMetrics.readyCapacity.toLocaleString('vi-VN')} chỗ vận hành · {systemMetrics.designCapacity.toLocaleString('vi-VN')} theo thiết kế</div>
+              <button className="text-sm font-bold text-pri2" type="button" aria-expanded={reviewOpen} onClick={()=>setReviewOpen(v=>!v)}>
+              {reviewOpen?'Thu gọn':'Mở'} đối soát, hạn tạm trú và dự báo
+            </button></div>
+            {reviewOpen&&!loading&&!opsLoading&&<OperationsDesk key={selectedKTX} scope={selectedKTX} workers={filteredWorkers} facilities={facilitiesList||[]} capacity={systemMetrics.readyCapacity}/>}
+            {reviewOpen && (loading||opsLoading?<p>Đang xác minh dữ liệu…</p>:
+              <IntakeReview key={selectedKTX} scope={selectedKTX} workers={filteredWorkers} facilities={(facilitiesList||[]).filter(f=>(f.room_type||'accommodation')==='accommodation'&&f.is_visible!==false)} labels={roomGenderMap} tickets={opsActiveTickets} warning={syncWarning}/>)}
+          </div>}
           {/* ── 1. Executive Command Header ── */}
-          <div className="pb-2.5 border-b border-bdr space-y-2">
+          <div className="pvt-titlebar pb-2.5 border-b border-bdr space-y-2">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3 w-full">
               {/* Title Section */}
               <div className="flex items-center justify-between gap-2.5 min-w-0 shrink-0">
@@ -2083,10 +2097,10 @@ export default function OccupancyDashboardPage() {
           {dashboardTab === 'overview' && (
           <>
           {/* ── Row 1: 4-Metric Executive Strip (Single-Elevation Architectural Cards) ── */}
-          <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-3 w-full">
+          <StaggerGrid className="pvt-metrics grid grid-cols-2 lg:grid-cols-4 gap-3 w-full">
             {/* KPI 1: Đang lưu trú */}
             <StaggerItem>
-              <div className="surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5">
+              <div className="pvt-metric surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-mu truncate">
                     Đang lưu trú
@@ -2113,7 +2127,7 @@ export default function OccupancyDashboardPage() {
 
             {/* KPI 2: Công suất & Chỗ trống */}
             <StaggerItem>
-              <div className="surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5">
+              <div className="pvt-metric surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5">
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="text-xs font-semibold text-mu truncate">
                     Công suất lấp đầy
@@ -2204,7 +2218,7 @@ export default function OccupancyDashboardPage() {
               <button
                 type="button"
                 onClick={() => router.push('/report-dashboard?tab=bien-dong')}
-                className="w-full text-left surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer"
+                className="w-full text-left pvt-metric surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-mu truncate">
@@ -2252,7 +2266,7 @@ export default function OccupancyDashboardPage() {
                         ? (setShowOverloadedModal(true), setRoomFilterMode('overloaded'), setDashboardTab('heatmap'))
                         : router.push('/qr-portal')
                     }
-                    className={`w-full text-left surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer ${
+                    className={`w-full text-left pvt-metric surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer ${
                       isDanger ? '!border-dgr/45' : urgentTotal > 0 ? '!border-wn/45' : ''
                     }`}
                   >
@@ -2280,7 +2294,7 @@ export default function OccupancyDashboardPage() {
                     </div>
                     <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] gap-1">
                       <span className={`font-semibold truncate ${isDanger ? 'text-dgr' : urgentTotal > 0 ? 'text-wn' : 'text-ok'}`}>
-                        {isDanger ? 'Có mục khẩn / quá tải' : urgentTotal > 0 ? 'Đang chờ tiếp nhận' : 'Vận hành ổn định'}
+                        {syncWarning ? 'Chưa xác minh đủ' : isDanger ? 'Có mục khẩn / quá tải' : urgentTotal > 0 ? 'Đang chờ tiếp nhận' : 'Vận hành ổn định'}
                       </span>
                       <span className="text-lnk font-semibold shrink-0">Mở →</span>
                     </div>

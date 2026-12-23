@@ -1,4 +1,7 @@
 'use client';
+import NextImage from 'next/image';
+import {useAuth as useHubAuth} from '@/context/AuthContext';
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
@@ -78,7 +81,7 @@ import {
   isRegistrationTombstoned,
 } from '@/lib/workerDeletionIntegrity';
 import { Worker } from '@/data/workers';
-import { fetchRoomAllocationConstraints, suggestOptimalRooms } from '@/lib/smartRoomAssign';
+import { validateTargets, fetchRoomAllocationConstraints, suggestOptimalRooms } from '@/lib/smartRoomAssign';
 import { isDiningZoneLabel } from '@/lib/dayOrder';
 import {
   isMissingColumnError,
@@ -240,15 +243,16 @@ function DetailModal({
     reg.don_vi && !hierarchy.units.includes(reg.don_vi) ? reg.don_vi : ''
   );
 
-  const { isAdmin, canWriteBlock } = useAuth();
+  const { currentUser: editor, isAdmin, canWriteBlock } = useAuth();
+  const {visible} = useHubFilter(editor?.id, editor?.role === 'super_admin');
   const { ktxGroups } = useKtxStructure();
   const autoPickFirstBedRef = React.useRef(false);
 
   const availableKtx = useMemo(() => {
     const set = new Set<string>(hierarchy.ktxList);
     ktxGroups.forEach(g => { if (g.ktx) set.add(g.ktx); });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' }));
-  }, [hierarchy.ktxList, ktxGroups]);
+    return Array.from(set).filter(visible).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' }));
+  }, [hierarchy.ktxList, ktxGroups, visible]);
 
   const availableDays = useMemo(() => {
     if (!editForm.ktx) return [];
@@ -506,7 +510,7 @@ function DetailModal({
               {isPending ? 'CHỈNH SỬA & DUYỆT HỒ SƠ ĐĂNG KÝ' : 'CHI TIẾT HỒ SƠ ĐĂNG KÝ'}
             </h3>
             <p className="text-xs text-mu mt-0.5 font-normal">
-              Mã hồ sơ: <span className="font-mono text-wn">{reg.id}</span> · Đăng ký lúc: {new Date(reg.created_at).toLocaleString('vi-VN')}
+              {isPending&&Date.now()-Date.parse(reg.created_at)>86400000&&<strong className="text-amber-500">Chờ trên 24 giờ · </strong>}Mã hồ sơ: <span className="font-mono text-wn">{reg.id}</span> · Đăng ký lúc: {new Date(reg.created_at).toLocaleString('vi-VN')}
             </p>
           </div>
           <button
@@ -1178,7 +1182,7 @@ function DetailModal({
           {reg.cccd_image_url && (
             <div>
               <span className="text-xs text-ic block mb-1">Ảnh chụp CCCD</span>
-              <img
+              <NextImage unoptimized width={640} height={400} style={{height: "auto"}}
                 src={reg.cccd_image_url}
                 alt={`Ảnh CCCD của ${reg.ho_va_ten}`}
                 className="w-full rounded border border-bdr object-cover max-h-48"
@@ -1296,14 +1300,16 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
     }
   }, [selectedKtxScope]);
 
+  const {currentUser:viewer}=useHubAuth();
+  const {visible:hubVisible}=useHubFilter(viewer?.id,viewer?.role==='super_admin');
   const ktxOptions = useMemo(() => {
     const set = new Set<string>();
     ktxGroups.forEach(g => { if (g.ktx) set.add(g.ktx); });
     ktxZones.forEach(z => { if (z.name && z.status !== 'archived') set.add(z.name); });
-    return Array.from(set).sort((a, b) =>
+    return Array.from(set).filter(hubVisible).sort((a, b) =>
       a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
     );
-  }, [ktxGroups, ktxZones]);
+  }, [hubVisible,ktxGroups, ktxZones]);
 
   const dayOptions = useMemo(() => {
     if (!prefillKtx) return [];
@@ -1555,6 +1561,7 @@ export default function QRPortalClient({
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
 
   const { currentUser, isAdmin, isSuperAdmin, canWriteBlock } = useAuth();
+  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const { addLog } = useAudit();
   const { workers, refreshWorkers } = useWorkers();
   const { selectedKtxScope } = useOperations();
@@ -1686,8 +1693,8 @@ export default function QRPortalClient({
 
   // Phân quyền Staff (Requirement 5)
   const scopedRegistrations = useMemo(() => {
-    return registrations.filter(r => isAdmin || canWriteBlock(r.day, r.ktx));
-  }, [registrations, isAdmin, canWriteBlock]);
+    return registrations.filter(r => (r.status !== "pending" || hubVisible(r.ktx)) && (isAdmin || canWriteBlock(r.day, r.ktx)));
+  }, [registrations, isAdmin, canWriteBlock, hubVisible]);
 
   // Core single-registration approval helper (throws on conflict so single or batch caller can handle cleanly)
   const approveSingleRegistration = async (
@@ -1728,6 +1735,9 @@ export default function QRPortalClient({
     const rawBedVal = (regToApprove.giuong || '').trim();
     const bedVal = normalizeBedLabel(rawBedVal) || rawBedVal;
 
+      if(roomVal && bedVal && !options?.skipPostRefresh){
+        validateTargets([{workerId,ktx:ktxVal,day:dayVal,room:roomVal,bed:bedVal}],await fetchRoomAllocationConstraints());
+      }
       // 0a. Live DB duplicate guard against active workers (CCCD & Mã NV)
       const cleanCccd = (regToApprove.so_cccd || '').trim();
       if (cleanCccd.length >= 8) {
@@ -2239,7 +2249,12 @@ export default function QRPortalClient({
     } catch {}
 
     const genderMap = loadSavedRoomGenderMap();
-    const batchConstraints = await fetchRoomAllocationConstraints();
+    const batchConstraints = await fetchRoomAllocationConstraints().catch(()=>null);
+    if(!batchConstraints) {
+      setBatchApproving(false);
+      toast.error('Chưa xác minh được phòng khóa, bảo trì và giữ chỗ. Vui lòng thử lại.');
+      return;
+    }
     const extraOccupiedByRoom = new Map<string, number>();
     const extraOccupiedBeds = new Map<string, Set<string>>();
     const extraAssignedGender = new Map<string, 'male' | 'female'>();
@@ -2299,6 +2314,10 @@ export default function QRPortalClient({
           }
         }
 
+        if(preparedReg.phong_so && preparedReg.giuong) validateTargets([{
+          workerId:preparedReg.id,ktx:preparedReg.ktx||'',day:preparedReg.day||'',
+          room:preparedReg.phong_so,bed:preparedReg.giuong
+        }],batchConstraints);
         await approveSingleRegistration(preparedReg, 'unregistered', {
           skipPostRefresh: true,
           nextSttOverride: nextStt,
@@ -2783,7 +2802,7 @@ export default function QRPortalClient({
             <div className="inline-flex border border-bdr rounded overflow-hidden divide-x divide-bdr">
               {[
                 { key: 'all', label: `Tất cả (${scopedRegistrations.length})` },
-                { key: 'pending', label: `Chờ duyệt (${counts.pending})` },
+                { key: 'pending', label: `Chờ duyệt (${counts.pending}) · Trên 24 giờ (${scopedRegistrations.filter(r=>r.status==="pending"&&Date.now()-Date.parse(r.created_at)>86400000).length})` },
                 { key: 'approved', label: `Đã duyệt (${counts.approved})` },
                 { key: 'rejected', label: `Từ chối (${counts.rejected})` },
               ].map(t => {
@@ -2811,8 +2830,7 @@ export default function QRPortalClient({
                   const pendingVisible = filtered.filter(r => r.status === 'pending');
                   if (pendingVisible.length === 0) {
                     setFilterStatus('pending');
-                    const allPendingIds = scopedRegistrations.filter(r => r.status === 'pending').map(r => r.id);
-                    setSelectedIds(new Set(allPendingIds));
+                    setSelectedIds(new Set());
                   } else {
                     setSelectedIds(new Set(pendingVisible.map(r => r.id)));
                   }
@@ -2820,7 +2838,7 @@ export default function QRPortalClient({
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-ok2/40 bg-okbg text-ok text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap"
               >
                 <CheckCircle2 size={12} />
-                <span>Chọn tất cả chờ duyệt ({counts.pending})</span>
+                <span>{filtered.some(r=>r.status==='pending')?'Chọn chờ duyệt theo bộ lọc ('+filtered.filter(r=>r.status==='pending').length+')':'Xem hồ sơ chờ duyệt'}</span>
               </button>
             )}
           </div>
@@ -2861,7 +2879,7 @@ export default function QRPortalClient({
               className="flex-1 py-1.5 px-2 text-xs bg-page border border-bdr rounded text-tx focus:outline-none focus:border-wn"
             >
               <option value="all">Tất cả KTX</option>
-              {hierarchy.ktxList.map(k => (
+              {hierarchy.ktxList.filter(hubVisible).map(k => (
                 <option key={k} value={k}>{k}</option>
               ))}
             </select>

@@ -689,3 +689,121 @@
 .animate-slide-in-left {
   animation: slideInLeft 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+/* Shared workspace styling. Print layouts and public QR pages retain their own palette. */
+@media screen {
+  :root:not([data-theme="light"]):not([data-theme="executive"]) .pvt-workspace {
+    --bg: #091321; --bg-rgb: 9 19 33;
+    --side: #0d1a2c; --side-rgb: 13 26 44;
+    --surf: #132338; --surf-rgb: 19 35 56;
+    --act: #1c314c; --act-rgb: 28 49 76;
+    --bdr: #243951; --bdr-rgb: 36 57 81;
+    --bdr2: #304963; --bdr2-rgb: 48 73 99;
+    --mu: #a9bbd2; --mu-rgb: 169 187 210;
+    --ic: #8fa8c6; --ic-rgb: 143 168 198;
+    --lnk: #93c5ff; --lnk-rgb: 147 197 255;
+    --pri: #285edf; --pri-rgb: 40 94 223;
+    --pri2: #548aff; --pri2-rgb: 84 138 255;
+    --tx: #f3f7ff; --tx-rgb: 243 247 255;
+  }
+  .pvt-workspace {
+    --radius: 15px;
+    --panel-shadow: inset 0 1px var(--specular), 0 5px 16px -10px var(--sh);
+    background: radial-gradient(ellipse 85% 420px at 68% 0%, color-mix(in srgb,var(--pri2) 9%,transparent),transparent),var(--bg);
+    font-variant-numeric: tabular-nums;
+  }
+  .pvt-workspace .theme-sidebar-surface {
+    background-image: linear-gradient(165deg,color-mix(in srgb,var(--pri2) 8%,transparent),transparent 38%);
+    box-shadow: 4px 0 18px -15px var(--sh);
+  }
+  .pvt-workspace aside.theme-sidebar-surface nav > div > p {
+    letter-spacing: .105em;
+    color: var(--mu);
+    font-size: 10.5px;
+    padding-block: 5px;
+  }
+  .pvt-workspace aside.theme-sidebar-surface nav a[aria-current="page"] > span:first-child {
+    background: linear-gradient(100deg,color-mix(in srgb,var(--pri2) 24%,var(--side)),color-mix(in srgb,var(--pri2) 9%,var(--side)));
+    border-color: color-mix(in srgb,var(--pri2) 36%,var(--bdr));
+  }
+  .pvt-workspace .pvt-topbar {
+    background: color-mix(in srgb,var(--surf) 55%,var(--side));
+    box-shadow: 0 3px 14px -10px var(--sh);
+  }
+  .pvt-workspace main :where(h1,h2,h3) { text-wrap: balance; }
+  .pvt-workspace main h1.text-tx {
+    letter-spacing: -.025em;
+    line-height: 1.32;
+  }
+  .pvt-workspace main :is(.surface-elevated,.card,.rounded-2xl.bg-surf.border) {
+    box-shadow: var(--panel-shadow);
+  }
+  .pvt-workspace :is(button,a,input,select,textarea,summary):focus-visible {
+    outline: 2px solid var(--lnk);
+    outline-offset: 2px;
+  }
+  .pvt-workspace :is(button,a).bg-pri:not(:disabled) {
+    background-image: linear-gradient(180deg,rgba(255,255,255,.09),transparent);
+    box-shadow: inset 0 1px rgba(255,255,255,.16),0 3px 8px -4px var(--sh);
+  }
+  .pvt-workspace :is(input,select,textarea).border:focus {
+    border-color: var(--pri2);
+    box-shadow: 0 0 0 3px color-mix(in srgb,var(--pri2) 13%,transparent);
+  }
+  .pvt-workspace main table :is(th,td) { font-variant-numeric: tabular-nums; }
+  .pvt-workspace main thead th.text-mu { color:var(--nav); letter-spacing:.025em; }
+  .pvt-workspace main tbody tr:hover > td:not([class*="bg-"]) {
+    background-image: linear-gradient(color-mix(in srgb,var(--pri2) 6%,transparent),color-mix(in srgb,var(--pri2) 6%,transparent));
+  }
+  .pvt-workspace .pvt-scope {
+    background: linear-gradient(108deg,color-mix(in srgb,var(--pri2) 11%,var(--surf)),var(--surf) 72%);
+    border-color: color-mix(in srgb,var(--pri2) 22%,var(--bdr));
+    border-inline-start: 3px solid var(--pri2);
+    border-radius: 14px;
+  }
+  .pvt-scope > div:first-child { line-height: 1.6; }
+  .pvt-scope > button { color:var(--lnk); }
+  .pvt-metrics > :nth-child(1) { --metric-color: var(--pri2); }
+  .pvt-metrics > :nth-child(2) { --metric-color: var(--ok2); }
+  .pvt-metrics > :nth-child(3) { --metric-color: #9384ee; }
+  .pvt-metrics > :nth-child(4) { --metric-color: var(--wn); }
+  .pvt-workspace .pvt-metric {
+    background-image: radial-gradient(ellipse 85% 105% at 100% 0%, color-mix(in srgb,var(--metric-color) 12%,transparent),transparent);
+    border-top-color: color-mix(in srgb,var(--metric-color) 48%,var(--bdr));
+    border-radius:16px;
+  }
+  .pvt-metric > div:first-child > svg {
+    box-sizing: content-box;
+    padding: 6px;
+    border-radius: 9px;
+    background: color-mix(in srgb,var(--metric-color) 13%,transparent);
+  }
+  .pvt-metric [class*="text-[26px]"] {
+    font-family: var(--font-sans),sans-serif;
+    font-size: clamp(1.55rem,2.1vw,2rem);
+    letter-spacing: -.035em;
+  }
+  .pvt-metric > div:first-child > span.text-mu { color:var(--nav); }
+  .pvt-workspace .pvt-zones {
+    grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr));
+  }
+  .pvt-zones > .bg-surf {
+    background-image: linear-gradient(155deg,color-mix(in srgb,var(--pri2) 6%,transparent),transparent 52%);
+  }
+  .pvt-zones .pvt-zone-data {
+    border: 1px solid var(--bdr);
+    border-radius: 12px;
+    padding-inline: 12px;
+    background-color: color-mix(in srgb,var(--bg) 52%,var(--surf));
+  }
+  .pvt-zones .pvt-zone-data > div > :last-child { font-size: 1.05rem; }
+  @media (min-width: 768px) {
+    .pvt-workspace .pvt-titlebar h1 { font-size: 1.32rem; }
+    .pvt-metric > div:first-child > span.text-mu { font-size: 13px; }
+  }
+  @media (max-width: 480px) {
+    .pvt-workspace .pvt-metrics { gap: 9px; }
+    .pvt-workspace .pvt-metric { padding: 12px; border-radius: 13px; }
+    .pvt-metric > div:first-child > svg { padding: 3px; }
+    .pvt-workspace .pvt-zones > .bg-surf { padding: 14px; }
+  }
+}

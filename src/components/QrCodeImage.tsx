@@ -1,4 +1,5 @@
 'use client';
+import NextImage from 'next/image';
 
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
@@ -86,5 +87,5 @@ export function QrCodeImage({
     );
   }
 
-  return <img src={src} alt={alt} width={size} height={size} className={className} />;
+  return <NextImage unoptimized src={src} alt={alt} width={size} height={size} className={className} />;
 }

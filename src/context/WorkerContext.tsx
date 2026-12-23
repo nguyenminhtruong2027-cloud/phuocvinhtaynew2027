@@ -10,11 +10,9 @@ import {
   isWorkerTombstoned,
   recordLocalDeletedTombstones,
   subscribeCrossTabTombstones,
-  verifyWorkerDeletionIntegrity,
 } from '@/lib/workerDeletionIntegrity';
 import {
   reconcileBedsWithWorkers,
-  releaseAllOccupiedBeds,
   releaseBedsForWorkers,
   syncBedForWorkerSave,
 } from '@/lib/bedSync';
@@ -958,6 +956,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    if(worker.giuong)throw new Error('Chưa thể thêm kèm giường an toàn. Kiểm tra chức năng lưu đồng bộ.')
     // Legacy fallback if Phase 4 SQL has not been deployed yet
     const payload = supportsAddress2025SchemaRef.current
       ? fullRow
@@ -1116,7 +1115,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Legacy fallback if Phase 4 SQL has not been deployed yet
+    if(effectiveWorker.giuong||prevWorker?.giuong)throw new Error('Máy chủ chưa hỗ trợ lưu đồng bộ hồ sơ có giường.')
     const payload = supportsAddress2025SchemaRef.current
       ? fullRow
       : supportsExtendedSchemaRef.current
@@ -1181,277 +1180,26 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     invalidateWorkersDownstream();
   }, [supabase, markWorkersDeleted, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
-  const deleteWorker = useCallback(async (id: string) => {
-    const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
-    const workerToDelete = workerMetaByIdRef.current.get(id) || workersRef.current.find(w => w.id === id);
-    if (workerToDelete) {
-      preserveDeletedWorkerEntries([workerToDelete]);
+  const deleteWorkers=useCallback(async(ids:string[])=>{
+    if(!ids.length)return
+    const selected=new Set(ids)
+    const targets=workersRef.current.filter(w=>selected.has(w.id))
+    if(!selected.size||selected.size!==ids.length||targets.length!==ids.length||
+       targets.some(w=>!isAdmin&&!canWriteBlock(w.day,w.ktx)))throw new Error('Danh sách hoặc quyền đã thay đổi. Vui lòng chọn lại.')
+    const actor=currentUser?.name||currentUser?.email||'Admin'
+    const result=await deleteWorkersAtomic(ids,actor)
+    if(!result.ok){
+      if(!result.rpcMissing)await fetchWorkers(true).catch(()=>{})
+      throw new Error(result.error||'Máy chủ chưa hỗ trợ xóa đồng bộ. Chưa thể tiếp tục.')
     }
-
-    // Fast path: Phase 4 single-transaction atomic delete (deletion log + workers delete + bed release)
-    const atomicRes = await deleteWorkersAtomic([id], actorLabel);
-    if (!atomicRes.rpcMissing) {
-      if (!atomicRes.ok) {
-        throw new Error(atomicRes.error || 'Không thể xóa hồ sơ công nhân này trên CSDL.');
-      }
-      markWorkersDeleted([id]);
-      return;
-    }
-
-    // Legacy fallback if Phase 4 SQL has not been deployed yet
-    if (workerToDelete) {
-      try {
-        await supabase
-          .from('worker_deletion_log')
-          .insert({
-            worker_id: id,
-            ho_va_ten: workerToDelete.hoVaTen || null,
-            ma_nv: workerToDelete.maNV || null,
-            ktx: workerToDelete.ktx || null,
-            day: workerToDelete.day || null,
-            deleted_at: new Date().toISOString(),
-          });
-      } catch {}
-    }
-    const { data: deletedRows, error } = await supabase
-      .from('workers')
-      .delete()
-      .eq('id', id)
-      .select('id');
-    if (error) throw new Error(error.message);
-    if (!deletedRows || deletedRows.length === 0) {
-      const { data: stillExists } = await supabase
-        .from('workers')
-        .select('id')
-        .eq('id', id)
-        .maybeSingle();
-      if (stillExists?.id) {
-        throw new Error('Không đủ quyền hoặc không thể xóa hồ sơ công nhân này trên CSDL.');
-      }
-    }
-    await releaseBedsForWorkers(supabase, [id]);
-    const targetPayload = workerToDelete
-      ? [{
-          id,
-          hoVaTen: workerToDelete.hoVaTen,
-          maNV: workerToDelete.maNV,
-          cccd: workerToDelete.cccd,
-          soDienThoai: workerToDelete.soDienThoai,
-          ktx: workerToDelete.ktx,
-          day: workerToDelete.day,
-          phongSo: workerToDelete.phongSo,
-          giuong: workerToDelete.giuong,
-        }]
-      : [{ id }];
-    const integrity = await verifyWorkerDeletionIntegrity(supabase, {
-      workerIds: [id],
-      codes: workerToDelete ? [workerToDelete.maNV, workerToDelete.cccd].filter((v): v is string => Boolean(v)) : [],
-      hoVaTen: workerToDelete?.hoVaTen,
-      soDienThoai: workerToDelete?.soDienThoai,
-      account: actorLabel,
-      sourceContext: 'WorkerContext.deleteWorker',
-      targets: targetPayload,
-    });
-    if (!integrity.isClean) {
-      throw new Error(integrity.message);
-    }
-    markWorkersDeleted([id]);
-  }, [supabase, markWorkersDeleted, currentUser]);
-
-  const deleteWorkers = useCallback(async (ids: string[]) => {
-    if (ids.length === 0) return;
-    const now = new Date().toISOString();
-    const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
-    const currentWorkers = workersRef.current;
-    const workersToDelete = ids
-      .map(id => workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id))
-      .filter((w): w is Worker => Boolean(w));
-    if (workersToDelete.length > 0) {
-      preserveDeletedWorkerEntries(workersToDelete);
-    }
-
-    // Fast path: Phase 4 atomic batch delete (single transaction per chunk, no duplicate logs)
-    const ATOMIC_CHUNK = 250;
-    let usedAtomicDelete = true;
-    const atomicDeletedAll: string[] = [];
-    for (let i = 0; i < ids.length; i += ATOMIC_CHUNK) {
-      const chunk = ids.slice(i, i + ATOMIC_CHUNK);
-      const atomicRes = await deleteWorkersAtomic(chunk, actorLabel);
-      if (atomicRes.rpcMissing) {
-        usedAtomicDelete = false;
-        break;
-      }
-      if (!atomicRes.ok) {
-        throw new Error(atomicRes.error || 'Không thể xóa hàng loạt hồ sơ công nhân.');
-      }
-      atomicDeletedAll.push(...(atomicRes.deletedIds || chunk));
-    }
-    if (usedAtomicDelete) {
-      markWorkersDeleted(atomicDeletedAll.length > 0 ? atomicDeletedAll : ids);
-      return;
-    }
-
-    const logRows = ids.map(id => {
-      const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
-      return {
-        worker_id: id,
-        ho_va_ten: w?.hoVaTen || null,
-        ma_nv: w?.maNV || null,
-        ktx: w?.ktx || null,
-        day: w?.day || null,
-        deleted_at: now,
-      };
-    });
-    if (logRows.length > 0) {
-      try {
-        await supabase.from('worker_deletion_log').insert(logRows);
-      } catch {}
-    }
-    const deletedSet = new Set<string>();
-    const CHUNK = 200;
-    for (let i = 0; i < ids.length; i += CHUNK) {
-      const chunk = ids.slice(i, i + CHUNK);
-      const { data: deletedRows, error } = await supabase
-        .from('workers')
-        .delete()
-        .in('id', chunk)
-        .select('id');
-      if (error) throw new Error(error.message);
-      (deletedRows || []).forEach((r: any) => {
-        if (r?.id) deletedSet.add(String(r.id));
-      });
-    }
-    const { data: survivors, error: verifyErr } = await supabase
-      .from('workers')
-      .select('id')
-      .in('id', ids.slice(0, 200));
-    if (verifyErr) throw new Error(verifyErr.message);
-    if (survivors && survivors.length > 0) {
-      throw new Error(`Không thể xóa ${survivors.length} hồ sơ khỏi CSDL (kiểm tra quyền dãy/KTX).`);
-    }
-    const verifiedDeletedIds = deletedSet.size > 0 ? Array.from(deletedSet) : ids;
-    await releaseBedsForWorkers(supabase, verifiedDeletedIds);
-    const targetPayloads = verifiedDeletedIds.map(id => {
-      const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
-      return {
-        id,
-        hoVaTen: w?.hoVaTen,
-        maNV: w?.maNV,
-        cccd: w?.cccd,
-        soDienThoai: w?.soDienThoai,
-        ktx: w?.ktx,
-        day: w?.day,
-        phongSo: w?.phongSo,
-        giuong: w?.giuong,
-      };
-    });
-    const integrity = await verifyWorkerDeletionIntegrity(supabase, {
-      workerIds: verifiedDeletedIds,
-      account: actorLabel,
-      sourceContext: 'WorkerContext.deleteWorkers',
-      targets: targetPayloads,
-    });
-    if (!integrity.isClean) {
-      throw new Error(integrity.message);
-    }
-    markWorkersDeleted(verifiedDeletedIds);
-  }, [supabase, markWorkersDeleted, currentUser]);
-
-  const deleteAllWorkers = useCallback(async () => {
-    const now = new Date().toISOString();
-    const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
-    const currentWorkers = workersRef.current;
-    if (currentWorkers && currentWorkers.length > 0) {
-      preserveDeletedWorkerEntries(currentWorkers);
-    }
-    const ids = (currentWorkers || []).map(w => w?.id).filter(Boolean) as string[];
-    if (ids.length === 0) {
-      await releaseAllOccupiedBeds(supabase);
-      workersRef.current = [];
-      setWorkers([]);
-      invalidateDomainCaches('workers');
-      return;
-    }
-
-    // Fast path: Phase 4 atomic chunk delete
-    const ATOMIC_BATCH = 250;
-    let usedAtomicAll = true;
-    for (let i = 0; i < ids.length; i += ATOMIC_BATCH) {
-      const chunk = ids.slice(i, i + ATOMIC_BATCH);
-      const atomicRes = await deleteWorkersAtomic(chunk, actorLabel);
-      if (atomicRes.rpcMissing) {
-        usedAtomicAll = false;
-        break;
-      }
-      if (!atomicRes.ok) {
-        throw new Error(atomicRes.error || 'Không thể xóa toàn bộ hồ sơ công nhân.');
-      }
-    }
-    if (usedAtomicAll) {
-      await releaseAllOccupiedBeds(supabase);
-      markWorkersDeleted(ids);
-      return;
-    }
-
-    // Log deletions in batches before removing rows.
-    const LOG_BATCH = 200;
-    for (let i = 0; i < ids.length; i += LOG_BATCH) {
-      const batch = ids.slice(i, i + LOG_BATCH).map(id => {
-        const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
-        return {
-          worker_id: id,
-          ho_va_ten: w?.hoVaTen || null,
-          ma_nv: w?.maNV || null,
-          ktx: w?.ktx || null,
-          day: w?.day || null,
-          deleted_at: now,
-        };
-      });
-      try {
-        await supabase.from('worker_deletion_log').insert(batch);
-      } catch (logErr) {
-        console.warn('[WorkerContext] Deletion log insert failed:', logErr);
-      }
-    }
-
-    // Delete by explicit id chunks — never rely on `.neq('id', ...)` sentinel
-    // (avoids uuid/text cast errors and oversized URL filters).
-    const BATCH = 200;
-    for (let i = 0; i < ids.length; i += BATCH) {
-      const chunk = ids.slice(i, i + BATCH);
-      const { error } = await supabase
-        .from('workers')
-        .delete()
-        .in('id', chunk);
-      if (error) throw new Error(error.message);
-    }
-
-    await releaseAllOccupiedBeds(supabase);
-    const targetPayloads = ids.map(id => {
-      const w = workerMetaByIdRef.current.get(id) || currentWorkers.find(wk => wk.id === id);
-      return {
-        id,
-        hoVaTen: w?.hoVaTen,
-        maNV: w?.maNV,
-        cccd: w?.cccd,
-        soDienThoai: w?.soDienThoai,
-        ktx: w?.ktx,
-        day: w?.day,
-        phongSo: w?.phongSo,
-        giuong: w?.giuong,
-      };
-    });
-    const integrity = await verifyWorkerDeletionIntegrity(supabase, {
-      workerIds: ids,
-      account: actorLabel,
-      sourceContext: 'WorkerContext.deleteAllWorkers',
-      targets: targetPayloads,
-    });
-    if (!integrity.isClean) {
-      throw new Error(integrity.message);
-    }
-    markWorkersDeleted(ids);
-  }, [supabase, markWorkersDeleted, currentUser]);
+    preserveDeletedWorkerEntries(targets)
+    markWorkersDeleted(ids)
+  },[isAdmin,canWriteBlock,currentUser,fetchWorkers,markWorkersDeleted])
+  const deleteWorker=useCallback((id:string)=>deleteWorkers([id]),[deleteWorkers])
+  const deleteAllWorkers=useCallback(async()=>{
+    if(!isAdmin)throw new Error('Chỉ quản trị viên được thực hiện.')
+    await deleteWorkers(workersRef.current.map(w=>w.id))
+  },[deleteWorkers,isAdmin])
 
   const importWorkers = useCallback(async (rows: Worker[]) => {
     if (rows.length === 0) return;
@@ -1459,9 +1207,9 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     // Block stale sessions/imports from resurrecting worker_ids with a WORKER_HARD_DELETE tombstone
     const tombstones = await fetchAuthoritativeDeletedTombstones(supabase, 72);
     const safeRows = rows.filter(r => !r.id || !isWorkerTombstoned(r.id, r.createdAt, tombstones));
-    if (safeRows.length === 0) {
+    if (safeRows.length !== rows.length) {
       await fetchWorkers(true);
-      return;
+      throw new Error("Tệp chứa hồ sơ đã xóa. Cần kiểm tra lại trước khi nhập.");
     }
 
     // Pre-validate duplicate active CCCD (against current active residents & within uploaded batch)
@@ -1510,6 +1258,11 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       return row;
     });
 
+    const importTag = process.env.NEXT_PUBLIC_STAY_V2 === 'enabled' ? crypto.randomUUID() : null;
+    const sendBatch = (rows: Record<string, unknown>[]) => {
+      const req = supabase.from('workers').upsert(rows, { onConflict: 'id' });
+      return importTag ? req.setHeader('x-client-info', 'pvt-excel/' + importTag) : req;
+    };
     // Batch size of 500 rows using upsert on the primary key
     const BATCH = 500;
     for (let i = 0; i < dbRows.length; i += BATCH) {
@@ -1519,21 +1272,15 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         : supportsExtendedSchemaRef.current
         ? rawBatch.map(r => stripAddress2025Columns(r, true))
         : rawBatch.map(stripExtendedColumns);
-      let { error } = await supabase
-        .from('workers')
-        .upsert(batch, { onConflict: 'id' });
+      let { error } = await sendBatch(batch);
       if (error && supportsAddress2025SchemaRef.current && isMissingColumnError(error)) {
         supportsAddress2025SchemaRef.current = false;
-        const fallback2025 = await supabase
-          .from('workers')
-          .upsert(rawBatch.map(r => stripAddress2025Columns(r, true)), { onConflict: 'id' });
+        const fallback2025 = await sendBatch(rawBatch.map(r => stripAddress2025Columns(r, true)));
         error = fallback2025.error;
       }
       if (error && isMissingColumnError(error)) {
         supportsExtendedSchemaRef.current = false;
-        const fallback = await supabase
-          .from('workers')
-          .upsert(rawBatch.map(stripExtendedColumns), { onConflict: 'id' });
+        const fallback = await sendBatch(rawBatch.map(stripExtendedColumns));
         error = fallback.error;
       }
       if (error) throw new Error(error.message);

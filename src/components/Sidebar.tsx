@@ -1,4 +1,5 @@
 'use client';
+import {useHubView} from '@/lib/useHubView';
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -140,8 +141,9 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   return (
     <Link
       href={item.href}
+      aria-current={isActive ? 'page' : undefined}
       title={collapsed ? item.label : undefined}
-      className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[12.5px] font-medium transition-colors duration-120 ${
+      className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-colors duration-120 ${
         isActive
           ? 'text-tx font-semibold'
           : 'text-nav hover:text-tx'
@@ -254,7 +256,8 @@ export default function Sidebar() {
     [currentUser?.assignedBlocks, isAdmin]
   );
 
-  const ktxOptions = React.useMemo(() => {
+  const hub=useHubView(currentUser?.id,currentUser?.role==='super_admin');
+  const catalog = React.useMemo(() => {
     const map = new Map<string, string>();
     const add = (name?: string) => {
       const clean = (name || '').trim();
@@ -273,13 +276,14 @@ export default function Sidebar() {
     if (accessibleKtxNames && accessibleKtxNames.length > 0) {
       const allowedKeys = new Set(accessibleKtxNames.map(normKtxText));
       const filtered = list.filter(k => allowedKeys.has(normKtxText(k)));
-      if (filtered.length > 0) list = filtered;
+      list = filtered;
     }
-    return list;
-  }, [ktxZones, structureKtxNames, allWorkers, accessibleKtxNames]);
+    return hub.options(list,ktxZones);
+  }, [hub,ktxZones, structureKtxNames, allWorkers, accessibleKtxNames]);
 
+  const ktxOptions=catalog.shown;
   const isSingleCampusLocked = Boolean(
-    !isAdmin && accessibleKtxNames && accessibleKtxNames.length === 1 && ktxOptions.length === 1
+    (catalog.all.length===1||ktxOptions.length===1&&hub.prefs.hidden.length>0)
   );
 
   const effectiveKtxScope =

@@ -17,7 +17,7 @@ import {
 } from '@/lib/systemSettings';
 import { invalidateRoomOrderCache } from '@/lib/roomOrder';
 
-export type KtxZoneStatus = 'active' | 'onboarding' | 'archived';
+export type KtxZoneStatus = 'active' | 'onboarding' | 'hidden' | 'archived';
 export type KtxLayoutStyle = 'rows' | 'multistory' | 'mixed';
 export type KtxRenderProfile = 'vincons_bespoke' | 'parametric_auto';
 export type KtxAccentColor = 'emerald' | 'cobalt' | 'amber' | 'indigo' | 'cyan' | 'rose';
@@ -99,6 +99,7 @@ export const KTX_ACCENT_KEYS: KtxAccentColor[] = [
 ];
 
 export interface KtxZoneRecord {
+  hub_default?:boolean;
   id: string;
   name: string;
   code: string;
@@ -433,7 +434,7 @@ function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord
   if (!name) return null;
   const code = String(raw.code || '').trim().toUpperCase() || generateZoneCode(name);
   const status: KtxZoneStatus =
-    raw.status === 'onboarding' || raw.status === 'archived' ? raw.status : 'active';
+    raw.status === 'onboarding' || raw.status === 'hidden' || raw.status === 'archived' ? raw.status : 'active';
   const layout_style: KtxLayoutStyle =
     raw.layout_style === 'multistory' || raw.layout_style === 'mixed' ? raw.layout_style : 'rows';
   const render_profile: KtxRenderProfile =
@@ -453,6 +454,7 @@ function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord
     id: String(raw.id || `zone-${code.toLowerCase()}-${idx}`),
     name,
     code,
+    hub_default:raw.hub_default===true,
     address: String(raw.address || '').trim(),
     status,
     layout_style,
@@ -573,7 +575,7 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
       // 1. Primary table: public.ktx_zones (extended Phase 2 columns with graceful fallback)
       let res = await supabase
         .from('ktx_zones')
-        .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
+        .select(process.env.NEXT_PUBLIC_KTX_HUB_V2==='enabled'?'id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at, hub_default':'id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
         .order('sort_order', { ascending: true })
         .order('name', { ascending: true });
 
@@ -2369,7 +2371,7 @@ export async function expandKtxZoneRooms(params: {
   };
 }
 
-export function useKtxZones() {
+export function useKtxZones(enabled = true) {
   const [zones, setZones] = useState<KtxZoneRecord[]>(() => _cachedZones || [DEFAULT_PRIMARY_ZONE]);
   const [loading, setLoading] = useState<boolean>(!_cachedZones);
 
@@ -2385,6 +2387,7 @@ export function useKtxZones() {
 
   useEffect(() => {
     let mounted = true;
+    if (!enabled) return;
     const onUpdate = (next: KtxZoneRecord[]) => {
       if (mounted) setZones(next);
     };
@@ -2416,7 +2419,7 @@ export function useKtxZones() {
       mounted = false;
       _zoneListeners.delete(onUpdate);
     };
-  }, []);
+  }, [enabled]);
 
   return { zones, loading, refresh };
 }

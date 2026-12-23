@@ -1,3 +1,4 @@
+import { inventory } from '@/lib/inventory';
 import { Worker, DEFAULT_ROOM_CAPACITY, compareKtxNames, RoomCapacityLookup } from '@/data/workers';
 import { getRoomGenderInfo, normalizeGender } from '@/lib/roomGender';
 import { FacilityItem, normalizeRoomLabel } from '@/lib/facilityCapacity';
@@ -8,12 +9,12 @@ export const CAPACITY_MODE_STORAGE_KEY = 'ktx_dashboard_capacity_mode_v1';
 export const CAPACITY_MODE_EVENT = 'ktx_capacity_mode_changed';
 
 export function loadCapacityMode(): CapacityMode {
-  if (typeof window === 'undefined') return 'design';
+  if (typeof window === 'undefined') return 'actual';
   try {
     const raw = window.localStorage.getItem(CAPACITY_MODE_STORAGE_KEY);
-    return raw === 'actual' ? 'actual' : 'design';
+    return raw === 'design' ? 'design' : 'actual';
   } catch {
-    return 'design';
+    return 'actual';
   }
 }
 
@@ -204,13 +205,7 @@ export function computeSystemMetrics(
   });
 
   // Filter only active physical accommodation rooms (exclude functional, hidden, and summary rows)
-  const activeFacilities = (facilitiesList || []).filter(f => {
-    if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) return false;
-    const k = (f.ktx || '').toLowerCase();
-    const d = (f.day || '').toLowerCase();
-    const r = (f.phong_khu_vuc || '').toLowerCase();
-    return !k.includes('tổng') && !k.includes('tong') && !d.includes('tổng') && !r.includes('tổng') && !/^\d+\s*phòng$/i.test(r.trim());
-  });
+  const activeFacilities = inventory(facilitiesList || []).rows;
 
   const activeKtxList = getActiveKtxList(safeWorkers, knownKtxList, facilitiesList);
 

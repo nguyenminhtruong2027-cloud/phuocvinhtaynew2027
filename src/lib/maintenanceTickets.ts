@@ -1,3 +1,4 @@
+import {readPages} from './verifiedPages';
 import { createClient } from '@/lib/supabase/client';
 import { extractRoomNumber, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
@@ -152,28 +153,20 @@ export async function fetchMaintenanceTickets(opts?: {
 
   const req = (async () => {
     const supabase = createClient();
-    let query = supabase
-      .from('maintenance_tickets')
-      .select(MAINTENANCE_TICKET_COLS)
-      .order('created_at', { ascending: false })
-      .limit(1000);
-
-    if (opts?.activeOnly) {
-      query = query.in('status', ['open', 'in_progress']);
+    let data: MaintenanceTicket[];
+    try {
+      data = await readPages<MaintenanceTicket>((from,to) => {
+        let q = supabase.from('maintenance_tickets').select(MAINTENANCE_TICKET_COLS,{count:'exact'})
+          .order('created_at',{ascending:false}).order('id');
+        if(opts?.activeOnly) q=q.in('status',['open','in_progress']);
+        return q.range(from,to) as unknown as PromiseLike<{data:MaintenanceTicket[]|null;count:number|null;error:{message:string}|null}>;
+      },100000,r=>r.id);
+    } catch(error) {
+      if (isMaintenanceTableMissingError(error as {message:string;code?:string})) return {tickets:[] as MaintenanceTicket[],tableMissing:true};
+      throw error;
     }
-
-    const { data, error } = await query;
-    if (error) {
-      if (isMaintenanceTableMissingError(error)) {
-        const res = { tickets: [] as MaintenanceTicket[], tableMissing: true };
-        _ticketsCache.set(cacheKey, { data: res, at: Date.now() });
-        return res;
-      }
-      throw new Error(error.message || 'Không thể tải danh sách phiếu bảo trì.');
-    }
-
     const res = {
-      tickets: (data || []) as MaintenanceTicket[],
+      tickets: data,
       tableMissing: false,
     };
     _ticketsCache.set(cacheKey, { data: res, at: Date.now() });

@@ -4,6 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/client';
 import { buildCanonicalBedKey, normalizeBedLabel } from '@/lib/bedSync';
 import { normalizeRoomLabel } from '@/lib/facilityCapacity';
+import {readPages} from './verifiedPages'
 import { getVNDateString } from '@/lib/vnDate';
 
 export type BedReservationStatus = 'active' | 'fulfilled' | 'cancelled';
@@ -114,20 +115,15 @@ export async function fetchActiveReservations(
   supabaseClient?: SupabaseClient
 ): Promise<{ data: BedReservation[]; missingTable: boolean; error?: string }> {
   const supabase = supabaseClient ?? createClient();
-  const { data, error } = await supabase
-    .from('bed_reservations')
-    .select(BED_RESERVATION_COLS)
-    .eq('status', 'active')
-    .order('expected_date', { ascending: true })
-    .order('created_at', { ascending: false });
-
-  if (error) {
-    if (isMissingTableError(error)) {
-      return { data: [], missingTable: true };
-    }
-    return { data: [], missingTable: false, error: error.message };
+  try{
+    const data=await readPages<BedReservation>((a,b)=>supabase.from('bed_reservations')
+      .select(BED_RESERVATION_COLS,{count:'exact'}).eq('status','active')
+      .order('expected_date').order('created_at',{ascending:false}).order('id').range(a,b),100000,r=>r.id)
+    return {data,missingTable:false}
+  }catch(error){
+    if(isMissingTableError(error as {code?:string;message?:string}))return {data:[],missingTable:true}
+    return {data:[],missingTable:false,error:error instanceof Error?error.message:'Không đọc được giữ chỗ.'}
   }
-  return { data: (data ?? []) as BedReservation[], missingTable: false };
 }
 
 export async function createBedReservations(
@@ -200,7 +196,7 @@ export async function cancelBedReservation(
   const { error } = await supabase
     .from('bed_reservations')
     .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-    .eq('id', reservationId);
+    .eq('id', reservationId).eq('status','active').select('id').single();
 
   if (error) {
     return { ok: false, error: error.message };
@@ -215,15 +211,15 @@ export async function cancelBedReservationsBatch(
   const ids = Array.from(new Set(reservationIds.filter(Boolean)));
   if (ids.length === 0) return { ok: true, count: 0 };
   const supabase = supabaseClient ?? createClient();
-  const { error } = await supabase
+  const { data:cancelled,error } = await supabase
     .from('bed_reservations')
     .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-    .in('id', ids);
+    .in('id', ids).eq('status','active').select('id');
 
   if (error) {
     return { ok: false, count: 0, error: error.message };
   }
-  return { ok: true, count: ids.length };
+  return { ok: true, count: cancelled?.length??0 };
 }
 
 /**
@@ -260,7 +256,7 @@ export async function fulfillReservationForBed(
         fulfilled_worker_id: workerId || null,
         updated_at: new Date().toISOString(),
       })
-      .in('id', matchingIds);
+      .in('id', matchingIds).eq('status','active');
 
     return !updErr;
   } catch {
@@ -295,16 +291,16 @@ export async function autoExpireOverdueReservations(
     if (rows.length === 0) return { expiredCount: 0, missingTable: false };
 
     const ids = rows.map(r => String(r.id)).filter(Boolean);
-    const { error: updErr } = await supabase
+    const { error: updErr,data:expired } = await supabase
       .from('bed_reservations')
       .update({
         status: 'cancelled',
         updated_at: new Date().toISOString(),
       })
-      .in('id', ids);
+      .in('id', ids).eq('status','active').lt('expected_date',cutoffVN).select('id');
 
     if (updErr) return { expiredCount: 0, missingTable: false };
-    return { expiredCount: ids.length, missingTable: false };
+    return { expiredCount: expired?.length??0, missingTable: false };
   } catch {
     return { expiredCount: 0, missingTable: false };
   }

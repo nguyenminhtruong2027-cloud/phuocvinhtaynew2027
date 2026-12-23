@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubView} from '@/lib/useHubView';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -62,10 +63,10 @@ export default function GlobalTopBar() {
   const router = useRouter();
   const { currentUser, isAdmin, isTechnician } = useAuth();
   const { workers } = useWorkers();
-  const { zones: ktxZones } = useKtxZones();
+  const { zones: ktxZones,loading:hubLoading } = useKtxZones();
   const { ktxNames: structureKtxNames } = useKtxStructure();
   const {
-    selectedKtxScope,
+    selectedKtxScope,setViewScope,
     setSelectedKtxScope,
     scopedIntegrityAlertCount,
     openIntegrityCenter,
@@ -149,7 +150,8 @@ export default function GlobalTopBar() {
     [currentUser?.assignedBlocks, isAdmin]
   );
 
-  const ktxOptions = useMemo(() => {
+  const hub=useHubView(currentUser?.id,currentUser?.role==='super_admin');
+  const catalog = useMemo(() => {
     const map = new Map<string, string>();
     const add = (name?: string) => {
       const clean = (name || '').trim();
@@ -170,21 +172,29 @@ export default function GlobalTopBar() {
     if (accessibleKtxNames && accessibleKtxNames.length > 0) {
       const allowedKeys = new Set(accessibleKtxNames.map(normKtxText));
       const filtered = list.filter(k => allowedKeys.has(normKtxText(k)));
-      if (filtered.length > 0) list = filtered;
+      list = filtered;
     }
-    return list;
-  }, [ktxZones, structureKtxNames, workers, accessibleKtxNames]);
+    return hub.options(list,ktxZones);
+  }, [hub,ktxZones, structureKtxNames, workers, accessibleKtxNames]);
 
+  const ktxOptions=catalog.shown;
   const isSingleCampusLocked = Boolean(
-    !isAdmin && accessibleKtxNames && accessibleKtxNames.length === 1 && ktxOptions.length === 1
+    (catalog.all.length===1||ktxOptions.length===1&&hub.prefs.hidden.length>0)
   );
 
-  // Auto-pin single-campus managers to their assigned campus
-  useEffect(() => {
-    if (isSingleCampusLocked && ktxOptions[0] && selectedKtxScope !== ktxOptions[0]) {
-      setSelectedKtxScope(ktxOptions[0]);
-    }
-  }, [isSingleCampusLocked, ktxOptions, selectedKtxScope, setSelectedKtxScope]);
+  const appliedChoice=useRef('');
+  useEffect(()=>{
+    if(hubLoading||!currentUser?.id||!ktxOptions.length)return;
+    const saved=(hub.prefs.remember&&hub.prefs.last)||hub.prefs.primary||ktxZones.find(z=>z.hub_default)?.name;
+    const token=currentUser.id+'|'+(saved||'');
+    const invalid=selectedKtxScope!=='all'&&!ktxOptions.includes(selectedKtxScope);
+    let next=selectedKtxScope;
+    if(isSingleCampusLocked||invalid)next=ktxOptions[0];
+    if(appliedChoice.current!==token&&saved&&(ktxOptions.includes(saved)||saved==='all'&&!isSingleCampusLocked))next=saved;
+    if(!saved||ktxOptions.includes(saved)||saved==='all')appliedChoice.current=token;
+
+    if(next!==selectedKtxScope)setViewScope(next);
+  },[isSingleCampusLocked,ktxOptions,selectedKtxScope,setViewScope,hub,hubLoading,currentUser?.id,ktxZones]);
 
   // If saved scope doesn't exist in current catalog, keep 'all' safely when options exist
   const effectiveScope =
@@ -222,7 +232,7 @@ export default function GlobalTopBar() {
   return (
     <header
       aria-label="Thanh điều hướng nhanh toàn hệ thống"
-      className="hidden lg:flex relative z-30 h-12 shrink-0 items-center justify-between gap-4 px-5 bg-side border-b border-bdr"
+      className="pvt-topbar hidden lg:flex relative z-30 h-12 shrink-0 items-center justify-between gap-4 px-5 bg-side border-b border-bdr"
     >
       {/* Zone 1: Single Clean KTX Scope Switcher + Compact Route Context */}
       <div className="flex items-center gap-3 min-w-0 shrink-0">
@@ -238,7 +248,7 @@ export default function GlobalTopBar() {
             )}
             {isSingleCampusLocked ? (
               <span
-                title={`Tài khoản được phân quyền chuyên trách tại ${ktxOptions[0]}`}
+                title={`Khu hiển thị hiện tại ${ktxOptions[0]}`}
                 className={`pl-6 pr-3 py-1.5 rounded-lg bg-surf border text-xs font-semibold text-tx max-w-[220px] truncate ${
                   activeZoneAccent ? activeZoneAccent.borderClass : 'border-bdr2'
                 }`}

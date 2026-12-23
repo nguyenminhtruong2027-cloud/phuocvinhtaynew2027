@@ -1,5 +1,6 @@
 'use client';
 
+import {useHubFilter} from '@/lib/useHubView';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -238,13 +239,14 @@ export default function CheckoutPage() {
   }, []);
 
   // Cascading options
+  const {visible:hubVisible,loading:zoneLoading}=useHubFilter();
   const availableKtxList = useMemo(() => {
     const set = new Set<string>();
     (hierarchy.ktxList || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
     (ktxNames || []).forEach(k => { if (k?.trim()) set.add(k.trim()); });
     if (form.ktx?.trim() && !isCustomKtx) set.add(form.ktx.trim());
-    return Array.from(set).sort(naturalCompare);
-  }, [hierarchy.ktxList, ktxNames, form.ktx, isCustomKtx]);
+    return Array.from(set).filter(hubVisible).sort(naturalCompare);
+  }, [hierarchy.ktxList, ktxNames, form.ktx, isCustomKtx,hubVisible]);
 
   const availableDayList = useMemo(() => {
     const currentKtx = (form.ktx || '').trim();
@@ -720,6 +722,7 @@ export default function CheckoutPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(zoneLoading||!hubVisible(form.ktx)){setError(zoneLoading?'Đang kiểm tra khu, vui lòng thử lại.':'Khu đang tạm ngừng. Hãy liên hệ ban quản lý KTX.');return;}
     if (submitting) {
       checkoutLog('warn', 'handleSubmit:ignored_duplicate_submit', {});
       return;
