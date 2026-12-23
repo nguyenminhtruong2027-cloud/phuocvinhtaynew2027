@@ -61,6 +61,7 @@ import {
   PHASE2_MIGRATION_FILE,
   PHASE3_MIGRATION_FILE,
   PHASE4_MIGRATION_FILE,
+  RETENTION_FIX_MIGRATION_FILE,
   runDatabaseHealthAudit,
   repairDatabaseBedSync,
   runDatabaseHousekeeping,
@@ -317,16 +318,20 @@ export default function DbHealthClient() {
         measureDatabaseQueryLatencies(),
       ]);
 
+      const hasReport = Boolean(auditRes.report);
+      const checks = auditRes.report?.security_checks;
       const isP2Missing = !auditRes.migrationMissing && telRes.migrationMissing;
       const isP3Missing =
         !auditRes.migrationMissing &&
         !telRes.migrationMissing &&
-        !auditRes.report?.security_checks?.retention_cleanup_ready;
+        hasReport &&
+        !checks?.retention_cleanup_ready;
       const isP4Missing =
         !auditRes.migrationMissing &&
         !isP2Missing &&
         !isP3Missing &&
-        !auditRes.report?.security_checks?.phase4_canonical_triggers_ready;
+        hasReport &&
+        !checks?.phase4_canonical_triggers_ready;
 
       setMigrationMissing(auditRes.migrationMissing);
       setPhase2Missing(isP2Missing);
@@ -424,8 +429,10 @@ export default function DbHealthClient() {
     try {
       const res = await runDatabaseHousekeeping();
       if (res.migrationMissing) {
-        setPhase2Missing(true);
-        toast.warning('Vui lòng chạy file SQL nâng cấp Giai đoạn 2 trước khi chạy bảo trì.');
+        if (!report?.security_checks?.housekeeping_ready) {
+          setPhase2Missing(true);
+        }
+        toast.warning('Không gọi được hàm bảo trì trên Supabase. Vui lòng kiểm tra schema cache hoặc file SQL nâng cấp.');
         return;
       }
       if (res.error || !res.result?.ok) {
@@ -474,11 +481,21 @@ export default function DbHealthClient() {
     try {
       const res = await runDatabaseRetentionCleanup(auditRetentionDays, qrRetentionDays, dryRun);
       if (res.rpcMissing) {
-        setPhase3Missing(true);
-        toast.warning('Vui lòng chạy file SQL nâng cấp Giai đoạn 3 trước khi dùng tính năng dọn gọn log.');
+        if (!report?.security_checks?.retention_cleanup_ready) {
+          setPhase3Missing(true);
+        }
+        toast.warning('Chưa tìm thấy hàm dọn gọn log cũ trên Supabase. Vui lòng chạy bản vá nhỏ fix_retention_cleanup_audit_logs_column.sql (không cần chạy lại Giai đoạn 3).');
         return;
       }
       if (res.error || !res.result?.ok) {
+        const errLower = (res.error || '').toLowerCase();
+        if (errLower.includes('created_at') && errLower.includes('does not exist')) {
+          toast.error(
+            `Hàm dọn gọn log cũ trên Supabase đang tham chiếu nhầm cột audit_logs.created_at (đúng phải là timestamp). Vui lòng chạy duy nhất bản vá nhỏ: ${RETENTION_FIX_MIGRATION_FILE}`
+          );
+          void handleCopyPath(RETENTION_FIX_MIGRATION_FILE);
+          return;
+        }
         toast.error(res.error || res.result?.error || 'Không thể chạy dọn gọn log cũ.');
         return;
       }
@@ -506,8 +523,10 @@ export default function DbHealthClient() {
     try {
       const res = await normalizeAllDataCanonical();
       if (res.rpcMissing) {
-        setPhase4Missing(true);
-        toast.warning('Vui lòng chạy file SQL nâng cấp Giai đoạn 4 trước khi chạy chuẩn hóa dữ liệu.');
+        if (!report?.security_checks?.phase4_canonical_triggers_ready) {
+          setPhase4Missing(true);
+        }
+        toast.warning('Không tìm thấy hàm chuẩn hóa dữ liệu trên Supabase. Vui lòng chạy bản bổ sung an toàn 20261223150000_db_health_audit_and_missing_schema_safe.sql.');
         return;
       }
       if (res.error || !res.result?.ok) {
@@ -734,6 +753,7 @@ export default function DbHealthClient() {
                   UPGRADE_MIGRATION_FILE,
                   PHASE2_MIGRATION_FILE,
                   PHASE3_MIGRATION_FILE,
+                  RETENTION_FIX_MIGRATION_FILE,
                   PHASE4_MIGRATION_FILE,
                 ].map(file => (
                   <div key={file} className="flex flex-wrap items-center gap-2">
@@ -757,17 +777,20 @@ export default function DbHealthClient() {
       )}
 
       {/* Phase 2 / Phase 3 / Phase 4 Migration Pending Notice */}
-      {!migrationMissing && (phase2Missing || phase3Missing || phase4Missing) && (() => {
+      {!migrationMissing &&
+        healthMetrics.secPassed < healthMetrics.secTotal &&
+        (phase2Missing || phase3Missing || phase4Missing) &&
+        (() => {
         const nextFile = phase2Missing
           ? PHASE2_MIGRATION_FILE
           : phase3Missing
-            ? PHASE3_MIGRATION_FILE
+            ? RETENTION_FIX_MIGRATION_FILE
             : PHASE4_MIGRATION_FILE;
         const bannerTitle = phase2Missing
-          ? 'Có bản nâng cấp CSDL Giai đoạn 2, 3 & 4 (RLS, Storage, Atomic RPC, Tốc độ & Chuẩn hóa dữ liệu)'
+          ? 'Thiếu RPC thống kê dung lượng & bảo trì định kỳ (kiểm tra trước khi chạy; không ghi đè RPC v3 đang chạy)'
           : phase3Missing
-            ? 'Có bản nâng cấp CSDL Giai đoạn 3 & 4 (Vá Trigger lịch sử, Khóa RLS/Giao ca, Atomic RPC & Tốc độ)'
-            : 'Có bản nâng cấp CSDL Giai đoạn 4 (Tăng tốc 3–5x, Chuẩn hóa dữ liệu tự động, Chống ghi đè đồng thời & 7 chỉ mục hiệu năng)';
+            ? 'Thiếu hàm dọn gọn log cũ — chỉ cần chạy bản vá nhỏ bên dưới (không chạy lại Giai đoạn 3)'
+            : 'Có bản bổ sung CSDL an toàn Giai đoạn 4 & Hub V2 (không ghi đè RPC v3 đang chạy; bổ sung Trigger chuẩn hóa, gói khởi động nhanh, 7 chỉ mục & ktx_zone_events)';
         return (
           <div className="rounded-2xl tint-wn border border-wn/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">

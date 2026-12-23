@@ -22,6 +22,7 @@ export interface FullSystemBackupSnapshot {
   generatedAtVN: string;
   actor: string;
   totalRecords: number;
+  skippedTables?: string[];
   summaries: BackupTableSummary[];
   tables: Record<string, Record<string, unknown>[]>;
 }
@@ -30,9 +31,11 @@ const BACKUP_TABLES: {
   key: string;
   label: string;
   sheetName: string;
+  pk?: string;
   maxRows?: number;
   orderBy?: string;
   ktxColumn?: string;
+  optional?: boolean;
 }[] = [
   { key: 'ktx_zones', label: 'Danh mục Khu KTX (Multi-Hub)', sheetName: 'Danh_Muc_KTX', maxRows: 200, orderBy: 'sort_order', ktxColumn: 'name' },
   { key: 'workers', label: 'Danh sách Công nhân', sheetName: 'Cong_Nhan', maxRows: 15000, ktxColumn: 'ktx' },
@@ -40,20 +43,34 @@ const BACKUP_TABLES: {
   { key: 'bed_reservations', label: 'Giữ chỗ giường đoàn sắp vào', sheetName: 'Giu_Cho_Giuong', maxRows: 5000, orderBy: 'created_at', ktxColumn: 'ktx' },
   { key: 'facilities', label: 'Cơ sở vật chất', sheetName: 'Co_So_Vat_Chat', maxRows: 10000, ktxColumn: 'ktx' },
   { key: 'room_units', label: 'Cấu hình Phòng & Giới tính', sheetName: 'Cau_Hinh_Phong', maxRows: 5000, ktxColumn: 'ktx' },
-  { key: 'system_settings', label: 'Cấu hình Hệ thống & 3D', sheetName: 'Cau_Hinh_He_Thong', maxRows: 500, orderBy: 'key' },
+  { key: 'room_locks', label: 'Trạng thái Khóa phòng', sheetName: 'Khoa_Phong', pk: 'room_key', maxRows: 5000, orderBy: 'updated_at', ktxColumn: 'ktx', optional: true },
+  { key: 'room_leaders', label: 'Danh sách Trưởng phòng', sheetName: 'Truong_Phong', pk: 'room_key', maxRows: 5000, orderBy: 'updated_at', ktxColumn: 'ktx', optional: true },
+  { key: 'system_settings', label: 'Cấu hình Hệ thống & 3D', sheetName: 'Cau_Hinh_He_Thong', pk: 'key', maxRows: 500, orderBy: 'key' },
   { key: 'maintenance_tickets', label: 'Phiếu Kỹ thuật & Bảo trì', sheetName: 'Phieu_Bao_Tri', maxRows: 5000, orderBy: 'created_at', ktxColumn: 'ktx' },
+  { key: 'preventive_maintenance_schedules', label: 'Lịch Bảo trì Định kỳ', sheetName: 'Bao_Tri_Dinh_Ky', maxRows: 2000, orderBy: 'next_due_date', ktxColumn: 'ktx', optional: true },
   { key: 'worker_registrations', label: 'Hồ sơ Đăng ký QR', sheetName: 'Ho_So_QR', maxRows: 5000, orderBy: 'created_at', ktxColumn: 'ktx' },
+  { key: 'checkout_requests', label: 'Đơn Báo dọn ra QR', sheetName: 'Don_Don_Ra_QR', maxRows: 5000, orderBy: 'created_at', ktxColumn: 'ktx', optional: true },
+  { key: 'departed_workers', label: 'Danh sách CN đã rời KTX', sheetName: 'CN_Da_Roi_KTX', maxRows: 15000, orderBy: 'departed_at', ktxColumn: 'ktx', optional: true },
   { key: 'worker_entry_log', label: 'Nhật ký Biến động Vào', sheetName: 'Bien_Dong_Vao', maxRows: 5000, orderBy: 'entered_at', ktxColumn: 'ktx' },
   { key: 'worker_deletion_log', label: 'Nhật ký Biến động Ra', sheetName: 'Bien_Dong_Ra', maxRows: 5000, orderBy: 'deleted_at', ktxColumn: 'ktx' },
   { key: 'worker_stay_history', label: 'Kho Lịch sử Lưu trú', sheetName: 'Lich_Su_Luu_Tru', maxRows: 10000, orderBy: 'archived_at', ktxColumn: 'ktx' },
   { key: 'shift_handover_logs', label: 'Sổ Giao ca 24/7', sheetName: 'So_Giao_Ca', maxRows: 3000, orderBy: 'created_at' },
+  { key: 'duty_assignments', label: 'Phân công Lịch trực', sheetName: 'Lich_Truc', maxRows: 3000, orderBy: 'duty_date', ktxColumn: 'duty_ktx', optional: true },
+  { key: 'gate_activity_logs', label: 'Nhật ký Cổng & Về trễ', sheetName: 'Nhat_Ky_Cong', maxRows: 5000, orderBy: 'check_in_at', ktxColumn: 'ktx', optional: true },
+  { key: 'workflow_proposals', label: 'Đề xuất & Phê duyệt nội bộ', sheetName: 'De_Xuat_Duyet', maxRows: 5000, orderBy: 'requested_at', ktxColumn: 'source_ktx', optional: true },
+  { key: 'attendance_sessions', label: 'Phiên Điểm danh QR', sheetName: 'Phien_Diem_Danh', maxRows: 3000, orderBy: 'opened_at', ktxColumn: 'zone_ktx', optional: true },
+  { key: 'attendance_records', label: 'Kết quả Điểm danh QR', sheetName: 'Ket_Qua_Diem_Danh', maxRows: 15000, orderBy: 'checked_in_at', ktxColumn: 'ktx', optional: true },
+  { key: 'room_attendance_logs', label: 'Điểm danh Phòng hàng đêm', sheetName: 'Diem_Danh_Phong', maxRows: 10000, orderBy: 'attendance_date', ktxColumn: 'ktx', optional: true },
   { key: 'tam_tru_batches', label: 'Nhật ký Đợt nộp Tạm trú', sheetName: 'Dot_Nop_Tam_Tru', maxRows: 2000, orderBy: 'created_at' },
   { key: 'daily_occupancy_snapshots', label: 'Snapshot Quân số Hàng ngày', sheetName: 'Snapshot_Hang_Ngay', maxRows: 3000, orderBy: 'snapshot_date', ktxColumn: 'ktx' },
   { key: 'worker_disciplines', label: 'Sổ Vi phạm & Kỷ luật KTX', sheetName: 'Vi_Pham_Ky_Luat', maxRows: 5000, orderBy: 'created_at' },
   { key: 'worker_blacklist', label: 'Danh sách Đen (Blacklist)', sheetName: 'Danh_Sach_Den', maxRows: 5000, orderBy: 'created_at' },
+  { key: 'ktx_zone_events', label: 'Nhật ký Đóng/Mở Khu KTX', sheetName: 'Su_Kien_Khu_KTX', maxRows: 2000, orderBy: 'changed_at', optional: true },
   { key: 'profiles', label: 'Tài khoản & Phân quyền', sheetName: 'Tai_Khoan', maxRows: 1000 },
   { key: 'audit_logs', label: 'Nhật ký Hệ thống', sheetName: 'Nhat_Ky_He_Thong', maxRows: 2000, orderBy: 'timestamp' },
 ];
+
+export const BACKUP_TABLES_COUNT = BACKUP_TABLES.length;
 
 function formatVNFileTimestamp(date: Date): string {
   const vnOffset = 7 * 60;
@@ -87,11 +104,24 @@ function flattenRowForExcel(row: Record<string, unknown>): Record<string, string
   return out;
 }
 
+function isMissingTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: string }).code || '').toUpperCase();
+  const msg = String((err as { message?: string }).message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('could not find the table') ||
+    (msg.includes('relation ') && msg.includes('does not exist'))
+  );
+}
+
 async function fetchPagedTable(
   table: string,
   maxRows = 5000,
-  orderBy?: string
-): Promise<{ rows: Record<string, unknown>[]; ok: boolean; error?: string }> {
+  orderBy?: string,
+  pk?: string
+): Promise<{ rows: Record<string, unknown>[]; ok: boolean; missingTable?: boolean; error?: string }> {
   const supabase = createClient();
 
   // Special case for profiles: prefer SECURITY DEFINER RPC so Super Admin gets all profiles reliably
@@ -106,7 +136,7 @@ async function fetchPagedTable(
     }
   }
 
-  const primary = table === 'system_settings' ? 'key' : 'id';
+  const primary = pk || (table === 'system_settings' ? 'key' : 'id');
   try {
     const rows = await readPages<Record<string,unknown>>((from,to) => {
       let query = supabase.from(table).select('*',{count:'exact'});
@@ -118,6 +148,7 @@ async function fetchPagedTable(
     return {
       rows: [],
       ok: false,
+      missingTable: isMissingTableError(err),
       error: err instanceof Error ? err.message : 'Lỗi kết nối bảng dữ liệu',
     };
   }
@@ -136,7 +167,7 @@ export async function fetchFullSystemBackupSnapshot(
 
   const results = await Promise.all(
     BACKUP_TABLES.map(async (cfg) => {
-      const res = await fetchPagedTable(cfg.key, cfg.maxRows ?? 5000, cfg.orderBy);
+      const res = await fetchPagedTable(cfg.key, cfg.maxRows ?? 5000, cfg.orderBy, cfg.pk);
       if (isScopedSingleKtx && cfg.ktxColumn && res.rows.length > 0) {
         const col = cfg.ktxColumn;
         const filteredRows = res.rows.filter(
@@ -150,9 +181,16 @@ export async function fetchFullSystemBackupSnapshot(
 
   const tables: Record<string, Record<string, unknown>[]> = {};
   const summaries: BackupTableSummary[] = [];
+  const skippedTables: string[] = [];
   let totalRecords = 0;
 
   results.forEach(({ cfg, res }) => {
+    // Gracefully skip optional newer tables that do not exist yet on older DB schemas
+    // so backups stay 100% consistent with parseAndValidateBackupJson().
+    if (cfg.optional && !res.ok && res.missingTable) {
+      skippedTables.push(cfg.key);
+      return;
+    }
     tables[cfg.key] = res.rows;
     totalRecords += res.rows.length;
     summaries.push({
@@ -166,7 +204,7 @@ export async function fetchFullSystemBackupSnapshot(
   });
 
   return {
-    schemaVersion: '1.1',
+    schemaVersion: '1.2',
     systemName: isScopedSingleKtx
       ? `${normalizedScope} — Bản sao lưu theo khu KTX`
       : 'Hệ thống Quản lý Ký túc xá (Multi-KTX Hub)',
@@ -174,6 +212,7 @@ export async function fetchFullSystemBackupSnapshot(
     generatedAtVN,
     actor,
     totalRecords,
+    ...(skippedTables.length > 0 ? { skippedTables } : {}),
     summaries,
     tables,
   };

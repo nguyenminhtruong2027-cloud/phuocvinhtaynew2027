@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth, UserRole } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { createClient, getSupabaseConfig } from '@/lib/supabase/client';
-import { UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, AlertCircle, CheckCircle, Building2, Search, Database, Check, Copy, KeyRound, UserCog, Wrench, HardDriveDownload, FileSpreadsheet, FileJson, RotateCcw, UtensilsCrossed } from 'lucide-react';
+import { UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, AlertCircle, CheckCircle, Building2, Search, Database, Check, Copy, KeyRound, UserCog, Wrench, HardDriveDownload, FileSpreadsheet, FileJson, RotateCcw, UtensilsCrossed, ChevronDown, ChevronUp } from 'lucide-react';
 import { useKtxStructure, KtxBlockGroup } from '@/lib/ktxStructure';
 import { fetchFacilitiesList } from '@/lib/facilityCapacity';
 import { naturalSortCompare } from '@/data/workers';
@@ -21,10 +21,12 @@ import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import { StatusTag } from '@/components/ui/StatusTag';
 import {
+  BACKUP_TABLES_COUNT,
   exportFullSystemExcelBackup,
   exportFullSystemJsonBackup,
   FullSystemBackupSnapshot,
 } from '@/lib/systemBackup';
+import { isUpgradeRpcMissingError } from '@/lib/databaseUpgrade';
 import { BED_RESERVATIONS_SETUP_SQL } from '@/lib/bedReservations';
 import { OPERATIONAL_UPGRADE_SECURITY_SQL, resetSystemSettingsAvailabilityFlag } from '@/lib/systemSettings';
 import { isMissingColumnError } from '@/lib/cccdHelpers';
@@ -237,6 +239,7 @@ export default function UserManagementClient() {
     operationalUpgrade: 'unknown' | 'applied' | 'missing';
     checkedAt?: string;
   }>({ entryLog: 'unknown', rlsLookup: 'unknown', superAdminRbac: 'unknown', packageASecurity: 'unknown', technicianMaintenance: 'unknown', disciplineBlacklist: 'unknown', bedReservations: 'unknown', operationalUpgrade: 'unknown' });
+  const [showMigrationPanel, setShowMigrationPanel] = useState(false);
   const [copiedMigrationPath, setCopiedMigrationPath] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState<'excel' | 'json' | null>(null);
   const [lastBackup, setLastBackup] = useState<{ format: 'Excel' | 'JSON'; snapshot: FullSystemBackupSnapshot } | null>(null);
@@ -277,46 +280,28 @@ export default function UserManagementClient() {
 
     try {
       const { error: entryErr } = await supabase.from('worker_entry_log').select('id').limit(1);
-      if (!entryErr) {
-        entryLog = 'applied';
-      } else {
-        const msg = entryErr.message.toLowerCase();
-        entryLog = msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not find') ? 'missing' : 'applied';
-      }
+      entryLog = !entryErr || !isUpgradeRpcMissingError(entryErr) ? 'applied' : 'missing';
     } catch {
       entryLog = 'missing';
     }
 
     try {
       const { error: rpcErr } = await supabase.rpc('lookup_worker_qr', { p_code: '__ping__' });
-      if (!rpcErr) {
-        rlsLookup = 'applied';
-      } else {
-        const msg = rpcErr.message.toLowerCase();
-        rlsLookup = msg.includes('could not find the function') || msg.includes('does not exist') ? 'missing' : 'applied';
-      }
+      rlsLookup = !rpcErr || !isUpgradeRpcMissingError(rpcErr) ? 'applied' : 'missing';
     } catch {
       rlsLookup = 'missing';
     }
 
     try {
       const { data: rbacReady, error: rbacErr } = await supabase.rpc('check_super_admin_rbac_ready');
-      if (!rbacErr && rbacReady === true) {
-        superAdminRbac = 'applied';
-      } else {
-        superAdminRbac = 'missing';
-      }
+      superAdminRbac = !rbacErr && rbacReady === true ? 'applied' : 'missing';
     } catch {
       superAdminRbac = 'missing';
     }
 
     try {
       const { data: pkgAReady, error: pkgAErr } = await supabase.rpc('check_package_a_security_ready');
-      if (!pkgAErr && pkgAReady === true) {
-        packageASecurity = 'applied';
-      } else {
-        packageASecurity = 'missing';
-      }
+      packageASecurity = !pkgAErr && pkgAReady === true ? 'applied' : 'missing';
     } catch {
       packageASecurity = 'missing';
     }
@@ -324,15 +309,7 @@ export default function UserManagementClient() {
     let technicianMaintenance: 'applied' | 'missing' = 'missing';
     try {
       const { error: maintErr } = await supabase.from('maintenance_tickets').select('id').limit(1);
-      if (!maintErr) {
-        technicianMaintenance = 'applied';
-      } else {
-        const msg = maintErr.message.toLowerCase();
-        technicianMaintenance =
-          msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not find')
-            ? 'missing'
-            : 'applied';
-      }
+      technicianMaintenance = !maintErr || !isUpgradeRpcMissingError(maintErr) ? 'applied' : 'missing';
     } catch {
       technicianMaintenance = 'missing';
     }
@@ -340,15 +317,7 @@ export default function UserManagementClient() {
     let disciplineBlacklist: 'applied' | 'missing' = 'missing';
     try {
       const { error: blErr } = await supabase.from('worker_blacklist').select('id').limit(1);
-      if (!blErr) {
-        disciplineBlacklist = 'applied';
-      } else {
-        const msg = blErr.message.toLowerCase();
-        disciplineBlacklist =
-          msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not find')
-            ? 'missing'
-            : 'applied';
-      }
+      disciplineBlacklist = !blErr || !isUpgradeRpcMissingError(blErr) ? 'applied' : 'missing';
     } catch {
       disciplineBlacklist = 'missing';
     }
@@ -356,15 +325,7 @@ export default function UserManagementClient() {
     let bedReservations: 'applied' | 'missing' = 'missing';
     try {
       const { error: brErr } = await supabase.from('bed_reservations').select('id').limit(1);
-      if (!brErr) {
-        bedReservations = 'applied';
-      } else {
-        const msg = brErr.message.toLowerCase();
-        bedReservations =
-          msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not find')
-            ? 'missing'
-            : 'applied';
-      }
+      bedReservations = !brErr || !isUpgradeRpcMissingError(brErr) ? 'applied' : 'missing';
     } catch {
       bedReservations = 'missing';
     }
@@ -1555,7 +1516,7 @@ export default function UserManagementClient() {
                   <StatusTag tone="amber" size="sm" icon={Crown}>Super Admin</StatusTag>
                 </div>
                 <p className="text-xs text-mu mt-1 leading-relaxed">
-                  Đóng gói đồng bộ toàn bộ 11 bảng dữ liệu vận hành (Công nhân, Giường, CSVC, Cấu hình phòng, Phiếu bảo trì, Hồ sơ QR, Biến động vào/ra, Vi phạm Kỷ luật, Danh sách Đen, Tài khoản & Nhật ký) về máy để lưu trữ định kỳ hoặc phục hồi khẩn cấp.
+                  Đóng gói đồng bộ toàn bộ {BACKUP_TABLES_COUNT} bảng dữ liệu vận hành (Công nhân, Giường, CSVC, Khóa phòng, Trưởng phòng, Báo dọn ra QR, Đã rời KTX, Điểm danh, Nhật ký cổng, Bảo trì, Hồ sơ QR, Lịch sử lưu trú, Giao ca, Tạm trú, Kỷ luật, Danh sách Đen, Tài khoản &amp; Nhật ký) về máy để lưu trữ định kỳ hoặc phục hồi khẩn cấp.
                 </p>
               </div>
             </div>
@@ -1633,38 +1594,51 @@ export default function UserManagementClient() {
         </div>
       )}
 
-      {/* Database Migration Readiness Panel */}
+      {/* Database Migration Readiness Panel (Collapsible legacy check) */}
       <div className="bg-card border border-border rounded-2xl shadow-sm p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowMigrationPanel(v => !v)}
+            className="flex items-center gap-2.5 text-left cursor-pointer min-w-0"
+          >
             <div className="w-9 h-9 rounded-xl bg-bdg border border-bdr2 flex items-center justify-center text-lnk shrink-0">
               <Database size={17} />
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-foreground">Trạng thái nâng cấp Database (SQL Migrations)</h2>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-bold text-foreground">Lịch sử kiểm tra bản vá nền tảng (8 SQL cũ)</h2>
+                {showMigrationPanel ? <ChevronUp size={15} className="text-muted-foreground" /> : <ChevronDown size={15} className="text-muted-foreground" />}
+              </div>
               <p className="text-xs text-muted-foreground">
-                Kiểm tra 7 bản vá SQL trong thư mục <code className="px-1 py-0.5 rounded bg-muted">supabase/migrations/</code> đã được chạy trên Supabase hay chưa
+                Kiểm toán tổng thể đã chuyển sang tab <strong className="text-foreground">CSDL &amp; Sao lưu</strong> — chỉ mở khi cần đối chiếu các bản vá khởi tạo ban đầu.
               </p>
             </div>
+          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canRunMigrations ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMigrationPanel(true);
+                  void checkDatabaseMigrations();
+                }}
+                disabled={checkingMigrations}
+                className="btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw size={13} className={checkingMigrations ? 'animate-spin' : ''} />
+                <span>{checkingMigrations ? 'Đang kiểm tra...' : 'Kiểm tra'}</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-muted text-muted-foreground text-[11px] font-medium">
+                <Lock size={12} /> Super Admin
+              </span>
+            )}
           </div>
-          {canRunMigrations ? (
-            <button
-              type="button"
-              onClick={checkDatabaseMigrations}
-              disabled={checkingMigrations}
-              className="btn-secondary text-xs flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-            >
-              <RefreshCw size={13} className={checkingMigrations ? 'animate-spin' : ''} />
-              <span>{checkingMigrations ? 'Đang kiểm tra...' : 'Kiểm tra kết nối Migration'}</span>
-            </button>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-muted text-muted-foreground text-[11px] font-medium self-start sm:self-auto">
-              <Lock size={12} /> Dành riêng cho Super Admin kiểm tra
-            </span>
-          )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        {showMigrationPanel && (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-1">
           {[
             {
               file: 'supabase/migrations/20261116000000_create_worker_entry_log.sql',
@@ -1757,8 +1731,9 @@ export default function UserManagementClient() {
             </div>
           ))}
         </div>
+        )}
 
-        {migrationStatus.checkedAt && (
+        {showMigrationPanel && migrationStatus.checkedAt && (
           <p className="text-[11px] text-muted-foreground">
             Lần kiểm tra gần nhất: <span className="font-tabular">{migrationStatus.checkedAt}</span>
             {(migrationStatus.entryLog === 'missing' ||
@@ -1767,8 +1742,9 @@ export default function UserManagementClient() {
               migrationStatus.packageASecurity === 'missing' ||
               migrationStatus.technicianMaintenance === 'missing' ||
               migrationStatus.disciplineBlacklist === 'missing' ||
-              migrationStatus.bedReservations === 'missing') &&
-              ' — Mở Supabase Dashboard → SQL Editor và chạy các file được đánh dấu "Chưa chạy SQL" để bật đầy đủ tính năng.'}
+              migrationStatus.bedReservations === 'missing' ||
+              migrationStatus.operationalUpgrade === 'missing') &&
+              ' — Mở Supabase Dashboard → SQL Editor và chỉ chạy mục được đánh dấu "Chưa chạy SQL".'}
           </p>
         )}
       </div>

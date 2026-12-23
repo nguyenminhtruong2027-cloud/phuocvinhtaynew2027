@@ -263,7 +263,10 @@ export const REENTRY_PURGE_MIGRATION_FILE =
   'supabase/migrations/20261209000000_reentry_history_purge_rpc.sql';
 
 export const PHASE4_MIGRATION_FILE =
-  'supabase/migrations/20261210000000_database_phase4_speed_accuracy_engine.sql';
+  'supabase/migrations/20261223150000_db_health_audit_and_missing_schema_safe.sql';
+
+export const RETENTION_FIX_MIGRATION_FILE =
+  'supabase/migrations/20261223160000_fix_retention_cleanup_audit_logs_column.sql';
 
 export const PHASE5_MIGRATION_FILE =
   'supabase/migrations/20261211000000_scale_6000_room_attendance_and_indexes.sql';
@@ -272,14 +275,21 @@ export function isUpgradeRpcMissingError(err: { code?: string; message?: string 
   if (!err) return false;
   const code = String(err.code || '').toUpperCase();
   const msg = String(err.message || '').toLowerCase();
+  // Column / type errors (e.g. 42703 column "created_at" does not exist) are SQL bugs
+  // inside an existing function — NEVER report them as a missing migration!
+  if (code === '42703' || code === '42704' || msg.includes('column ') && msg.includes('does not exist')) {
+    return false;
+  }
   return (
     code === '42883' ||
     code === '42P01' ||
     code === 'PGRST202' ||
     code === 'PGRST205' ||
     msg.includes('could not find the function') ||
-    msg.includes('does not exist') ||
-    msg.includes('schema cache')
+    msg.includes('could not find the table') ||
+    msg.includes('in the schema cache') ||
+    (msg.includes('relation ') && msg.includes('does not exist')) ||
+    (msg.includes('function ') && msg.includes('does not exist'))
   );
 }
 
