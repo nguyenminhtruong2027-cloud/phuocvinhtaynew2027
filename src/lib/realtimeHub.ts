@@ -38,6 +38,7 @@ const CORE_MULTIPLEX_TABLES = [
   'worker_disciplines',
   'system_settings',
   'ktx_zones',
+  'departed_workers',
 ] as const;
 
 const CORE_MULTIPLEX_SET = new Set<string>(CORE_MULTIPLEX_TABLES);

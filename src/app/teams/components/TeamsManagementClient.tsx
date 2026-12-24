@@ -65,41 +65,80 @@ export default function TeamsManagementClient({ embedded = false }: { embedded?:
     return new Set(cached ?? []);
   });
 
-  // Fetch latest attendance session absences (best-effort, silent if empty/unavailable)
+  // Fetch latest attendance session absences accurately using real schema columns (ma_nv, ho_va_ten, status)
+  const workersRef = React.useRef(workers);
+  workersRef.current = workers;
+  const absencesLoadedRef = React.useRef(false);
+
   useEffect(() => {
+    if (absencesLoadedRef.current || workers.length === 0) return;
+    absencesLoadedRef.current = true;
     let active = true;
     const loadLatestAbsences = async () => {
       try {
         const supabase = createClient();
         const { data: latestSession } = await supabase
           .from('attendance_sessions')
-          .select('id')
-          .order('created_at', { ascending: false })
+          .select('id, zone_ktx, zone_day, zone_phong')
+          .order('session_date', { ascending: false })
+          .order('opened_at', { ascending: false })
           .limit(1)
           .maybeSingle();
 
         if (!latestSession?.id || !active) return;
 
-        const { data: absentRows } = await supabase
-          .from('attendance_records')
-          .select('worker_id')
-          .eq('session_id', latestSession.id)
-          .in('status', ['absent', 'vắng', 'vang']);
-
-        if (active && Array.isArray(absentRows)) {
-          const ids = absentRows.map((r: { worker_id?: string }) => String(r.worker_id || '')).filter(Boolean);
-          setCachedData(CACHE_KEYS.TEAMS_ABSENT_IDS, ids);
-          setRecentAbsentIds(new Set(ids));
+        const presentCodes = new Set<string>();
+        const presentNames = new Set<string>();
+        const PAGE = 1000;
+        for (let from = 0; from < 10000; from += PAGE) {
+          const { data: recRows, error } = await supabase
+            .from('attendance_records')
+            .select('ma_nv, ho_va_ten, status')
+            .eq('session_id', latestSession.id)
+            .in('status', ['present', 'excused'])
+            .order('id', { ascending: true })
+            .range(from, from + PAGE - 1);
+          if (error) return;
+          const batch = (recRows || []) as Array<{ ma_nv?: string | null; ho_va_ten?: string | null }>;
+          for (const r of batch) {
+            const code = String(r.ma_nv || '').trim().toLowerCase();
+            const name = String(r.ho_va_ten || '').trim().toLowerCase();
+            if (code && !['-', 'chờ mã', 'n/a', 'chưa có'].includes(code)) presentCodes.add(code);
+            if (name) presentNames.add(name);
+          }
+          if (batch.length < PAGE) break;
         }
+
+        if (!active) return;
+        const zKtx = String(latestSession.zone_ktx || '').trim().toLowerCase();
+        const zDay = String(latestSession.zone_day || '').trim().toLowerCase();
+        const zPhong = String(latestSession.zone_phong || '').trim().toLowerCase();
+
+        const absentWorkerIds: string[] = [];
+        for (const w of workersRef.current) {
+          if (w.ngayRaKTX || w.ghiChu?.includes('[Đã Check-out') || w.ghiChu?.includes('[CHECKOUT]')) continue;
+          if (zKtx && (w.ktx || '').trim().toLowerCase() !== zKtx) continue;
+          if (zDay && (w.day || '').trim().toLowerCase() !== zDay) continue;
+          if (zPhong && (w.phongSo || '').trim().toLowerCase() !== zPhong) continue;
+          const code = (w.maNV || '').trim().toLowerCase();
+          const name = (w.hoVaTen || '').trim().toLowerCase();
+          const isPresent =
+            (code && !['-', 'chờ mã', 'n/a', 'chưa có'].includes(code) && presentCodes.has(code)) ||
+            (name && presentNames.has(name));
+          if (!isPresent && w.id) absentWorkerIds.push(w.id);
+        }
+
+        setCachedData(CACHE_KEYS.TEAMS_ABSENT_IDS, absentWorkerIds);
+        setRecentAbsentIds(new Set(absentWorkerIds));
       } catch {
         // Non-blocking
       }
     };
-    loadLatestAbsences();
+    void loadLatestAbsences();
     return () => {
       active = false;
     };
-  }, []);
+  }, [workers.length]);
 
   // Scope workers to user's manageable blocks if non-admin
   const scopedWorkers = useMemo(() => {

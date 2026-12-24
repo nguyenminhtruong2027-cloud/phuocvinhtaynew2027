@@ -44,6 +44,7 @@ import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { StatusTag } from '@/components/ui/StatusTag';
 import { getActiveRealtimeChannelCount } from '@/lib/realtimeHub';
 import { createClient } from '@/lib/supabase/client';
+import { migrateLegacyEvidencePhotosToStorage } from '@/lib/disciplineService';
 import {
   DEFAULT_OPERATIONAL_POLICY,
   fetchOperationalPolicy,
@@ -263,6 +264,10 @@ export default function DbHealthClient() {
   const [activeRealtimeChannels, setActiveRealtimeChannels] = useState<number>(0);
   const [auditRetentionDays, setAuditRetentionDays] = useState(180);
   const [qrRetentionDays, setQrRetentionDays] = useState(120);
+  const [departedRetentionDays, setDepartedRetentionDays] = useState(90);
+  const [opsRetentionDays, setOpsRetentionDays] = useState(180);
+  const [migratingEvidence, setMigratingEvidence] = useState(false);
+  const [evidenceMigrateNote, setEvidenceMigrateNote] = useState<string | null>(null);
   const [snapshotDate, setSnapshotDate] = useState<string>(() => getVNDateString());
   const [snapshotKtxFilter, setSnapshotKtxFilter] = useState<string>('Tất cả KTX');
   const [historySearch, setHistorySearch] = useState('');
@@ -490,10 +495,37 @@ export default function DbHealthClient() {
     }
   };
 
+  const handleMigrateLegacyEvidence = async () => {
+    setMigratingEvidence(true);
+    setEvidenceMigrateNote(null);
+    try {
+      const res = await migrateLegacyEvidencePhotosToStorage(100);
+      if (!res.ok) {
+        toast.error(res.error || 'Chưa thể chuyển ảnh kỷ luật sang Storage.');
+        setEvidenceMigrateNote(res.error || 'Chưa thể chuyển ảnh.');
+        return;
+      }
+      const freedKb = Math.round(res.freedBytesEstimate / 1024);
+      const msg =
+        res.migratedPhotos > 0
+          ? `Đã chuyển ${res.migratedPhotos} ảnh (${res.migratedRows} biên bản), ước tính giải phóng ~${freedKb >= 1024 ? `${(freedKb / 1024).toFixed(1)} MB` : `${freedKb} KB`} trong CSDL.`
+          : `Đã quét ${res.scannedRows} biên bản — không còn ảnh base64 cũ trong CSDL.`;
+      setEvidenceMigrateNote(msg);
+      toast.success(msg);
+    } finally {
+      setMigratingEvidence(false);
+    }
+  };
+
   const handleRetentionCleanup = async (dryRun: boolean) => {
     setRetentionLoading(true);
     try {
-      const res = await runDatabaseRetentionCleanup(auditRetentionDays, qrRetentionDays, dryRun);
+      const res = await runDatabaseRetentionCleanup(auditRetentionDays, qrRetentionDays, dryRun, {
+        departedDays: departedRetentionDays,
+        handoverDays: opsRetentionDays,
+        ticketDays: opsRetentionDays,
+        attendanceDays: opsRetentionDays,
+      });
       if (res.rpcMissing) {
         if (!report?.security_checks?.retention_cleanup_ready) {
           setPhase3Missing(true);
@@ -520,10 +552,18 @@ export default function DbHealthClient() {
         );
       } else {
         toast.success(`Đã dọn gọn ${res.result.total_affected} bản ghi log/đơn cũ an toàn.`);
+        const r = res.result;
+        const extraSummary = [
+          r.departed_affected ? `${r.departed_affected} rời KTX` : '',
+          r.handovers_affected ? `${r.handovers_affected} bàn giao ca` : '',
+          r.tickets_affected ? `${r.tickets_affected} phiếu sửa chữa` : '',
+          r.attendance_affected ? `${r.attendance_affected} điểm danh phòng` : '',
+          r.entry_logs_affected ? `${r.entry_logs_affected} lịch sử vào ở` : '',
+        ].filter(Boolean).join(', ');
         addLog(
           currentUser?.name || currentUser?.email || 'Admin',
           'BED_REASSIGN',
-          `Dọn gọn CSDL (Retention): xóa ${res.result.audit_logs_affected} audit_logs (>${res.result.audit_days} ngày), ${res.result.registrations_affected + res.result.checkouts_affected} đơn QR cũ (>${res.result.processed_qr_days} ngày), ${res.result.reservations_affected} giữ chỗ cũ.`
+          `Dọn gọn CSDL (Retention): xóa ${r.audit_logs_affected} audit_logs (>${r.audit_days} ngày), ${r.registrations_affected + r.checkouts_affected} đơn QR cũ (>${r.processed_qr_days} ngày), ${r.reservations_affected} giữ chỗ cũ${extraSummary ? `, ${extraSummary}` : ''}.`
         );
         await loadAll(false);
       }
@@ -1601,8 +1641,8 @@ export default function DbHealthClient() {
                   <StatusTag tone="teal">GĐ 3</StatusTag>
                 </div>
                 <p className="text-xs text-mu max-w-2xl">
-                  Chỉ dọn nhật ký thao tác (<code>audit_logs</code>), đơn QR đã xử lý và lịch giữ giường cũ quá hạn lưu trữ.{' '}
-                  <strong className="text-tx">Tuyệt đối giữ nguyên</strong> hồ sơ công nhân, lịch sử lưu trú, danh sách đen, kỷ luật và nhật ký đợt nộp tạm trú.
+                  Dọn gọn nhật ký thao tác (<code>audit_logs</code>), đơn QR đã xử lý, giữ giường, rời KTX, bàn giao ca đã xác nhận, phiếu bảo trì đã xong, điểm danh phòng và lịch sử vào ở quá hạn lưu trữ.{' '}
+                  <strong className="text-tx">Tuyệt đối giữ nguyên</strong> hồ sơ công nhân đang ở, danh sách đen, kỷ luật và nhật ký đợt nộp tạm trú.
                 </p>
                 <div className="flex items-center gap-3 flex-wrap pt-1 text-xs">
                   <label className="inline-flex items-center gap-1.5 text-mu">
@@ -1629,6 +1669,31 @@ export default function DbHealthClient() {
                       <option value={180}>180 ngày</option>
                     </select>
                   </label>
+                  <label className="inline-flex items-center gap-1.5 text-mu">
+                    <span>Giữ rời KTX:</span>
+                    <select
+                      value={departedRetentionDays}
+                      onChange={e => setDepartedRetentionDays(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg bg-surf border border-bdr2 text-tx font-mono font-semibold"
+                    >
+                      <option value={60}>60 ngày</option>
+                      <option value={90}>90 ngày (khuyên dùng)</option>
+                      <option value={180}>180 ngày</option>
+                      <option value={365}>365 ngày</option>
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-mu">
+                    <span>Giữ ca / bảo trì / ĐD phòng:</span>
+                    <select
+                      value={opsRetentionDays}
+                      onChange={e => setOpsRetentionDays(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg bg-surf border border-bdr2 text-tx font-mono font-semibold"
+                    >
+                      <option value={90}>90 ngày</option>
+                      <option value={180}>180 ngày (khuyên dùng)</option>
+                      <option value={365}>365 ngày</option>
+                    </select>
+                  </label>
                 </div>
                 {retentionPreview && (
                   <div className="flex items-center gap-2 flex-wrap pt-1 text-[11px]">
@@ -1637,6 +1702,11 @@ export default function DbHealthClient() {
                     </StatusTag>
                     <span className="text-mu font-mono">
                       audit_logs: {retentionPreview.audit_logs_affected} · QR ĐK: {retentionPreview.registrations_affected} · QR Dọn ra: {retentionPreview.checkouts_affected} · Giữ giường: {retentionPreview.reservations_affected}
+                      {typeof retentionPreview.departed_affected === 'number' ? ` · Rời KTX: ${retentionPreview.departed_affected}` : ''}
+                      {typeof retentionPreview.handovers_affected === 'number' ? ` · Bàn giao ca: ${retentionPreview.handovers_affected}` : ''}
+                      {typeof retentionPreview.tickets_affected === 'number' ? ` · Bảo trì xong: ${retentionPreview.tickets_affected}` : ''}
+                      {typeof retentionPreview.attendance_affected === 'number' ? ` · ĐD phòng: ${retentionPreview.attendance_affected}` : ''}
+                      {typeof retentionPreview.entry_logs_affected === 'number' ? ` · LS vào ở: ${retentionPreview.entry_logs_affected}` : ''}
                     </span>
                   </div>
                 )}
@@ -1662,6 +1732,30 @@ export default function DbHealthClient() {
                   <span>Dọn gọn ngay</span>
                 </button>
               </div>
+            </div>
+
+            <div className="rounded-xl bg-page/60 border border-bdr p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Camera size={16} className="text-lnk" />
+                  <h3 className="text-sm font-bold text-tx">Chuyển Ảnh Bằng Chứng Kỷ Luật Cũ Sang Storage</h3>
+                </div>
+                <p className="text-xs text-mu max-w-2xl">
+                  Quét các biên bản cũ còn lưu ảnh dạng base64 trong Postgres và chuyển lên bucket <code>discipline-evidence</code> để giảm dung lượng CSDL & tăng tốc tải.
+                </p>
+                {evidenceMigrateNote && (
+                  <p className="text-[11px] font-medium text-tx pt-0.5">{evidenceMigrateNote}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={migratingEvidence}
+                onClick={() => void handleMigrateLegacyEvidence()}
+                className="px-3.5 py-2 rounded-xl bg-surf hover:bg-act border border-bdr2 text-tx text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {migratingEvidence ? <Loader2 size={14} className="animate-spin text-pri2" /> : <HardDrive size={14} className="text-lnk" />}
+                <span>Chuyển ảnh cũ (100 dòng/lượt)</span>
+              </button>
             </div>
           </div>
           </div>

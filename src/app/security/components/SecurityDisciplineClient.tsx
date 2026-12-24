@@ -60,7 +60,6 @@ import RegulationLookupTab from './RegulationLookupTab';
 import {
   analyzeRepeatOffense,
   BlacklistRecord,
-  compressDisciplinePhoto,
   countPriorViolationsForRecord,
   createDisciplineRecord,
   deleteDisciplineRecord,
@@ -81,6 +80,7 @@ import {
   revokeBlacklistRecord,
   updateDisciplineRecord,
   updateDisciplineStatus,
+  uploadDisciplineEvidencePhoto,
 } from '@/lib/disciplineService';
 
 type SecurityTab = 'disciplines' | 'regulations' | 'blacklist' | 'ghost';
@@ -503,18 +503,18 @@ export default function SecurityDisciplineClient() {
     const chosen = files.slice(0, remainingSlots);
     setUploadingPhoto(true);
     try {
-      const compressed: string[] = [];
+      const uploaded: string[] = [];
       for (const file of chosen) {
         if (!file.type.startsWith('image/')) continue;
-        const dataUrl = await compressDisciplinePhoto(file);
-        compressed.push(dataUrl);
+        const urlOrData = await uploadDisciplineEvidencePhoto(file);
+        uploaded.push(urlOrData);
       }
-      if (compressed.length > 0) {
+      if (uploaded.length > 0) {
         setDiscForm(prev => ({
           ...prev,
-          evidence_photos: [...prev.evidence_photos, ...compressed].slice(0, 3),
+          evidence_photos: [...prev.evidence_photos, ...uploaded].slice(0, 3),
         }));
-        toast.success(`Đã đính kèm ${compressed.length} ảnh hiện trường (đã nén nhẹ).`);
+        toast.success(`Đã đính kèm ${uploaded.length} ảnh hiện trường (đã nén nhẹ).`);
       }
     } catch {
       toast.error('Không thể xử lý ảnh đính kèm. Vui lòng thử ảnh khác.');

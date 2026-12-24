@@ -398,7 +398,7 @@ export default function AttendancePortalClient() {
     try {
       const { data: sessRows, error } = await supabase
         .from('attendance_sessions')
-        .select('*')
+        .select('id, session_date, opened_by, opened_at, is_active, zone_ktx, zone_day, zone_phong')
         .order('session_date', { ascending: false })
         .order('opened_at', { ascending: false })
         .limit(5);
@@ -406,15 +406,31 @@ export default function AttendancePortalClient() {
       const ids = sessRows.map((s: any) => s.id).filter(Boolean);
       const countMap = new Map<string, number>();
       if (ids.length > 0) {
-        const { data: recRows } = await supabase
-          .from('attendance_records')
-          .select('session_id, status')
-          .in('session_id', ids)
-          .in('status', ['present', 'excused']);
-        (recRows || []).forEach((r: any) => {
-          const sid = String(r.session_id || '');
-          if (sid) countMap.set(sid, (countMap.get(sid) || 0) + 1);
+        const rpcRes = await supabase.rpc('count_attendance_by_sessions', {
+          p_session_ids: ids,
         });
+        if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+          rpcRes.data.forEach((row: { session_id?: string; present_count?: number | string }) => {
+            const sid = String(row.session_id || '');
+            if (sid) countMap.set(sid, Number(row.present_count) || 0);
+          });
+        } else {
+          // Graceful fallback if count_attendance_by_sessions RPC migration hasn't run yet:
+          // use head-only counts so zero attendance rows are downloaded.
+          const countResults = await Promise.all(
+            ids.map((sid: string) =>
+              supabase
+                .from('attendance_records')
+                .select('id', { count: 'exact', head: true })
+                .eq('session_id', sid)
+                .in('status', ['present', 'excused'])
+                .then(res => ({ sid, count: res.count ?? 0 }))
+            )
+          );
+          countResults.forEach(({ sid, count }) => {
+            countMap.set(sid, count);
+          });
+        }
       }
       setRecentSessions(
         (sessRows as AttendanceSession[]).map(s => ({
@@ -477,15 +493,30 @@ export default function AttendancePortalClient() {
     if (!silent) setRecordsLoading(true);
     else setRefreshing(true);
     try {
-      const { data, error } = await supabase
-        .from('attendance_records')
-        .select('*')
-        .eq('session_id', activeSessionId)
-        .order('checked_in_at', { ascending: false })
-        .order('id', { ascending: true });
-      if (!error) {
+      const RECORD_COLS = 'id, session_id, session_date, ma_nv, ho_va_ten, ktx, day, phong_so, checked_in_at, status, ghi_chu';
+      const PAGE_SIZE = 1000;
+      const MAX_RECORDS = 10000;
+      const collected: AttendanceRecord[] = [];
+      let fetchError: { message?: string } | null = null;
+      for (let from = 0; from < MAX_RECORDS; from += PAGE_SIZE) {
+        const { data, error } = await supabase
+          .from('attendance_records')
+          .select(RECORD_COLS)
+          .eq('session_id', activeSessionId)
+          .order('checked_in_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error) {
+          fetchError = error;
+          break;
+        }
+        const batch = (data || []) as AttendanceRecord[];
+        collected.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+      }
+      if (!fetchError) {
         const deduped = Array.from(
-          new Map(((data || []) as AttendanceRecord[]).map(r => [r.id, r])).values()
+          new Map(collected.map(r => [r.id, r])).values()
         );
         setRecords(deduped);
       }

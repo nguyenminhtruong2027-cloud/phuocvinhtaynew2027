@@ -144,10 +144,20 @@ export interface RetentionCleanupResult {
   dry_run: boolean;
   audit_days: number;
   processed_qr_days: number;
+  departed_days?: number;
+  handover_days?: number;
+  ticket_days?: number;
+  attendance_days?: number;
+  entry_log_days?: number;
   audit_logs_affected: number;
   registrations_affected: number;
   checkouts_affected: number;
   reservations_affected: number;
+  departed_affected?: number;
+  handovers_affected?: number;
+  tickets_affected?: number;
+  attendance_affected?: number;
+  entry_logs_affected?: number;
   total_affected: number;
   ran_at?: string;
   error?: string;
@@ -648,18 +658,43 @@ export async function fetchLegalExpiryAlertsSummary(
 export async function runDatabaseRetentionCleanup(
   auditDays = 180,
   processedQrDays = 120,
-  dryRun = true
+  dryRun = true,
+  extras?: {
+    departedDays?: number;
+    handoverDays?: number;
+    ticketDays?: number;
+    attendanceDays?: number;
+    entryLogDays?: number;
+  }
 ): Promise<{
   result: RetentionCleanupResult | null;
   rpcMissing: boolean;
   error?: string;
 }> {
   const supabase = createClient();
-  const { data, error } = await supabase.rpc('run_database_retention_cleanup', {
+  const payload = {
     p_audit_days: auditDays,
     p_processed_qr_days: processedQrDays,
     p_dry_run: dryRun,
-  });
+    ...(extras?.departedDays ? { p_departed_days: extras.departedDays } : {}),
+    ...(extras?.handoverDays ? { p_handover_days: extras.handoverDays } : {}),
+    ...(extras?.ticketDays ? { p_ticket_days: extras.ticketDays } : {}),
+    ...(extras?.attendanceDays ? { p_attendance_days: extras.attendanceDays } : {}),
+    ...(extras?.entryLogDays ? { p_entry_log_days: extras.entryLogDays } : {}),
+  };
+
+  let { data, error } = await supabase.rpc('run_database_retention_cleanup', payload);
+
+  // Graceful fallback if DB still has legacy 3-argument signature
+  if (error && extras && Object.keys(extras).length > 0 && isUpgradeRpcMissingError(error)) {
+    const retry = await supabase.rpc('run_database_retention_cleanup', {
+      p_audit_days: auditDays,
+      p_processed_qr_days: processedQrDays,
+      p_dry_run: dryRun,
+    });
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) {
     if (isUpgradeRpcMissingError(error)) {

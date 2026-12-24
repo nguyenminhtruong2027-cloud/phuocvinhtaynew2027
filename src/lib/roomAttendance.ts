@@ -245,7 +245,10 @@ function loadLocalFallbackLogs(): RoomAttendanceRecord[] {
 function saveLocalFallbackLogs(records: RoomAttendanceRecord[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(FALLBACK_LOGS_LOCAL_KEY, JSON.stringify(records));
+    const pruned = pruneOldLogs(records, 21)
+      .sort((a, b) => (b.attendance_date || '').localeCompare(a.attendance_date || ''))
+      .slice(0, 400);
+    window.localStorage.setItem(FALLBACK_LOGS_LOCAL_KEY, JSON.stringify(pruned));
   } catch {}
 }
 
@@ -262,8 +265,10 @@ export async function fetchRoomAttendanceLogs(daysBack = 7, referenceDate?: stri
   if (_tableMissing !== true) {
     try {
       const supabase = createClient();
+      const ROOM_ATTENDANCE_COLS =
+        'id, attendance_date, ktx, day, phong_so, room_leader_id, room_leader_name, total_residents, present_count, absent_unexcused_ids, absent_excused_ids, notes, recorded_by, recorded_at';
       const data = await readPages<Record<string,unknown>>((a,b)=>supabase
-        .from('room_attendance_logs').select('*',{count:'exact'})
+        .from('room_attendance_logs').select(ROOM_ATTENDANCE_COLS,{count:'exact'})
         .gte('attendance_date',minDate).lte('attendance_date',base)
         .order('attendance_date',{ascending:false}).order('id').range(a,b),100000,r=>String(r.id??''));
       if (Array.isArray(data)) {
@@ -344,7 +349,7 @@ export async function upsertRoomAttendanceLog(record: RoomAttendanceRecord): Pro
           },
           { onConflict: 'attendance_date,ktx,day,phong_so' }
         )
-        .select('*')
+        .select('id')
         .maybeSingle();
 
       if (!error && !data) throw new Error('Máy chủ chưa xác nhận điểm danh.');

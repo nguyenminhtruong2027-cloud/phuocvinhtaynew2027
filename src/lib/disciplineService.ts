@@ -625,6 +625,19 @@ function isMissingColumnErr(err?: { message?: string; code?: string } | null): b
   );
 }
 
+const DISCIPLINE_BASE_COLS =
+  'id, worker_id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, ktx, day, phong_so, category, severity, title, description, action_taken, incident_date, status, recorded_by, recorded_by_email, created_at';
+const DISCIPLINE_EXT_COLS =
+  `${DISCIPLINE_BASE_COLS}, rule_code, rule_group, rule_article_id, rule_title, repeat_count, witness_name, refused_to_sign, evidence_photos`;
+const DISCIPLINE_LITE_COLS =
+  'id, worker_id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, ktx, day, phong_so, category, severity, title, action_taken, incident_date, status, recorded_by, recorded_by_email, created_at';
+const BLACKLIST_COLS =
+  'id, cccd, ma_nv, ho_va_ten, don_vi, reason, severity, banned_until, is_active, banned_by, banned_by_email, revoked_by, revoked_at, revoke_note, created_at';
+
+const DISCIPLINE_EVIDENCE_BUCKET = 'discipline-evidence';
+let _evidenceBucketUnavailable = false;
+let _disciplineExtColsMissing = false;
+
 function readLocal<T>(key: string): T[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -637,11 +650,97 @@ function readLocal<T>(key: string): T[] {
   }
 }
 
+function stripBase64ForLocalCache(records: DisciplineRecord[]): DisciplineRecord[] {
+  return records.slice(0, 200).map((r) => {
+    const safePhotos = (r.evidence_photos || []).filter((p) => !p.startsWith('data:'));
+    const cleanDesc = (r.description || '').replace(NBC_META_REGEX, '').trim();
+    return {
+      ...r,
+      description: cleanDesc,
+      evidence_photos: safePhotos,
+    };
+  });
+}
+
 function writeLocal<T>(key: string, data: T[]) {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(key, JSON.stringify(data));
+    const payload =
+      key === LOCAL_DISCIPLINES_KEY
+        ? stripBase64ForLocalCache(data as unknown as DisciplineRecord[])
+        : data.slice(0, 500);
+    localStorage.setItem(key, JSON.stringify(payload));
   } catch {}
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const [header, b64] = dataUrl.split(',');
+    if (!header || !b64) return null;
+    const mimeMatch = header.match(/data:([^;]+)/);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compresses an evidence image and uploads it to Supabase Storage (`discipline-evidence`),
+ * keeping DB rows tiny. Falls back gracefully to a compressed JPEG data URL if the Storage
+ * bucket has not been created yet.
+ */
+export async function uploadDisciplineEvidencePhoto(file: File): Promise<string> {
+  const dataUrl = await compressDisciplinePhoto(file);
+  if (_evidenceBucketUnavailable) return dataUrl;
+  const blob = dataUrlToBlob(dataUrl);
+  if (!blob) return dataUrl;
+
+  try {
+    const supabase = createClient();
+    const safeExt = 'jpg';
+    const datePrefix = getVNDateString();
+    const rand = Math.random().toString(36).slice(2, 10);
+    const path = `${datePrefix}/${Date.now()}-${rand}.${safeExt}`;
+    const { error } = await supabase.storage
+      .from(DISCIPLINE_EVIDENCE_BUCKET)
+      .upload(path, blob, {
+        contentType: 'image/jpeg',
+        cacheControl: '31536000',
+        upsert: false,
+      });
+    if (error) {
+      const msg = String(error.message || '').toLowerCase();
+      if (msg.includes('bucket') && (msg.includes('not found') || msg.includes('does not exist'))) {
+        _evidenceBucketUnavailable = true;
+      }
+      return dataUrl;
+    }
+    const { data: pub } = supabase.storage
+      .from(DISCIPLINE_EVIDENCE_BUCKET)
+      .getPublicUrl(path);
+    return pub?.publicUrl || dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
+function extractEvidenceStoragePaths(urls?: string[] | null): string[] {
+  if (!Array.isArray(urls) || urls.length === 0) return [];
+  const marker = `/object/public/${DISCIPLINE_EVIDENCE_BUCKET}/`;
+  const paths: string[] = [];
+  for (const raw of urls) {
+    if (typeof raw !== 'string') continue;
+    const idx = raw.indexOf(marker);
+    if (idx >= 0) {
+      const path = raw.slice(idx + marker.length).split('?')[0];
+      if (path) paths.push(decodeURIComponent(path));
+    }
+  }
+  return paths;
 }
 
 export function isBlacklistRecordEffective(rec: BlacklistRecord): boolean {
@@ -653,15 +752,25 @@ export function isBlacklistRecordEffective(rec: BlacklistRecord): boolean {
   return true;
 }
 
-const DISCIPLINES_CACHE_TTL_MS = 30_000;
+const DISCIPLINES_CACHE_TTL_MS = 5 * 60_000;
 let _disciplinesCache: { data: DisciplineRecord[]; tableMissing: boolean } | null = null;
 let _disciplinesCacheAt = 0;
 let _disciplinesInflight: Promise<{ data: DisciplineRecord[]; tableMissing: boolean }> | null = null;
+let _disciplinesLiteCache: { data: DisciplineRecord[]; tableMissing: boolean } | null = null;
+let _disciplinesLiteCacheAt = 0;
+let _disciplinesLiteInflight: Promise<{ data: DisciplineRecord[]; tableMissing: boolean }> | null = null;
+let _disciplineSummaryCache: DisciplineLookupIndex | null = null;
+let _disciplineSummaryCacheAt = 0;
+let _disciplineSummaryInflight: Promise<DisciplineLookupIndex> | null = null;
 let _disciplinesRealtimeBound = false;
 
 export function invalidateDisciplinesCache(): void {
   _disciplinesCache = null;
   _disciplinesCacheAt = 0;
+  _disciplinesLiteCache = null;
+  _disciplinesLiteCacheAt = 0;
+  _disciplineSummaryCache = null;
+  _disciplineSummaryCacheAt = 0;
 }
 
 function ensureDisciplinesRealtimeInvalidation(): void {
@@ -688,11 +797,25 @@ export async function fetchDisciplines(forceRefresh = false): Promise<{
   _disciplinesInflight = (async () => {
     const supabase = createClient();
     try {
-      const { data, error } = await supabase
+      const cols: string = _disciplineExtColsMissing ? DISCIPLINE_BASE_COLS : DISCIPLINE_EXT_COLS;
+      const primary = await supabase
         .from('worker_disciplines')
-        .select('*')
+        .select(cols)
         .order('created_at', { ascending: false })
         .limit(1000);
+      let data: unknown[] | null = primary.data as unknown[] | null;
+      let error: { message?: string; code?: string } | null = primary.error;
+
+      if (error && !_disciplineExtColsMissing && isMissingColumnErr(error)) {
+        _disciplineExtColsMissing = true;
+        const retry = await supabase
+          .from('worker_disciplines')
+          .select(DISCIPLINE_BASE_COLS)
+          .order('created_at', { ascending: false })
+          .limit(1000);
+        data = retry.data as unknown[] | null;
+        error = retry.error;
+      }
 
       if (error) {
         const res = {
@@ -706,7 +829,7 @@ export async function fetchDisciplines(forceRefresh = false): Promise<{
         return res;
       }
 
-      const list = ((data || []) as DisciplineRecord[]).map(hydrateDisciplineRecord);
+      const list = ((data || []) as unknown as DisciplineRecord[]).map(hydrateDisciplineRecord);
       writeLocal(LOCAL_DISCIPLINES_KEY, list);
       const res = { data: list, tableMissing: false };
       _disciplinesCache = res;
@@ -723,6 +846,74 @@ export async function fetchDisciplines(forceRefresh = false): Promise<{
   })();
 
   return _disciplinesInflight;
+}
+
+/**
+ * Lightweight disciplines loader for OperationsContext & dashboard analytics.
+ * Excludes `description` and base64 `evidence_photos` to cut egress dramatically.
+ */
+export async function fetchDisciplinesLite(forceRefresh = false): Promise<{
+  data: DisciplineRecord[];
+  tableMissing: boolean;
+}> {
+  ensureDisciplinesRealtimeInvalidation();
+  const now = Date.now();
+  if (!forceRefresh && _disciplinesLiteCache && now - _disciplinesLiteCacheAt < DISCIPLINES_CACHE_TTL_MS) {
+    return _disciplinesLiteCache;
+  }
+  if (!forceRefresh && _disciplinesLiteInflight) {
+    return _disciplinesLiteInflight;
+  }
+
+  _disciplinesLiteInflight = (async () => {
+    const supabase = createClient();
+    try {
+      const { data, error } = await supabase
+        .from('worker_disciplines')
+        .select(DISCIPLINE_LITE_COLS)
+        .order('created_at', { ascending: false })
+        .limit(1000);
+
+      if (error) {
+        const res = {
+          data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map((r) => ({
+            ...r,
+            description: '',
+            evidence_photos: [],
+          })),
+          tableMissing: isMissingTableErr(error),
+        };
+        if (res.tableMissing) {
+          _disciplinesLiteCache = res;
+          _disciplinesLiteCacheAt = Date.now();
+        }
+        return res;
+      }
+
+      const list = ((data || []) as unknown as Array<Partial<DisciplineRecord>>).map((row) => ({
+        ...(row as DisciplineRecord),
+        description: '',
+        evidence_photos: [],
+      }));
+      const res = { data: list, tableMissing: false };
+      _disciplinesLiteCache = res;
+      _disciplinesLiteCacheAt = Date.now();
+      return res;
+    } catch {
+      return {
+        data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map((r) => ({
+          ...r,
+          description: '',
+          evidence_photos: [],
+        })),
+        tableMissing: false,
+      };
+    } finally {
+      _disciplinesLiteInflight = null;
+    }
+  })();
+
+  return _disciplinesLiteInflight;
 }
 
 function sanitizePostgrestValue(raw: string): string {
@@ -757,15 +948,30 @@ export async function fetchWorkerDisciplines(target: {
 
   try {
     if (filters.length > 0) {
-      const { data, error } = await supabase
+      const cols: string = _disciplineExtColsMissing ? DISCIPLINE_BASE_COLS : DISCIPLINE_EXT_COLS;
+      const primary = await supabase
         .from('worker_disciplines')
-        .select('*')
+        .select(cols)
         .or(filters.join(','))
         .order('created_at', { ascending: false })
         .limit(50);
+      let data: unknown[] | null = primary.data as unknown[] | null;
+      let error: { message?: string; code?: string } | null = primary.error;
+
+      if (error && !_disciplineExtColsMissing && isMissingColumnErr(error)) {
+        _disciplineExtColsMissing = true;
+        const retry = await supabase
+          .from('worker_disciplines')
+          .select(DISCIPLINE_BASE_COLS)
+          .or(filters.join(','))
+          .order('created_at', { ascending: false })
+          .limit(50);
+        data = retry.data as unknown[] | null;
+        error = retry.error;
+      }
 
       if (!error && Array.isArray(data)) {
-        return (data as DisciplineRecord[])
+        return (data as unknown as DisciplineRecord[])
           .map(hydrateDisciplineRecord)
           .filter(rec => isSameWorkerTarget(rec, target));
       }
@@ -792,20 +998,41 @@ export interface DisciplineLookupIndex {
  * Lightweight discipline count index for WorkerManagementClient (6,000-worker safe).
  * Selects only small identifier/status columns without descriptions or photos.
  */
-export async function fetchDisciplineSummaryIndex(): Promise<DisciplineLookupIndex> {
+export async function fetchDisciplineSummaryIndex(forceRefresh = false): Promise<DisciplineLookupIndex> {
+  ensureDisciplinesRealtimeInvalidation();
+  const now = Date.now();
+  if (!forceRefresh && _disciplineSummaryCache && now - _disciplineSummaryCacheAt < DISCIPLINES_CACHE_TTL_MS) {
+    return _disciplineSummaryCache;
+  }
+  if (!forceRefresh && _disciplineSummaryInflight) {
+    return _disciplineSummaryInflight;
+  }
+
+  _disciplineSummaryInflight = (async () => {
   type LiteRow = Pick<DisciplineRecord, 'id' | 'worker_id' | 'cccd' | 'ma_nv' | 'ho_va_ten' | 'severity' | 'status'>;
   let rows: LiteRow[] = [];
 
   try {
     const supabase = createClient();
-    const { data, error } = await supabase
-      .from('worker_disciplines')
-      .select('id, worker_id, cccd, ma_nv, ho_va_ten, severity, status')
-      .order('created_at', { ascending: false })
-      .limit(2000);
-    if (!error && Array.isArray(data)) {
-      rows = data as LiteRow[];
-    } else {
+    const PAGE_SIZE = 1000;
+    const MAX_ROWS = 10000;
+    let loadError = false;
+    for (let from = 0; from < MAX_ROWS; from += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from('worker_disciplines')
+        .select('id, worker_id, cccd, ma_nv, ho_va_ten, severity, status')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error || !Array.isArray(data)) {
+        loadError = true;
+        break;
+      }
+      const batch = data as LiteRow[];
+      rows.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
+    }
+    if (loadError && rows.length === 0) {
       rows = readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY);
     }
   } catch {
@@ -870,6 +1097,16 @@ export async function fetchDisciplineSummaryIndex(): Promise<DisciplineLookupInd
       return { total: seen.size, open, hasSevere };
     },
   };
+  })();
+
+  try {
+    const result = await _disciplineSummaryInflight;
+    _disciplineSummaryCache = result;
+    _disciplineSummaryCacheAt = Date.now();
+    return result;
+  } finally {
+    _disciplineSummaryInflight = null;
+  }
 }
 
 export async function createDisciplineRecord(
@@ -915,18 +1152,21 @@ export async function createDisciplineRecord(
   };
 
   try {
-    let { data, error } = await supabase
+    const primary = await supabase
       .from('worker_disciplines')
       .insert(fullPayload)
-      .select('*')
+      .select(DISCIPLINE_EXT_COLS)
       .single();
+    let data: unknown = primary.data;
+    let error: { message?: string; code?: string } | null = primary.error;
 
     // Graceful fallback if optional regulation SQL migration hasn't been executed yet
     if (error && isMissingColumnErr(error)) {
+      _disciplineExtColsMissing = true;
       const retry = await supabase
         .from('worker_disciplines')
         .insert(fallbackPayload)
-        .select('*')
+        .select(DISCIPLINE_BASE_COLS)
         .single();
       data = retry.data;
       error = retry.error;
@@ -1011,19 +1251,22 @@ export async function updateDisciplineRecord(
   }
 
   try {
-    let { data, error } = await supabase
+    const primary = await supabase
       .from('worker_disciplines')
       .update(fullPayload)
       .eq('id', id)
-      .select('*')
+      .select(DISCIPLINE_EXT_COLS)
       .single();
+    let data: unknown = primary.data;
+    let error: { message?: string; code?: string } | null = primary.error;
 
     if (error && isMissingColumnErr(error)) {
+      _disciplineExtColsMissing = true;
       const retry = await supabase
         .from('worker_disciplines')
         .update(fallbackPayload)
         .eq('id', id)
-        .select('*')
+        .select(DISCIPLINE_BASE_COLS)
         .single();
       data = retry.data;
       error = retry.error;
@@ -1069,13 +1312,19 @@ export async function updateDisciplineStatus(
 export async function deleteDisciplineRecord(id: string): Promise<{ ok: boolean; error?: string }> {
   const supabase = createClient();
   const local = readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY);
+  const existing = local.find(r => r.id === id) || _disciplinesCache?.data.find(r => r.id === id);
   writeLocal(LOCAL_DISCIPLINES_KEY, local.filter(r => r.id !== id));
 
   if (id.startsWith('local-disc-')) return { ok: true };
 
   try {
+    const storagePaths = extractEvidenceStoragePaths(existing?.evidence_photos);
     const { error } = await supabase.from('worker_disciplines').delete().eq('id', id);
     if (error) return { ok: false, error: error.message };
+    invalidateDisciplinesCache();
+    if (storagePaths.length > 0) {
+      void supabase.storage.from(DISCIPLINE_EVIDENCE_BUCKET).remove(storagePaths).catch(() => {});
+    }
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Lỗi kết nối' };
@@ -1178,7 +1427,7 @@ export async function addToBlacklist(input: {
     const { data, error } = await supabase
       .from('worker_blacklist')
       .insert(payload)
-      .select('*')
+      .select(BLACKLIST_COLS)
       .single();
 
     if (error) {
@@ -1367,13 +1616,29 @@ export async function detectGhostWorkers(
     }
 
     const sessionIds = sessionList.map(s => s.id);
-    const { data: records, error: recErr } = await supabase
-      .from('attendance_records')
-      .select('session_id, ma_nv, ho_va_ten')
-      .in('session_id', sessionIds)
-      .limit(15000);
+    const PAGE_SIZE = 1000;
+    const MAX_RECORDS = 15000;
+    const records: Array<{ session_id: string; ma_nv?: string | null; ho_va_ten?: string | null }> = [];
+    let recErr: { message: string } | null = null;
 
-    if (recErr) {
+    for (let from = 0; from < MAX_RECORDS; from += PAGE_SIZE) {
+      const { data: batch, error: batchErr } = await supabase
+        .from('attendance_records')
+        .select('session_id, ma_nv, ho_va_ten')
+        .in('session_id', sessionIds)
+        .in('status', ['present', 'excused'])
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (batchErr) {
+        recErr = batchErr;
+        break;
+      }
+      const typed = (batch || []) as Array<{ session_id: string; ma_nv?: string | null; ho_va_ten?: string | null }>;
+      records.push(...typed);
+      if (typed.length < PAGE_SIZE) break;
+    }
+
+    if (recErr && records.length === 0) {
       return {
         candidates: [],
         sessionsAnalyzed: sessionList.length,
@@ -1484,3 +1749,126 @@ export async function detectGhostWorkers(
     };
   }
 }
+
+export interface LegacyEvidenceMigrationResult {
+  ok: boolean;
+  scannedRows: number;
+  migratedRows: number;
+  migratedPhotos: number;
+  freedBytesEstimate: number;
+  bucketUnavailable?: boolean;
+  error?: string;
+}
+
+/**
+ * Migrates legacy base64 data URIs in worker_disciplines.evidence_photos
+ * into the `discipline-evidence` Supabase Storage bucket to reclaim Postgres space.
+ * Safe to run repeatedly; skips photos already stored as HTTPS URLs.
+ */
+export async function migrateLegacyEvidencePhotosToStorage(
+  maxRowsPerRun = 100
+): Promise<LegacyEvidenceMigrationResult> {
+  const supabase = createClient();
+  let scannedRows = 0;
+  let migratedRows = 0;
+  let migratedPhotos = 0;
+  let freedBytesEstimate = 0;
+
+  try {
+    const { data, error } = await supabase
+      .from('worker_disciplines')
+      .select('id, evidence_photos')
+      .not('evidence_photos', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(Math.min(Math.max(maxRowsPerRun, 1), 300));
+
+    if (error) {
+      if (isMissingColumnErr(error) || isMissingTableErr(error)) {
+        return { ok: true, scannedRows: 0, migratedRows: 0, migratedPhotos: 0, freedBytesEstimate: 0 };
+      }
+      return { ok: false, scannedRows, migratedRows, migratedPhotos, freedBytesEstimate, error: error.message };
+    }
+
+    const rows = (data || []) as Array<{ id: string; evidence_photos?: unknown }>;
+    scannedRows = rows.length;
+
+    for (const row of rows) {
+      if (!Array.isArray(row.evidence_photos) || row.evidence_photos.length === 0) continue;
+      const photos = row.evidence_photos.filter((p): p is string => typeof p === 'string' && p.length > 0);
+      const hasLegacyBase64 = photos.some(p => p.startsWith('data:image/'));
+      if (!hasLegacyBase64) continue;
+
+      const updatedUrls: string[] = [];
+      let rowMigratedCount = 0;
+
+      for (const photo of photos) {
+        if (!photo.startsWith('data:image/')) {
+          updatedUrls.push(photo);
+          continue;
+        }
+        const blob = dataUrlToBlob(photo);
+        if (!blob) {
+          updatedUrls.push(photo);
+          continue;
+        }
+        const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+        const objectPath = `legacy/${row.id}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+        const { error: uploadErr } = await supabase.storage
+          .from(DISCIPLINE_EVIDENCE_BUCKET)
+          .upload(objectPath, blob, { contentType: blob.type || 'image/jpeg', upsert: false });
+
+        if (uploadErr) {
+          const msg = String(uploadErr.message || '').toLowerCase();
+          if (msg.includes('bucket') || msg.includes('not found')) {
+            return {
+              ok: false,
+              scannedRows,
+              migratedRows,
+              migratedPhotos,
+              freedBytesEstimate,
+              bucketUnavailable: true,
+              error: 'Bucket discipline-evidence chưa được tạo. Vui lòng chạy migration 20261224120000 trước.',
+            };
+          }
+          updatedUrls.push(photo);
+          continue;
+        }
+
+        const { data: pubData } = supabase.storage
+          .from(DISCIPLINE_EVIDENCE_BUCKET)
+          .getPublicUrl(objectPath);
+        if (pubData?.publicUrl) {
+          updatedUrls.push(pubData.publicUrl);
+          rowMigratedCount += 1;
+          freedBytesEstimate += photo.length;
+        } else {
+          updatedUrls.push(photo);
+        }
+      }
+
+      if (rowMigratedCount > 0) {
+        const { error: updErr } = await supabase
+          .from('worker_disciplines')
+          .update({ evidence_photos: updatedUrls })
+          .eq('id', row.id);
+        if (!updErr) {
+          migratedRows += 1;
+          migratedPhotos += rowMigratedCount;
+        }
+      }
+    }
+
+    if (migratedRows > 0) invalidateDisciplinesCache();
+    return { ok: true, scannedRows, migratedRows, migratedPhotos, freedBytesEstimate };
+  } catch (err) {
+    return {
+      ok: false,
+      scannedRows,
+      migratedRows,
+      migratedPhotos,
+      freedBytesEstimate,
+      error: err instanceof Error ? err.message : 'Lỗi chuyển ảnh kỷ luật sang Storage',
+    };
+  }
+}
+

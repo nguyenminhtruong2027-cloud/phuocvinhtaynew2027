@@ -109,7 +109,7 @@ function normalizeConfidence(val: unknown): 'high' | 'medium' | 'low' {
 
 export async function POST(req: NextRequest) {
   try {
-    // ── Auth gate: require valid Supabase user session ──
+    // ── Auth & staff gate: require valid internal staff Supabase session ──
     const supabase = await createServerSupabase();
     const { data: authData, error: authErr } = await supabase.auth.getUser();
     const userId = authData?.user?.id;
@@ -117,6 +117,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, code: 'UNAUTHORIZED', error: 'Vui lòng đăng nhập để sử dụng tra cứu địa chỉ AI.' },
         { status: 401 }
+      );
+    }
+
+    let isStaff = false;
+    const { data: staffRpc, error: staffRpcErr } = await supabase.rpc('is_internal_staff_user');
+    if (!staffRpcErr && typeof staffRpc === 'boolean') {
+      isStaff = staffRpc;
+    } else {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', userId)
+        .maybeSingle();
+      const role = String(profile?.role || '').toLowerCase();
+      isStaff = ['super_admin', 'admin', 'staff', 'technician'].includes(role);
+    }
+    if (!isStaff) {
+      return NextResponse.json(
+        { ok: false, code: 'FORBIDDEN', error: 'Chỉ nhân sự nội bộ mới được sử dụng tra cứu địa chỉ AI.' },
+        { status: 403 }
       );
     }
 

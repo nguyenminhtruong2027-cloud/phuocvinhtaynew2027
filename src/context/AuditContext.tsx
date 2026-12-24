@@ -91,10 +91,14 @@ interface AuditContextValue {
   refetchLogs: () => Promise<void>;
   fetchLogsPage: (page: number, pageSize: number) => Promise<{ entries: AuditEntry[]; total: number }>;
   fetchFilteredLogs: (filters: AuditFilterParams) => Promise<AuditEntry[]>;
+  fetchLogEntryDiff: (id: string) => Promise<{
+    beforeData: Record<string, unknown> | null;
+    afterData: Record<string, unknown> | null;
+  }>;
 }
 
 const AUDIT_LOG_COLUMNS = 'id, timestamp, account, action, detail';
-const AUDIT_LOG_COLUMNS_EXT = 'id, timestamp, account, action, detail, actor_id, entity_type, entity_id, before_data, after_data';
+const AUDIT_LOG_COLUMNS_LIST = 'id, timestamp, account, action, detail, actor_id, entity_type, entity_id';
 
 function mapAuditRow(row: Record<string, unknown>): AuditEntry {
   return {
@@ -132,19 +136,20 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(false);
   const hasLoadedLogsRef = useRef(false);
   const hasExtColsRef = useRef<boolean | null>(null);
+  const hasDiffColsRef = useRef<boolean | null>(null);
   const supabase = useMemo(() => createClient(), []);
 
   const fetchLogs = useCallback(async () => {
     if (!hasLoadedLogsRef.current) setLoading(true);
     try {
-      const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_EXT;
+      const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_LIST;
       let data: unknown[] | null = null;
       let error: { message?: string } | null = null;
       let count: number | null = null;
 
       const primary = await supabase
         .from('audit_logs')
-        .select(cols, { count: 'exact' })
+        .select(cols, { count: 'estimated' })
         .order('timestamp', { ascending: false })
         .limit(500);
       data = primary.data as unknown[] | null;
@@ -155,13 +160,13 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
         hasExtColsRef.current = false;
         const fallback = await supabase
           .from('audit_logs')
-          .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
+          .select(AUDIT_LOG_COLUMNS, { count: 'estimated' })
           .order('timestamp', { ascending: false })
           .limit(500);
         data = fallback.data as unknown[] | null;
         error = fallback.error;
         count = fallback.count;
-      } else if (!error && cols === AUDIT_LOG_COLUMNS_EXT) {
+      } else if (!error && cols === AUDIT_LOG_COLUMNS_LIST) {
         hasExtColsRef.current = true;
       }
       if (!error && data) {
@@ -182,14 +187,14 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
       try {
         const from = Math.max(0, (page - 1) * pageSize);
         const to = from + pageSize - 1;
-        const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_EXT;
+        const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_LIST;
         let data: unknown[] | null = null;
         let error: { message?: string } | null = null;
         let count: number | null = null;
 
         const primary = await supabase
           .from('audit_logs')
-          .select(cols, { count: 'exact' })
+          .select(cols, { count: 'estimated' })
           .order('timestamp', { ascending: false })
           .range(from, to);
         data = primary.data as unknown[] | null;
@@ -200,7 +205,7 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
           hasExtColsRef.current = false;
           const fallback = await supabase
             .from('audit_logs')
-            .select(AUDIT_LOG_COLUMNS, { count: 'exact' })
+            .select(AUDIT_LOG_COLUMNS, { count: 'estimated' })
             .order('timestamp', { ascending: false })
             .range(from, to);
           data = fallback.data as unknown[] | null;
@@ -226,7 +231,7 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
 
   const fetchFilteredLogs = useCallback(async (filters: AuditFilterParams): Promise<AuditEntry[]> => {
     try {
-      const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_EXT;
+      const cols = hasExtColsRef.current === false ? AUDIT_LOG_COLUMNS : AUDIT_LOG_COLUMNS_LIST;
       let query = supabase
         .from('audit_logs')
         .select(cols)
@@ -270,6 +275,45 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
       return [];
     }
   }, [supabase]);
+
+  const fetchLogEntryDiff = useCallback(
+    async (id: string): Promise<{ beforeData: Record<string, unknown> | null; afterData: Record<string, unknown> | null }> => {
+      if (!id || id.startsWith('log-') || hasDiffColsRef.current === false) {
+        return { beforeData: null, afterData: null };
+      }
+      try {
+        const { data, error } = await supabase
+          .from('audit_logs')
+          .select('before_data, after_data')
+          .eq('id', id)
+          .maybeSingle();
+        if (error || !data) {
+          if (error) {
+            const msg = String(error.message || '').toLowerCase();
+            if (msg.includes('before_data') || msg.includes('after_data') || error.code === '42703') {
+              hasDiffColsRef.current = false;
+            }
+          }
+          return { beforeData: null, afterData: null };
+        }
+        hasDiffColsRef.current = true;
+        const row = data as Record<string, unknown>;
+        return {
+          beforeData:
+            row.before_data && typeof row.before_data === 'object' && !Array.isArray(row.before_data)
+              ? (row.before_data as Record<string, unknown>)
+              : null,
+          afterData:
+            row.after_data && typeof row.after_data === 'object' && !Array.isArray(row.after_data)
+              ? (row.after_data as Record<string, unknown>)
+              : null,
+        };
+      } catch {
+        return { beforeData: null, afterData: null };
+      }
+    },
+    [supabase]
+  );
 
   useEffect(() => {
     if (authLoading) return;
@@ -343,8 +387,9 @@ export function AuditProvider({ children }: { children: React.ReactNode }) {
       refetchLogs: fetchLogs,
       fetchLogsPage,
       fetchFilteredLogs,
+      fetchLogEntryDiff,
     }),
-    [logs, totalLogCount, addLog, prependRealtimeEntry, loading, fetchLogs, fetchLogsPage, fetchFilteredLogs]
+    [logs, totalLogCount, addLog, prependRealtimeEntry, loading, fetchLogs, fetchLogsPage, fetchFilteredLogs, fetchLogEntryDiff]
   );
 
   return (

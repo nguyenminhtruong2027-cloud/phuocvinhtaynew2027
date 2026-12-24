@@ -57,7 +57,7 @@ export async function getCheckoutRequests(): Promise<CheckoutRequest[]> {
   try {
     const { data: regRows, error: regErr } = await supabase
       .from('worker_registrations')
-      .select('*')
+      .select('id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ktx, day, phong_so, giuong, ngay_vao_ktx, ghi_chu, status, reviewed_by, reviewed_at, created_at')
       .like('ghi_chu', '[CHECKOUT]%')
       .order('created_at', { ascending: false });
 

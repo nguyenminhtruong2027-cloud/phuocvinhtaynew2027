@@ -170,7 +170,7 @@ export default function AuditArchiveModal({
           const from = page * PAGE;
           let q = supabase
             .from('audit_logs')
-            .select('*')
+            .select('id, timestamp, account, action, detail')
             .order('timestamp', { ascending: false })
             .range(from, from + PAGE - 1);
           if (days > 0) {

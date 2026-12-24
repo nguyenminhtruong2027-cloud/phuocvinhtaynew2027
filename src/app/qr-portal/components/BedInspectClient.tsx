@@ -344,22 +344,39 @@ export default function BedInspectClient() {
           if (!error && data) return mapBed(data);
 
           // Canonical fallback match (handles "Phòng 3" vs "3", "G8" vs "8", "Dãy 1" vs "1")
-          const { data: ktxRows } = await supabase
-            .from('beds')
-            .select(BED_INSPECT_COLUMNS)
-            .ilike('ktx', targetKtx.trim())
-            .limit(1000);
+          // Narrow by room number digits first so we download ~8 beds instead of 1,000.
+          const roomDigits = normalizeRoomLabel(targetRoom).replace(/[^0-9a-z]/gi, '');
+          const dayDigits = normalizeDayKey(targetDay).replace(/[^0-9a-z]/gi, '');
           const normKtx = normalizeKtxCompact(targetKtx);
           const normDay = normalizeDayKey(targetDay);
           const normRoom = normalizeRoomLabel(targetRoom);
           const normBed = normalizeBedLabel(targetBed);
-          const canonicalHit = (ktxRows || []).find((r: any) =>
+          const isMatch = (r: any) =>
             normalizeKtxCompact(String(r?.ktx || '')) === normKtx &&
             normalizeDayKey(String(r?.day || '')) === normDay &&
             normalizeRoomLabel(String(r?.phong_so || '')) === normRoom &&
-            normalizeBedLabel(String(r?.giuong || '')) === normBed
-          );
-          if (canonicalHit) return mapBed(canonicalHit);
+            normalizeBedLabel(String(r?.giuong || '')) === normBed;
+
+          let narrowQuery = supabase
+            .from('beds')
+            .select(BED_INSPECT_COLUMNS)
+            .ilike('ktx', targetKtx.trim());
+          if (dayDigits) narrowQuery = narrowQuery.ilike('day', `%${dayDigits}%`);
+          if (roomDigits) narrowQuery = narrowQuery.ilike('phong_so', `%${roomDigits}%`);
+          const { data: narrowRows } = await narrowQuery.limit(120);
+          const narrowHit = (narrowRows || []).find(isMatch);
+          if (narrowHit) return mapBed(narrowHit);
+
+          // Final fallback for unusual non-digit room/day labels (paginated? capped at 1,500)
+          if (!roomDigits && !dayDigits) {
+            const { data: ktxRows } = await supabase
+              .from('beds')
+              .select(BED_INSPECT_COLUMNS)
+              .ilike('ktx', targetKtx.trim())
+              .limit(1500);
+            const canonicalHit = (ktxRows || []).find(isMatch);
+            if (canonicalHit) return mapBed(canonicalHit);
+          }
         }
       } catch (err) {
         console.warn('[bed-inspector] find bed failed:', err);

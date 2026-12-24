@@ -500,12 +500,14 @@ export interface RawEntryLogRow {
 export interface RawCrossKtxTransferRow {
   id: string;
   timestamp?: string | null;
+  detail?: string | null;
+  /** @deprecated legacy fallback for older fixtures */
   details?: string | null;
 }
 
 function parseCrossKtxTransferAuditRow(row: RawCrossKtxTransferRow): FluctuationTransferEvent | null {
   const ts = (row.timestamp || '').trim();
-  const details = (row.details || '').trim();
+  const details = (row.detail ?? row.details ?? '').trim();
   if (!ts || !details) return null;
   const ngay = getVNDateString(ts);
   if (!ngay) return null;
@@ -1003,7 +1005,7 @@ async function fetchCrossKtxTransferLogsInRange(
 
     let query = supabase
       .from('audit_logs')
-      .select('id, timestamp, details')
+      .select('id, timestamp, detail')
       .eq('action', 'CROSS_KTX_TRANSFER')
       .order('timestamp', { ascending: false })
       .limit(2000);

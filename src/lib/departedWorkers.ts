@@ -2,6 +2,7 @@ import { Worker, removeAccents } from '@/data/workers';
 import { createClient } from '@/lib/supabase/client';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 import { getVNDateString } from '@/lib/vnDate';
+import { subscribeTableChanges } from '@/lib/realtimeHub';
 import {
   embedAddress2025InNote,
   extractAddress2025FromNote,
@@ -122,11 +123,48 @@ function readLocalStore(): DepartedWorkerRecord[] {
   }
 }
 
-function writeLocalStore(records: DepartedWorkerRecord[]) {
+const DEPARTED_FULL_COLS =
+  'id, worker_id, ho_va_ten, ma_nv, ktx, day, phong_so, giuong, don_vi, tieu_doan, gioi_tinh, ngay_sinh, cccd, so_dien_thoai, ho_khau_tinh, to_truong, sdt_to_truong, ngay_vao_ktx, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, que_quan, nghe_nghiep, reason, note, departed_date, departed_at, departed_by, restored_at';
+const DEPARTED_LITE_COLS = 'id, worker_id, ktx, day, departed_date, departed_at, restored_at';
+
+const DEPARTED_CACHE_TTL_MS = 2 * 60_000;
+let _departedFullCache: { data: DepartedWorkerRecord[]; at: number } | null = null;
+let _departedFullInflight: Promise<DepartedWorkerRecord[]> | null = null;
+let _departedLiteCache: { data: DepartedWorkerLite[]; at: number } | null = null;
+let _departedLiteInflight: Promise<DepartedWorkerLite[]> | null = null;
+let _departedRealtimeBound = false;
+
+export interface DepartedWorkerLite {
+  id: string;
+  workerId?: string;
+  ktx: string;
+  day: string;
+  departedDate: string;
+  departedAt: string;
+  restoredAt?: string;
+}
+
+export function invalidateDepartedCache(): void {
+  _departedFullCache = null;
+  _departedLiteCache = null;
+}
+
+function ensureDepartedRealtimeInvalidation(): void {
+  if (_departedRealtimeBound || typeof window === 'undefined') return;
+  _departedRealtimeBound = true;
+  subscribeTableChanges('departed_workers', () => {
+    invalidateDepartedCache();
+  });
+}
+
+function writeLocalStore(records: DepartedWorkerRecord[], notify = true) {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(records.slice(0, 150)));
-    window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
+    if (notify) {
+      invalidateDepartedCache();
+      window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
+    }
   } catch {
     // non-blocking
   }
@@ -250,45 +288,125 @@ function departedRecordToRow(rec: DepartedWorkerRecord): Record<string, unknown>
   };
 }
 
-export async function loadDepartedStore(): Promise<DepartedWorkerRecord[]> {
-  const local = readLocalStore();
+export async function loadDepartedStore(forceRefresh = false): Promise<DepartedWorkerRecord[]> {
+  ensureDepartedRealtimeInvalidation();
+  const now = Date.now();
+  if (!forceRefresh && _departedFullCache && now - _departedFullCache.at < DEPARTED_CACHE_TTL_MS) {
+    return _departedFullCache.data;
+  }
+  if (!forceRefresh && _departedFullInflight) {
+    return _departedFullInflight;
+  }
 
-  // 1. Primary path: normalized SQL table (atomic, zero Read-Modify-Write race condition)
-  if (_departedTableMissing !== true) {
+  _departedFullInflight = (async () => {
+    const local = readLocalStore();
+
+    // 1. Primary path: normalized SQL table (explicit columns, no select('*'))
+    if (_departedTableMissing !== true) {
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('departed_workers')
+          .select(DEPARTED_FULL_COLS)
+          .is('restored_at', null)
+          .order('departed_at', { ascending: false })
+          .limit(MAX_STORED_RECORDS);
+
+        if (!error && Array.isArray(data)) {
+          _departedTableMissing = false;
+          const rows = (data as unknown as Record<string, unknown>[]).map(rowToDepartedRecord);
+          // Do NOT dispatch update event on read hydration (prevents infinite refetch loop)
+          writeLocalStore(rows, false);
+          _departedFullCache = { data: rows, at: Date.now() };
+          return rows;
+        } else if (isMissingTableError(error)) {
+          _departedTableMissing = true;
+        }
+      } catch {
+        // fall through to system_settings
+      }
+    }
+
+    // 2. Legacy fallback: system_settings JSON blob (properly unwrapping { found, value })
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('departed_workers')
-        .select('*')
-        .is('restored_at', null)
-        .order('departed_at', { ascending: false })
-        .limit(MAX_STORED_RECORDS);
-
-      if (!error && Array.isArray(data)) {
-        _departedTableMissing = false;
-        const rows = (data as Record<string, unknown>[]).map(rowToDepartedRecord);
-        // Table exists and responded cleanly: always authoritative (prevents zombie resurrection when 0 rows)
-        writeLocalStore(rows);
-        return rows;
-      } else if (isMissingTableError(error)) {
-        _departedTableMissing = true;
+      const remote = await fetchSystemSetting<DepartedWorkerRecord[]>(SETTINGS_KEY);
+      if (remote.found && Array.isArray(remote.value)) {
+        writeLocalStore(remote.value, false);
+        _departedFullCache = { data: remote.value, at: Date.now() };
+        return remote.value;
       }
     } catch {
-      // fall through to system_settings
+      // fallback to localStorage
     }
+    return local;
+  })().finally(() => {
+    _departedFullInflight = null;
+  });
+
+  return _departedFullInflight;
+}
+
+/**
+ * Lightweight departed-worker slice for OperationsContext counters & scope filtering.
+ * Avoids pulling 30+ PII columns across all internal routes.
+ */
+export async function loadDepartedLite(forceRefresh = false): Promise<DepartedWorkerLite[]> {
+  ensureDepartedRealtimeInvalidation();
+  const now = Date.now();
+  if (!forceRefresh && _departedLiteCache && now - _departedLiteCache.at < DEPARTED_CACHE_TTL_MS) {
+    return _departedLiteCache.data;
+  }
+  if (!forceRefresh && _departedLiteInflight) {
+    return _departedLiteInflight;
   }
 
-  // 2. Legacy fallback: system_settings JSON blob (properly unwrapping { found, value })
-  try {
-    const remote = await fetchSystemSetting<DepartedWorkerRecord[]>(SETTINGS_KEY);
-    if (remote.found && Array.isArray(remote.value)) {
-      writeLocalStore(remote.value);
-      return remote.value;
+  _departedLiteInflight = (async () => {
+    if (_departedTableMissing !== true) {
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('departed_workers')
+          .select(DEPARTED_LITE_COLS)
+          .is('restored_at', null)
+          .order('departed_at', { ascending: false })
+          .limit(MAX_STORED_RECORDS);
+
+        if (!error && Array.isArray(data)) {
+          _departedTableMissing = false;
+          const lite = (data as unknown as Record<string, unknown>[]).map((row) => ({
+            id: String(row.id || ''),
+            workerId: row.worker_id ? String(row.worker_id) : undefined,
+            ktx: String(row.ktx || ''),
+            day: String(row.day || ''),
+            departedDate: String(row.departed_date || ''),
+            departedAt: String(row.departed_at || ''),
+            restoredAt: row.restored_at ? String(row.restored_at) : undefined,
+          }));
+          _departedLiteCache = { data: lite, at: Date.now() };
+          return lite;
+        } else if (isMissingTableError(error)) {
+          _departedTableMissing = true;
+        }
+      } catch {
+        // fall through to full cache/fallback
+      }
     }
-  } catch {
-    // fallback to localStorage
-  }
-  return local;
+
+    const fallback = _departedFullCache?.data ?? readLocalStore();
+    return fallback.map((r) => ({
+      id: r.id,
+      workerId: r.workerId,
+      ktx: r.ktx,
+      day: r.day,
+      departedDate: r.departedDate,
+      departedAt: r.departedAt,
+      restoredAt: r.restoredAt,
+    }));
+  })().finally(() => {
+    _departedLiteInflight = null;
+  });
+
+  return _departedLiteInflight;
 }
 
 async function saveDepartedStoreFallback(records: DepartedWorkerRecord[]): Promise<void> {

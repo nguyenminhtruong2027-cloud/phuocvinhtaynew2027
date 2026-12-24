@@ -25,11 +25,11 @@ import { fetchShiftHandovers, type ShiftHandoverLog } from '@/lib/shiftHandover'
 import {
   calcRemainingRetentionDays,
   DEPARTED_WORKERS_UPDATED_EVENT,
-  loadDepartedStore,
-  type DepartedWorkerRecord,
+  loadDepartedLite,
+  type DepartedWorkerLite,
 } from '@/lib/departedWorkers';
 import {
-  fetchDisciplines,
+  fetchDisciplinesLite,
   getDefenseDeadlineInfo,
   type DisciplineRecord,
 } from '@/lib/disciplineService';
@@ -164,7 +164,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const [rawActiveTickets, setRawActiveTickets] = useState<MaintenanceTicket[]>([]);
   const [rawPendingQrs, setRawPendingQrs] = useState<PendingQrRow[]>([]);
   const [rawPendingHandovers, setRawPendingHandovers] = useState<ShiftHandoverLog[]>([]);
-  const [rawActiveDeparted, setRawActiveDeparted] = useState<DepartedWorkerRecord[]>([]);
+  const [rawActiveDeparted, setRawActiveDeparted] = useState<DepartedWorkerLite[]>([]);
   const [rawAllDisciplines, setRawAllDisciplines] = useState<DisciplineRecord[]>([]);
   const [rawOverdueDisciplines, setRawOverdueDisciplines] = useState<DisciplineRecord[]>([]);
   const [integrityModalOpen, setIntegrityModalOpen] = useState(false);
@@ -369,19 +369,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     }
   }, [shouldRun]);
 
-  const loadDepartedAndDisciplines = useCallback(async () => {
+  const loadDeparted = useCallback(async () => {
     if (!shouldRun || isTechnician) {
       setRawActiveDeparted([]);
-      setRawAllDisciplines([]);
-      setRawOverdueDisciplines([]);
       return;
     }
     try {
-      const [departedList, discRes] = await Promise.all([
-        loadDepartedStore().catch(() => []),
-        fetchDisciplines().catch(() => ({ data: [] as DisciplineRecord[], tableMissing: true })),
-      ]);
-
+      const departedList = await loadDepartedLite().catch(() => []);
       const activeDeparted = departedList.filter(r => {
         if (r.restoredAt || calcRemainingRetentionDays(r.departedAt || r.departedDate) <= 0) {
           return false;
@@ -392,7 +386,22 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         return true;
       });
       setRawActiveDeparted(activeDeparted);
+    } catch {
+      // non-blocking
+    }
+  }, [shouldRun, isTechnician, isAdmin, canWriteBlock]);
 
+  const loadDisciplines = useCallback(async () => {
+    if (!shouldRun || isTechnician) {
+      setRawAllDisciplines([]);
+      setRawOverdueDisciplines([]);
+      return;
+    }
+    try {
+      const discRes = await fetchDisciplinesLite().catch(() => ({
+        data: [] as DisciplineRecord[],
+        tableMissing: true,
+      }));
       if (!discRes.tableMissing) {
         const accessibleDisc = discRes.data.filter(rec => {
           if (!isAdmin && rec.day && !canWriteBlock(rec.day, rec.ktx || '')) {
@@ -426,7 +435,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     const task = Promise.all([
       loadTicketsAndQr(),
       loadHandovers(),
-      loadDepartedAndDisciplines(),
+      loadDeparted(),
+      loadDisciplines(),
       loadFacilities(false),
     ]).then(() => undefined);
     refreshInflightRef.current = task;
@@ -435,21 +445,23 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     } finally {
       refreshInflightRef.current = null;
     }
-  }, [loadTicketsAndQr, loadHandovers, loadDepartedAndDisciplines, loadFacilities]);
+  }, [loadTicketsAndQr, loadHandovers, loadDeparted, loadDisciplines, loadFacilities]);
 
   // Keep latest loaders in refs so realtime subscriptions never tear down on profile/callback churn
   const loadersRef = useRef({
     refreshOperations,
     loadTicketsAndQr,
     loadHandovers,
-    loadDepartedAndDisciplines,
+    loadDeparted,
+    loadDisciplines,
     loadFacilities,
   });
   loadersRef.current = {
     refreshOperations,
     loadTicketsAndQr,
     loadHandovers,
-    loadDepartedAndDisciplines,
+    loadDeparted,
+    loadDisciplines,
     loadFacilities,
   };
 
@@ -476,11 +488,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
     let ticketQrTimer: ReturnType<typeof setTimeout> | null = null;
     let handoverTimer: ReturnType<typeof setTimeout> | null = null;
+    let departedTimer: ReturnType<typeof setTimeout> | null = null;
     let discTimer: ReturnType<typeof setTimeout> | null = null;
     let facilitiesTimer: ReturnType<typeof setTimeout> | null = null;
     const dirtyWhileHidden = {
       ticketsQr: false,
       handovers: false,
+      departed: false,
       disc: false,
       facilities: false,
     };
@@ -503,13 +517,21 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       if (handoverTimer) clearTimeout(handoverTimer);
       handoverTimer = setTimeout(() => void loadersRef.current.loadHandovers(), 900);
     };
+    const scheduleDeparted = () => {
+      if (isHidden()) {
+        dirtyWhileHidden.departed = true;
+        return;
+      }
+      if (departedTimer) clearTimeout(departedTimer);
+      departedTimer = setTimeout(() => void loadersRef.current.loadDeparted(), 900);
+    };
     const scheduleDisc = () => {
       if (isHidden()) {
         dirtyWhileHidden.disc = true;
         return;
       }
       if (discTimer) clearTimeout(discTimer);
-      discTimer = setTimeout(() => void loadersRef.current.loadDepartedAndDisciplines(), 900);
+      discTimer = setTimeout(() => void loadersRef.current.loadDisciplines(), 900);
     };
     const scheduleFacilities = () => {
       if (isHidden()) {
@@ -530,9 +552,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         dirtyWhileHidden.handovers = false;
         void loadersRef.current.loadHandovers();
       }
+      if (dirtyWhileHidden.departed) {
+        dirtyWhileHidden.departed = false;
+        void loadersRef.current.loadDeparted();
+      }
       if (dirtyWhileHidden.disc) {
         dirtyWhileHidden.disc = false;
-        void loadersRef.current.loadDepartedAndDisciplines();
+        void loadersRef.current.loadDisciplines();
       }
       if (dirtyWhileHidden.facilities) {
         dirtyWhileHidden.facilities = false;
@@ -551,7 +577,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       : subscribeTablesChanges(['worker_disciplines'], scheduleDisc);
 
     const onHandoverLocal = () => scheduleHandovers();
-    const onDepartedLocal = () => scheduleDisc();
+    const onDepartedLocal = () => scheduleDeparted();
     const onFacilitiesLocal = () => scheduleFacilities();
     const onGlobalOpsRefresh = () => {
       lastRefreshAtRef.current = 0;
@@ -567,6 +593,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     return () => {
       if (ticketQrTimer) clearTimeout(ticketQrTimer);
       if (handoverTimer) clearTimeout(handoverTimer);
+      if (departedTimer) clearTimeout(departedTimer);
       if (discTimer) clearTimeout(discTimer);
       if (facilitiesTimer) clearTimeout(facilitiesTimer);
       unsubPrimary();

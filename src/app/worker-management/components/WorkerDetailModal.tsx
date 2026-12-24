@@ -444,14 +444,49 @@ export default function WorkerDetailModal({
           !trimmedMa || ['-', '—', 'chờ mã', 'chưa có', 'n/a', 'null'].includes(trimmedMa.toLowerCase());
         const searchTerms = [!isPlaceholderMa ? trimmedMa : '', (w.hoVaTen || '').trim()].filter(Boolean);
 
-        if (searchTerms.length > 0) {
-          const orFilter = searchTerms.map(t => `detail.ilike.%${t.replace(/[%_(),]/g, '')}%`).join(',');
-          const { data: logs, error } = await supabase
-            .from('audit_logs')
-            .select('id, timestamp, account, action, detail')
-            .or(orFilter)
-            .order('timestamp', { ascending: false })
-            .limit(45);
+        if (w.id || searchTerms.length > 0) {
+          let logs: Array<{ id: string; timestamp: string; account: string; action: string; detail: string }> = [];
+          const seenIds = new Set<string>();
+          let error: { message?: string } | null = null;
+
+          // 1) Fast indexed lookup by entity_id (zero full-text scan, zero name collision)
+          if (w.id) {
+            const byEntity = await supabase
+              .from('audit_logs')
+              .select('id, timestamp, account, action, detail')
+              .eq('entity_id', w.id)
+              .order('timestamp', { ascending: false })
+              .limit(45);
+            if (!byEntity.error && Array.isArray(byEntity.data)) {
+              for (const row of byEntity.data as typeof logs) {
+                if (row?.id && !seenIds.has(row.id)) {
+                  seenIds.add(row.id);
+                  logs.push(row);
+                }
+              }
+            }
+          }
+
+          // 2) Legacy fallback only if indexed lookup returned fewer than 15 rows
+          if (logs.length < 15 && searchTerms.length > 0) {
+            const orFilter = searchTerms.map(t => `detail.ilike.%${t.replace(/[%_(),]/g, '')}%`).join(',');
+            const fallback = await supabase
+              .from('audit_logs')
+              .select('id, timestamp, account, action, detail')
+              .or(orFilter)
+              .order('timestamp', { ascending: false })
+              .limit(45 - logs.length);
+            error = fallback.error;
+            if (!fallback.error && Array.isArray(fallback.data)) {
+              for (const row of fallback.data as typeof logs) {
+                if (row?.id && !seenIds.has(row.id)) {
+                  seenIds.add(row.id);
+                  logs.push(row);
+                }
+              }
+              logs.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+            }
+          }
 
           if (!error && Array.isArray(logs)) {
             for (const row of logs) {

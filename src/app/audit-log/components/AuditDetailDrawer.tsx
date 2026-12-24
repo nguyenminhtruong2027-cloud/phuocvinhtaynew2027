@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { AuditEntry } from '@/context/AuditContext';
+import { useAudit, type AuditEntry } from '@/context/AuditContext';
 import {
   getActionMeta,
   parseAuditDetail,
@@ -45,7 +45,32 @@ export default function AuditDetailDrawer({
   onTraceWorker,
   onDeleteEntries,
 }: AuditDetailDrawerProps) {
+  const { fetchLogEntryDiff } = useAudit();
   const [copiedKey, setCopiedKey] = useState<'raw' | 'summary' | null>(null);
+  const [loadedDiff, setLoadedDiff] = useState<{
+    id: string;
+    beforeData: Record<string, unknown> | null;
+    afterData: Record<string, unknown> | null;
+  } | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+
+  useEffect(() => {
+    if (!entry) return;
+    if (entry.beforeData != null || entry.afterData != null || entry.id.startsWith('log-')) {
+      setDiffLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDiffLoading(true);
+    void fetchLogEntryDiff(entry.id).then(res => {
+      if (cancelled) return;
+      setLoadedDiff({ id: entry.id, beforeData: res.beforeData, afterData: res.afterData });
+      setDiffLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [entry, fetchLogEntryDiff]);
 
   useEffect(() => {
     if (!entry) return;
@@ -182,13 +207,19 @@ export default function AuditDetailDrawer({
                 </section>
 
                 {/* Before -> After Diff Panel */}
-                <AuditDiffTable
-                  beforeData={entry.beforeData}
-                  afterData={entry.afterData}
-                  entityType={entry.entityType}
-                  entityId={entry.entityId}
-                  legacyDiff={parsed.beforeAfter}
-                />
+                {diffLoading && entry.beforeData == null && entry.afterData == null ? (
+                  <div className="rounded-xl border border-bdr bg-act/30 px-3.5 py-2.5 text-xs text-mu">
+                    Đang tải chi tiết thay đổi trước / sau...
+                  </div>
+                ) : (
+                  <AuditDiffTable
+                    beforeData={entry.beforeData ?? (loadedDiff?.id === entry.id ? loadedDiff.beforeData : null)}
+                    afterData={entry.afterData ?? (loadedDiff?.id === entry.id ? loadedDiff.afterData : null)}
+                    entityType={entry.entityType}
+                    entityId={entry.entityId}
+                    legacyDiff={parsed.beforeAfter}
+                  />
+                )}
 
                 {/* Parsed Subject & Location Summary */}
                 <section className="space-y-2">
