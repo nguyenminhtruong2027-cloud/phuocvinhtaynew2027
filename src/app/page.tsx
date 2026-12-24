@@ -1877,7 +1877,6 @@ export default function OccupancyDashboardPage() {
       buildingStats,
     };
   }, [
-    filteredWorkers,
     blockAssignments,
     ktxListForGrid,
     heatmapIndex,

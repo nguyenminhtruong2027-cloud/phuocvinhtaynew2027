@@ -1,6 +1,13 @@
 node_modules
 .next
+out
 dist
 build
+.vercel
+.aistudio
 .env
-.env.local
+.env*.local
+*.tsbuildinfo
+*.log
+npm-debug.log*
+.DS_Store
