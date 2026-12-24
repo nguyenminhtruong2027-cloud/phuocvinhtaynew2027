@@ -68,6 +68,7 @@ import { fetchWorkerFluctuationReport, getVNDateString } from '@/lib/workerFluct
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
 import { daysSinceVN } from '@/lib/vnDate';
 import type { DailyBriefingInput } from '@/lib/dailyBriefing';
+import { fetchRoomLocks, isRoomLockOverdue, type RoomLockMap } from '@/lib/roomLocks';
 import {
   fetchMaintenanceTickets,
   getTicketSlaStatus,
@@ -1743,18 +1744,60 @@ export default function OccupancyDashboardPage() {
     return rows;
   }, [ktxListForGrid, heatmapIndex, capacities, capacityMode]);
 
+  const [roomLocksMap, setRoomLocksMap] = useState<RoomLockMap>({});
+  useEffect(() => {
+    let active = true;
+    fetchRoomLocks(false)
+      .then(map => {
+        if (active && map) setRoomLocksMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const tamTruSummary = useMemo(() => {
     let unregistered = 0;
     let overdue = 0;
+    let tamTruExpiringSoon = 0;
+    let cccdExpiringSoon = 0;
     for (const w of filteredWorkers) {
       if (!isActiveResident(w)) continue;
-      if (w.tamTruStatus === 'registered') continue;
-      unregistered++;
-      const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      if (d !== null && d > policy.tamTruOverdueDays) overdue++;
+      if (w.tamTruStatus !== 'registered') {
+        unregistered++;
+        const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        if (d !== null && d > policy.tamTruOverdueDays) overdue++;
+      } else if (w.tamTruHetHan) {
+        const elapsed = daysSinceVN(w.tamTruHetHan);
+        if (elapsed !== null) {
+          const daysLeft = -elapsed;
+          if (daysLeft >= 0 && daysLeft <= 15) tamTruExpiringSoon++;
+        }
+      }
+      if (w.cccdNgayHetHan) {
+        const cccdElapsed = daysSinceVN(w.cccdNgayHetHan);
+        if (cccdElapsed !== null) {
+          const cccdDaysLeft = -cccdElapsed;
+          if (cccdDaysLeft >= 0 && cccdDaysLeft <= 30) cccdExpiringSoon++;
+        }
+      }
     }
-    return { unregistered, overdue };
+    return { unregistered, overdue, tamTruExpiringSoon, cccdExpiringSoon };
   }, [filteredWorkers, policy.tamTruOverdueDays]);
+
+  const overdueLockedRoomsCount = useMemo(() => {
+    const todayIso = getVNDateString();
+    let count = 0;
+    for (const [key, entry] of Object.entries(roomLocksMap)) {
+      if (!entry || !entry.locked) continue;
+      const lockKtx = key.split('||')[0] || '';
+      if (lockKtx && !visible(lockKtx)) continue;
+      if (selectedKTX !== 'all' && lockKtx && lockKtx !== selectedKTX) continue;
+      if (isRoomLockOverdue(entry, todayIso)) count++;
+    }
+    return count;
+  }, [roomLocksMap, selectedKTX, visible]);
 
   const dailyBriefingData = useMemo<DailyBriefingInput>(() => {
     const unregisteredTamTru = tamTruSummary.unregistered;
@@ -1828,6 +1871,9 @@ export default function OccupancyDashboardPage() {
       overdueSlaTicketsCount,
       pendingRegistrationsCount: pendingQrSummary.registrations,
       pendingCheckoutsCount: pendingQrSummary.checkouts,
+      overdueLockedRoomsCount,
+      tamTruExpiringSoonCount: tamTruSummary.tamTruExpiringSoon,
+      cccdExpiringSoonCount: tamTruSummary.cccdExpiringSoon,
       buildingStats,
     };
   }, [
@@ -1861,6 +1907,7 @@ export default function OccupancyDashboardPage() {
     pendingQrSummary,
     policy.tamTruOverdueDays,
     tamTruSummary,
+    overdueLockedRoomsCount,
   ]);
 
   // Hỗ trợ mở nhanh Kiểm phòng hành lang từ nút '+' Thao tác nhanh trên điện thoại (/?action=inspect)

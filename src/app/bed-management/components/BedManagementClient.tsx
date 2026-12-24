@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
+import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -978,7 +979,7 @@ export default function BedManagementClient() {
         if(!source||!hubVisible(bed.ktx)||(!isAdmin&&source.ktx&&source.day&&!canWriteBlock(source.day,source.ktx)))throw new Error('Kiểm tra lại phạm vi xếp ở.')
         const key=buildReservationSlotKey(bed.ktx,bed.day,bed.phong_so,bed.giuong)
         const hold=reservationBySlotKey.get(key)
-        if(hold&&!window.confirm('Dùng chỗ của đoàn '+hold.group_name+' cho '+source.hoVaTen+'?'))return false
+        if(hold&&!(await confirmDialog({title:'Dùng chỗ đang giữ',message:'Dùng chỗ của đoàn '+hold.group_name+' cho '+source.hoVaTen+'?',confirmLabel:'Dùng chỗ này',tone:'warning'})))return false
         const target=beds.find(b=>buildReservationSlotKey(b.ktx,b.day,b.phong_so,b.giuong)===key)
         if(!target||!verifiedBeds||!roomsLoaded||!holdsVerified||!['ready','reserved'].includes(stateOf(target)))throw new Error('Không xác định được giường.')
         const {data:live,error}=await supabase.from('beds').select('id,status,worker_id,ma_nv,ho_va_ten,ktx,day,phong_so,giuong').eq('id',target.id).single()
@@ -1503,7 +1504,7 @@ export default function BedManagementClient() {
       toast.error('Chỉ Quản trị viên (Admin) mới có quyền chạy đồng bộ toàn bộ giường.');
       return;
     }
-    if(!window.confirm('Có '+dispatchStats.issues.length+' cảnh báo trong bộ lọc. Đồng bộ sẽ sửa dữ liệu toàn bộ các khu, kể cả ngoài bộ lọc. Tiếp tục?'))return
+    if(!(await confirmDialog({title:'Đồng bộ giường toàn hệ thống',message:'Có '+dispatchStats.issues.length+' cảnh báo trong bộ lọc. Đồng bộ sẽ sửa dữ liệu toàn bộ các khu, kể cả ngoài bộ lọc. Tiếp tục?',confirmLabel:'Đồng bộ ngay',tone:'warning'})))return
     setSyncingBeds(true);
     setActionError('');
     try {
@@ -1695,7 +1696,7 @@ export default function BedManagementClient() {
       if(!workerRef||workerRef.id!==bed.worker_id)throw new Error('Cần đối soát đúng người trước khi trả giường.')
       const targetName=workerRef.hoVaTen
       const targetMaNv=workerRef.maNV
-      if(!window.confirm('Xác nhận xóa hồ sơ đang ở của '+targetName+' tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+' và trả giường?'))return
+      if(!(await confirmDialog({title:'Xác nhận trả giường',message:'Xác nhận xóa hồ sơ đang ở của '+targetName+' tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+' và trả giường?',confirmLabel:'Xóa & trả giường',tone:'danger'})))return
       const actor=currentUser?.name||currentUser?.email||'Admin'
       const handover=handoverId===bed.id
       const deletedWorkerIds=await confirmedCheckout(supabase,bed,workerRef,handover)
@@ -2098,7 +2099,7 @@ export default function BedManagementClient() {
           const cutoff=getVNDateString(new Date(Date.now()-86400000))
           const ids=Array.from(new Set(bedsFiltered.map(b=>getReservationForBed(b)).filter(r=>r&&r.expected_date<cutoff).map(r=>r!.id)))
           if(!isAdmin||!ids.length){setReserveModalState({open:true,mode:'manage',preselected:[]});return}
-          if(!window.confirm('Chuyển '+ids.length+' lượt giữ chỗ đã quá hạn hơn một ngày trong phạm vi đang xem sang hết hạn?'))return
+          if(!(await confirmDialog({title:'Xử lý giữ chỗ quá hạn',message:'Chuyển '+ids.length+' lượt giữ chỗ đã quá hạn hơn một ngày trong phạm vi đang xem sang hết hạn?',confirmLabel:'Chuyển hết hạn',tone:'warning'})))return
           const {data,error}=await supabase.rpc('pvt_stay_action',{a:'expire',j:{ids,count:ids.length}})
           if(error)toast.error(error.message);else toast.success('Đã xử lý '+data.count+' lượt.')
           await loadReservations()

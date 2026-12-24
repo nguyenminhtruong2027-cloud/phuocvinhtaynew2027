@@ -1258,10 +1258,10 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       return row;
     });
 
-    const importTag = process.env.NEXT_PUBLIC_STAY_V2 === 'enabled' ? crypto.randomUUID() : null;
+    const importTag = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const sendBatch = (rows: Record<string, unknown>[]) => {
       const req = supabase.from('workers').upsert(rows, { onConflict: 'id' });
-      return importTag ? req.setHeader('x-client-info', 'pvt-excel/' + importTag) : req;
+      return req.setHeader('x-client-info', 'pvt-excel/' + importTag);
     };
     // Batch size of 500 rows using upsert on the primary key
     const BATCH = 500;

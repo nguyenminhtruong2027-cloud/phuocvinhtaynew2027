@@ -61,6 +61,7 @@ import {
   normalizeRoomLabel,
 } from '@/lib/facilityCapacity';
 import { getKtxAccentToken, resolveKtxZoneMeta, useKtxZones } from '@/lib/ktxZones';
+import { useHubFilter } from '@/lib/useHubView';
 import { isAllKtxScope, matchesKtxScope } from '@/lib/operationalTruth';
 import { getTicketCategoryShortLabel } from '@/lib/maintenanceTickets';
 import {
@@ -150,9 +151,10 @@ export default function CommandPalette() {
   const router = useRouter();
   const pathname = usePathname();
   const { workers, workerIndex, refreshWorkers, refreshing } = useWorkers();
-  const { isAdmin, isTechnician } = useAuth();
+  const { currentUser, isAdmin, isTechnician, isSuperAdmin } = useAuth();
   const { activeTickets, policy, refreshOperations, openActionInbox, totalActionInboxCount, selectedKtxScope } = useOperations();
   const { zones: ktxZones } = useKtxZones();
+  const { visible: hubVisible } = useHubFilter(currentUser?.id, isSuperAdmin);
   const { openWorker360, openRoom360, openUnit360 } = useWorkspace();
 
   const [themeMode, setThemeMode] = useState<ThemeMode>('midnight');
@@ -631,7 +633,9 @@ export default function CommandPalette() {
     if (isTechnician) return [];
     if (parsedSearch.mode !== 'all') return [];
     if (!parsedSearch.raw) return [];
-    const rawMatched = workerIndex.search(parsedSearch.raw, { limit: 14 });
+    const rawMatched = workerIndex
+      .search(parsedSearch.raw, { limit: 20 })
+      .filter(w => !w.ktx || hubVisible(w.ktx));
     const scopedFirst = !isAllKtxScope(selectedKtxScope)
       ? [...rawMatched].sort((a, b) => {
           const aIn = matchesKtxScope(a.ktx, selectedKtxScope) ? 0 : 1;
@@ -686,7 +690,7 @@ export default function CommandPalette() {
         },
       };
     });
-  }, [isTechnician, parsedSearch, workerIndex, openWorker360, selectedKtxScope, ktxZones]);
+  }, [isTechnician, parsedSearch, workerIndex, openWorker360, selectedKtxScope, ktxZones, hubVisible]);
 
   const roomMatches: CommandItem[] = useMemo(() => {
     if (parsedSearch.mode !== 'all' && parsedSearch.mode !== 'room') return [];
@@ -696,6 +700,7 @@ export default function CommandPalette() {
     const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
     const rawMatched = roomsCatalog.filter(f => {
       if (f.is_visible === false) return false;
+      if (f.ktx && !hubVisible(f.ktx)) return false;
       if (tokens.length === 0) return true;
       const normR = normalizeRoomLabel(f.phong_khu_vuc);
       const zMeta = resolveKtxZoneMeta(f.ktx, ktxZones);
@@ -743,7 +748,7 @@ export default function CommandPalette() {
         },
       };
     });
-  }, [parsedSearch, roomsCatalog, workerIndex, openRoom360, selectedKtxScope, ktxZones]);
+  }, [parsedSearch, roomsCatalog, workerIndex, openRoom360, selectedKtxScope, ktxZones, hubVisible]);
 
   const teamMatches: CommandItem[] = useMemo(() => {
     if (isTechnician) return [];
@@ -785,6 +790,7 @@ export default function CommandPalette() {
     if (!q || activeTickets.length === 0) return [];
     return activeTickets
       .filter(t => {
+        if (t.ktx && !hubVisible(t.ktx)) return false;
         const hay = stripVN(
           `${t.ticket_code} ${t.ktx} ${t.day} ${t.phong_so} ${t.description} ${getTicketCategoryShortLabel(t.category)}`
         );
@@ -809,7 +815,7 @@ export default function CommandPalette() {
             sublabel: `${t.day} · ${formatRoomDisplay(t.phong_so)}`,
           }),
       }));
-  }, [parsedSearch, activeTickets, navigate]);
+  }, [parsedSearch, activeTickets, navigate, hubVisible]);
 
   // 274 Vincons Internal Regulations Lookup
   const regulationMatches: CommandItem[] = useMemo(() => {

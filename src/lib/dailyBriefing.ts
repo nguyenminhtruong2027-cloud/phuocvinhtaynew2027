@@ -42,6 +42,9 @@ export interface DailyBriefingInput {
   overdueSlaTicketsCount?: number;
   pendingRegistrationsCount?: number;
   pendingCheckoutsCount?: number;
+  overdueLockedRoomsCount?: number;
+  tamTruExpiringSoonCount?: number;
+  cccdExpiringSoonCount?: number;
   buildingStats: DailyBriefingBuildingStat[];
 }
 
@@ -106,7 +109,7 @@ export function buildZaloDailyBriefing(input: DailyBriefingInput): string {
   for (const b of input.buildingStats) {
     const pct = b.capacity > 0 ? Math.round((b.workers / b.capacity) * 100) : 0;
     const staff = b.staffName ? ` · PT: ${b.staffName}` : '';
-    const uninst = (b.uninstalledRooms ?? 0) > 0 ? ` · ${b.uninstalledRooms}P 0G` : '';
+    const uninst = (b.uninstalledRooms ?? 0) > 0 ? ` · ${b.uninstalledRooms}P chưa lắp G` : '';
     const rEmpty = b.readyEmptyRooms ?? b.emptyRooms;
     lines.push(
       `- ${b.day}: ${b.workers}/${b.capacity} (${pct}%) · Trống ${rEmpty}/${b.rooms}P${uninst}${staff}`
@@ -150,6 +153,16 @@ export function buildZaloDailyBriefing(input: DailyBriefingInput): string {
     );
   }
 
+  if ((input.overdueLockedRoomsCount ?? 0) > 0) {
+    lines.push(`- Phòng khóa quá hạn mở: ${input.overdueLockedRoomsCount} phòng`);
+  }
+  if ((input.tamTruExpiringSoonCount ?? 0) > 0) {
+    lines.push(`- Tạm trú sắp hết hạn (≤15 ngày): ${input.tamTruExpiringSoonCount} người`);
+  }
+  if ((input.cccdExpiringSoonCount ?? 0) > 0) {
+    lines.push(`- CCCD sắp hết hạn (≤30 ngày): ${input.cccdExpiringSoonCount} người`);
+  }
+
   lines.push(`--------------------------------`, `Ban Quản Lý ${input.ktxLabel}`);
 
   return lines.join('\n');
@@ -178,7 +191,7 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
     .map(b => {
       const pct = b.capacity > 0 ? ((b.workers / b.capacity) * 100).toFixed(1) : '0.0';
       const rEmpty = b.readyEmptyRooms ?? b.emptyRooms;
-      const uninstNote = (b.uninstalledRooms ?? 0) > 0 ? ` (+${b.uninstalledRooms}P 0G)` : '';
+      const uninstNote = (b.uninstalledRooms ?? 0) > 0 ? ` (+${b.uninstalledRooms}P chưa lắp G)` : '';
       return `
         <tr>
           <td class="b">${escapeHtml(b.day)}</td>
@@ -264,7 +277,22 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
     <div>
       <div class="title">BÁO CÁO GIAO BAN VẬN HÀNH KÝ TÚC XÁ</div>
       <div class="sub">${escapeHtml(input.ktxLabel)} · Khu Lán Trại Vincons</div>
-    </div>
+      ${
+      (input.overdueLockedRoomsCount ?? 0) > 0
+        ? `<div><strong>Phòng khóa quá hạn mở:</strong> ${input.overdueLockedRoomsCount} phòng</div>`
+        : ''
+    }
+    ${
+      (input.tamTruExpiringSoonCount ?? 0) > 0
+        ? `<div><strong>Tạm trú sắp hết hạn (≤15 ngày):</strong> ${input.tamTruExpiringSoonCount} người</div>`
+        : ''
+    }
+    ${
+      (input.cccdExpiringSoonCount ?? 0) > 0
+        ? `<div><strong>CCCD sắp hết hạn (≤30 ngày):</strong> ${input.cccdExpiringSoonCount} người</div>`
+        : ''
+    }
+  </div>
     <div style="text-align:right">
       <div><strong>Ngày báo cáo:</strong> ${escapeHtml(dateVN)}</div>
       <div class="sub">Xuất lúc: ${escapeHtml(timeNow)}</div>
@@ -280,7 +308,7 @@ export function buildPrintableDailyBriefingHtml(input: DailyBriefingInput): stri
     <div class="kpi">
       <div class="kpi-label">Công suất & Lấp đầy</div>
       <div class="kpi-val">${fillPct}%</div>
-      <div class="kpi-sub">${input.totalWorkers}/${input.totalCapacity} chỗ · ${input.totalRooms}P${hasTierGap ? ` · Khả dụng ${readyCap} (${uninstalledRooms}P 0G)` : ''}</div>
+      <div class="kpi-sub">${input.totalWorkers}/${input.totalCapacity} chỗ · ${input.totalRooms}P${hasTierGap ? ` · Khả dụng ${readyCap} (${uninstalledRooms}P chưa lắp G)` : ''}</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Sẵn sàng tiếp nhận</div>

@@ -1396,7 +1396,7 @@ export default function ReportDashboard() {
                     {stats.uninstalledRooms > 0 || stats.designCapacity !== stats.readyCapacity
                       ? (() => {
                           const notes: string[] = [];
-                          if (stats.uninstalledRooms > 0) notes.push(`${stats.uninstalledRooms}P 0G`);
+                          if (stats.uninstalledRooms > 0) notes.push(`${stats.uninstalledRooms}P chưa lắp G`);
                           if (stats.underEquippedRooms > 0) notes.push(`${stats.underEquippedRooms}P thiếu giường`);
                           const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
                           return capacityMode === 'design'

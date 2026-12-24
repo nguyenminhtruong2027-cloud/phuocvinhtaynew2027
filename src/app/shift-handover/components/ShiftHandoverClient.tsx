@@ -744,7 +744,7 @@ export default function ShiftHandoverClient() {
         </div>
       </div>
 
-      <button className="text-sm text-pri font-bold py-2" aria-expanded={draftOpen} onClick={()=>setDraftOpen(v=>!v)}>{draftOpen?'Đóng':'Mở'} sổ nháp giao ca · Tài sản · Điện nước</button>
+      <button className="text-sm text-pri font-bold py-2" aria-expanded={draftOpen} onClick={()=>setDraftOpen(v=>!v)}>{draftOpen?'Đóng':'Mở'} sổ nháp giao ca · Tài sản</button>
       {draftOpen&&<ShiftPlan/>}
       {toast && (
         <div

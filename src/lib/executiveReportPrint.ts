@@ -94,7 +94,7 @@ export function printExecutiveReportA4(input: ExecutiveReportInput): boolean {
       const pct = b.capacity > 0 ? Math.round((b.occupied / b.capacity) * 100) : 0;
       const vac = Math.max(0, b.capacity - b.occupied);
       const rEmpty = b.readyEmptyRooms ?? b.emptyRooms;
-      const uninstStr = (b.uninstalledRooms ?? 0) > 0 ? ` <span style="color:#b45309;">(+${b.uninstalledRooms}P 0G)</span>` : '';
+      const uninstStr = (b.uninstalledRooms ?? 0) > 0 ? ` <span style="color:#b45309;">(+${b.uninstalledRooms}P chưa lắp G)</span>` : '';
       return `
         <tr>
           <td><strong>${escapeHtml(b.day)}</strong></td>
@@ -217,7 +217,7 @@ export function printExecutiveReportA4(input: ExecutiveReportInput): boolean {
     <div class="kpi-box">
       <div class="kpi-label">Quỹ giường trống</div>
       <div class="kpi-value">${vacantBeds.toLocaleString('vi-VN')} chỗ</div>
-      <div class="kpi-sub">${hasTierGap ? `${readyVacantBeds.toLocaleString('vi-VN')} sẵn sàng · ${totalReadyEmptyRooms}P trống + ${totalUninstalledRooms}P 0G` : `${totalEmptyRooms}/${totalRooms} phòng trống hoàn toàn`}</div>
+      <div class="kpi-sub">${hasTierGap ? `${readyVacantBeds.toLocaleString('vi-VN')} sẵn sàng · ${totalReadyEmptyRooms}P trống + ${totalUninstalledRooms}P chưa lắp G` : `${totalEmptyRooms}/${totalRooms} phòng trống hoàn toàn`}</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-label">Biến động hôm nay</div>

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -499,7 +500,7 @@ export default function CheckoutApprovalPanel({
     opts?: { silent?: boolean }
   ): Promise<boolean> => {
     const silent = Boolean(opts?.silent);
-    if(!silent && !window.confirm('Đã kiểm tra đúng người, chìa khóa, tài sản và tình trạng giường? Duyệt sẽ gỡ hồ sơ đang ở và giải phóng chỗ. Nếu cần sửa hoặc vệ sinh, hãy xử lý khóa chỗ trước.'))return false;
+    if(!silent && !(await confirmDialog({title:'Duyệt check-out',message:'Đã kiểm tra đúng người, chìa khóa, tài sản và tình trạng giường? Duyệt sẽ gỡ hồ sơ đang ở và giải phóng chỗ. Nếu cần sửa hoặc vệ sinh, hãy xử lý khóa chỗ trước.',confirmLabel:'Duyệt trả giường',tone:'danger'})))return false;
     processingIdRef.current = req.id;
     setProcessingId(req.id);
     if (!silent) {
@@ -901,7 +902,7 @@ export default function CheckoutApprovalPanel({
 
   const handleBatchApprove = async () => {
     if (selectedPendingCheckouts.length === 0 || batchApproving) return;
-    if(!window.confirm('Xác nhận đã kiểm tra danh tính, tài sản, chìa khóa và giường cho '+selectedPendingCheckouts.length+' đơn? Thao tác sẽ gỡ hồ sơ đang ở.'))return;
+    if(!(await confirmDialog({title:'Duyệt hàng loạt check-out',message:'Xác nhận đã kiểm tra danh tính, tài sản, chìa khóa và giường cho '+selectedPendingCheckouts.length+' đơn? Thao tác sẽ gỡ hồ sơ đang ở.',confirmLabel:'Duyệt '+selectedPendingCheckouts.length+' đơn',tone:'danger'})))return;
     setBatchApproving(true);
     setActionSuccessMsg(null);
     setActionErrorMsg(null);

@@ -16,6 +16,7 @@ import {
   saveSystemSetting,
 } from '@/lib/systemSettings';
 import { invalidateRoomOrderCache } from '@/lib/roomOrder';
+import { rewriteRoomKeyForKtx, validateKtxZoneInput } from '@/lib/hubPolicy';
 
 export type KtxZoneStatus = 'active' | 'onboarding' | 'hidden' | 'archived';
 export type KtxLayoutStyle = 'rows' | 'multistory' | 'mixed';
@@ -99,7 +100,7 @@ export const KTX_ACCENT_KEYS: KtxAccentColor[] = [
 ];
 
 export interface KtxZoneRecord {
-  hub_default?:boolean;
+  hub_default?: boolean;
   id: string;
   name: string;
   code: string;
@@ -110,6 +111,10 @@ export interface KtxZoneRecord {
   accent_color: KtxAccentColor;
   aliases: string[];
   manager_note: string;
+  hotline?: string;
+  manager_name?: string;
+  curfew_hour?: number | null;
+  tam_tru_limit_days?: number | null;
   sort_order: number;
   created_at?: string;
   updated_at?: string;
@@ -140,10 +145,17 @@ export interface KtxDeleteImpactPreview {
   facilities: number;
   daysCount: number;
   beds: number;
+  occupiedBeds: number;
   tickets: number;
   registrations: number;
+  pendingRegistrations: number;
+  pendingCheckouts: number;
+  activeReservations: number;
   profiles: number;
   settingsKeysCount: number;
+  isHubDefault: boolean;
+  isLastActiveZone: boolean;
+  blockReasons: string[];
   canDelete: boolean;
 }
 
@@ -241,9 +253,24 @@ const ZONES_CACHE_TTL_MS = 10 * 60_000;
 
 let _cachedZones: KtxZoneRecord[] | null = null;
 let _cachedZonesAt = 0;
+let _catalogLoaded = false;
 let _inflightZones: Promise<KtxZoneRecord[]> | null = null;
 const _zoneListeners = new Set<(zones: KtxZoneRecord[]) => void>();
 let _realtimeUnsub: (() => void) | null = null;
+
+async function fetchAllPaginated<T>(
+  queryBuilder: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message?: string } | null }>,
+  pageSize = 500
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let offset = 0; offset < 50_000; offset += pageSize) {
+    const { data, error } = await queryBuilder(offset, offset + pageSize - 1);
+    if (error || !Array.isArray(data) || data.length === 0) break;
+    rows.push(...data);
+    if (data.length < pageSize) break;
+  }
+  return rows;
+}
 
 function isTableMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -454,7 +481,7 @@ function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord
     id: String(raw.id || `zone-${code.toLowerCase()}-${idx}`),
     name,
     code,
-    hub_default:raw.hub_default===true,
+    hub_default: raw.hub_default === true,
     address: String(raw.address || '').trim(),
     status,
     layout_style,
@@ -462,6 +489,16 @@ function sanitizeZoneRecord(raw: Partial<KtxZoneRecord>, idx = 0): KtxZoneRecord
     accent_color,
     aliases: sanitizeAliases(raw.aliases, name),
     manager_note: String(raw.manager_note || '').trim(),
+    hotline: typeof raw.hotline === 'string' ? raw.hotline.trim() : '',
+    manager_name: typeof raw.manager_name === 'string' ? raw.manager_name.trim() : '',
+    curfew_hour:
+      typeof raw.curfew_hour === 'number' && Number.isFinite(raw.curfew_hour) && raw.curfew_hour >= 0 && raw.curfew_hour <= 23
+        ? Math.floor(raw.curfew_hour)
+        : null,
+    tam_tru_limit_days:
+      typeof raw.tam_tru_limit_days === 'number' && Number.isFinite(raw.tam_tru_limit_days) && raw.tam_tru_limit_days >= 1 && raw.tam_tru_limit_days <= 365
+        ? Math.floor(raw.tam_tru_limit_days)
+        : null,
     sort_order: Number.isFinite(Number(raw.sort_order)) ? Number(raw.sort_order) : idx + 1,
     created_at: raw.created_at,
     updated_at: raw.updated_at,
@@ -572,12 +609,29 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
   _inflightZones = (async () => {
     const supabase = createClient();
     try {
-      // 1. Primary table: public.ktx_zones (extended Multi-Hub + Phase 2 columns with graceful fallback)
+      // 1. Primary table: public.ktx_zones (extended per-zone config + Phase 2 + anon-safe fallback)
       let res = await supabase
         .from('ktx_zones')
-        .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at, hub_default')
+        .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, hotline, manager_name, curfew_hour, tam_tru_limit_days, sort_order, created_at, updated_at, hub_default')
         .order('sort_order', { ascending: true })
         .order('name', { ascending: true });
+
+      if (res.error && (res.error.code === '42501' || String(res.error.message || '').toLowerCase().includes('permission denied'))) {
+        // Anon users cannot read manager_note once column-level grant is active
+        res = (await supabase
+          .from('ktx_zones')
+          .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, hotline, manager_name, curfew_hour, tam_tru_limit_days, sort_order, created_at, updated_at, hub_default')
+          .order('sort_order', { ascending: true })
+          .order('name', { ascending: true })) as typeof res;
+      }
+
+      if (res.error && isColumnMissingError(res.error)) {
+        res = (await supabase
+          .from('ktx_zones')
+          .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at, hub_default')
+          .order('sort_order', { ascending: true })
+          .order('name', { ascending: true })) as typeof res;
+      }
 
       if (res.error && isColumnMissingError(res.error)) {
         res = (await supabase
@@ -596,7 +650,6 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
       }
 
       if (!res.error && Array.isArray(res.data)) {
-        // Merge any local/settings fallback extras (like accent_color/aliases) if Phase 2 SQL not yet run
         const localFallback = readLocalZonesCache();
         const localById = new Map(localFallback.map(z => [z.name.toLowerCase(), z]));
         const hydrated = (res.data as Partial<KtxZoneRecord>[]).map(row => {
@@ -606,11 +659,16 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
             render_profile: row.render_profile ?? prev?.render_profile,
             accent_color: row.accent_color ?? prev?.accent_color,
             aliases: row.aliases ?? prev?.aliases ?? [],
+            hotline: row.hotline ?? prev?.hotline,
+            manager_name: row.manager_name ?? prev?.manager_name,
+            curfew_hour: row.curfew_hour !== undefined ? row.curfew_hour : prev?.curfew_hour,
+            tam_tru_limit_days: row.tam_tru_limit_days !== undefined ? row.tam_tru_limit_days : prev?.tam_tru_limit_days,
           };
         });
         const merged = sortZones(hydrated.length > 0 ? hydrated : [DEFAULT_PRIMARY_ZONE]);
         _cachedZones = merged;
         _cachedZonesAt = Date.now();
+        _catalogLoaded = true;
         writeLocalZonesCache(merged);
         notifyZoneListeners(merged);
         return merged;
@@ -636,6 +694,7 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
           const merged = sortZones(parsed);
           _cachedZones = merged;
           _cachedZonesAt = Date.now();
+          _catalogLoaded = true;
           writeLocalZonesCache(merged);
           notifyZoneListeners(merged);
           return merged;
@@ -649,6 +708,7 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
     const fallback = local.length > 0 ? local : [DEFAULT_PRIMARY_ZONE];
     _cachedZones = fallback;
     _cachedZonesAt = Date.now();
+    _catalogLoaded = true;
     return fallback;
   })();
 
@@ -686,6 +746,11 @@ export async function upsertKtxZone(input: {
   accent_color?: KtxAccentColor;
   aliases?: string[];
   manager_note?: string;
+  hotline?: string;
+  manager_name?: string;
+  curfew_hour?: number | null;
+  tam_tru_limit_days?: number | null;
+  hub_default?: boolean;
   sort_order?: number;
 }): Promise<{ zone: KtxZoneRecord; savedToTable: boolean }> {
   const cleanName = normalizeKtxLabel(input.name);
@@ -698,6 +763,17 @@ export async function upsertKtxZone(input: {
     z => (input.id && z.id === input.id) || z.name.toLowerCase() === cleanName.toLowerCase()
   );
 
+  const nextCode = (input.code || existing?.code || generateZoneCode(cleanName)).trim().toUpperCase().slice(0, 8);
+  const nextAliases = sanitizeAliases(input.aliases ?? existing?.aliases ?? [], cleanName);
+
+  const validationErrors = validateKtxZoneInput(
+    { id: existing?.id || input.id, name: cleanName, code: nextCode, aliases: nextAliases },
+    currentZones
+  );
+  if (validationErrors.length > 0) {
+    throw new Error(validationErrors[0]);
+  }
+
   const nextZone: KtxZoneRecord = {
     id:
       existing?.id && !existing.id.startsWith('default-') && !existing.id.startsWith('virtual-')
@@ -708,7 +784,8 @@ export async function upsertKtxZone(input: {
             ? crypto.randomUUID()
             : `zone-${Date.now()}`,
     name: cleanName,
-    code: (input.code || existing?.code || generateZoneCode(cleanName)).trim().toUpperCase().slice(0, 8),
+    code: nextCode,
+    hub_default: existing?.hub_default === true || input.hub_default === true,
     address: (input.address ?? existing?.address ?? '').trim(),
     status: input.status || existing?.status || 'active',
     layout_style: input.layout_style || existing?.layout_style || 'rows',
@@ -720,8 +797,22 @@ export async function upsertKtxZone(input: {
       input.accent_color ||
       existing?.accent_color ||
       pickDefaultAccentForIndex(currentZones.length),
-    aliases: sanitizeAliases(input.aliases ?? existing?.aliases ?? [], cleanName),
+    aliases: nextAliases,
     manager_note: (input.manager_note ?? existing?.manager_note ?? '').trim(),
+    hotline: (input.hotline ?? existing?.hotline ?? '').trim(),
+    manager_name: (input.manager_name ?? existing?.manager_name ?? '').trim(),
+    curfew_hour:
+      input.curfew_hour === null
+        ? null
+        : typeof input.curfew_hour === 'number' && Number.isFinite(input.curfew_hour) && input.curfew_hour >= 0 && input.curfew_hour <= 23
+          ? Math.floor(input.curfew_hour)
+          : existing?.curfew_hour ?? null,
+    tam_tru_limit_days:
+      input.tam_tru_limit_days === null
+        ? null
+        : typeof input.tam_tru_limit_days === 'number' && Number.isFinite(input.tam_tru_limit_days) && input.tam_tru_limit_days >= 1 && input.tam_tru_limit_days <= 365
+          ? Math.floor(input.tam_tru_limit_days)
+          : existing?.tam_tru_limit_days ?? null,
     sort_order:
       typeof input.sort_order === 'number' && Number.isFinite(input.sort_order)
         ? input.sort_order
@@ -733,7 +824,7 @@ export async function upsertKtxZone(input: {
   let savedToTable = false;
 
   try {
-    const extendedDbRow = {
+    const fullDbRow = {
       name: nextZone.name,
       code: nextZone.code,
       address: nextZone.address,
@@ -743,15 +834,40 @@ export async function upsertKtxZone(input: {
       accent_color: nextZone.accent_color,
       aliases: nextZone.aliases,
       manager_note: nextZone.manager_note,
+      hotline: nextZone.hotline,
+      manager_name: nextZone.manager_name,
+      curfew_hour: nextZone.curfew_hour,
+      tam_tru_limit_days: nextZone.tam_tru_limit_days,
       sort_order: nextZone.sort_order,
       updated_at: nextZone.updated_at,
     };
 
     let res = await supabase
       .from('ktx_zones')
-      .upsert(extendedDbRow, { onConflict: 'name' })
-      .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
+      .upsert(fullDbRow, { onConflict: 'name' })
+      .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, hotline, manager_name, curfew_hour, tam_tru_limit_days, sort_order, created_at, updated_at, hub_default')
       .maybeSingle();
+
+    if (res.error && isColumnMissingError(res.error)) {
+      const extendedDbRow = {
+        name: nextZone.name,
+        code: nextZone.code,
+        address: nextZone.address,
+        status: nextZone.status,
+        layout_style: nextZone.layout_style,
+        render_profile: nextZone.render_profile,
+        accent_color: nextZone.accent_color,
+        aliases: nextZone.aliases,
+        manager_note: nextZone.manager_note,
+        sort_order: nextZone.sort_order,
+        updated_at: nextZone.updated_at,
+      };
+      res = (await supabase
+        .from('ktx_zones')
+        .upsert(extendedDbRow, { onConflict: 'name' })
+        .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
+        .maybeSingle()) as typeof res;
+    }
 
     if (res.error && isColumnMissingError(res.error)) {
       const legacyDbRow = {
@@ -774,11 +890,17 @@ export async function upsertKtxZone(input: {
     if (!res.error && res.data) {
       nextZone.id = res.data.id || nextZone.id;
       nextZone.created_at = res.data.created_at;
+      if ('hub_default' in res.data) {
+        nextZone.hub_default = (res.data as { hub_default?: boolean }).hub_default === true;
+      }
       savedToTable = true;
     } else if (res.error && !isTableMissingError(res.error)) {
-      console.warn('[ktxZones] ktx_zones upsert error:', res.error.message);
+      throw new Error(res.error.message || 'Không thể lưu cấu hình khu KTX.');
     }
   } catch (err) {
+    if (err instanceof Error && !err.message.includes('fetch')) {
+      throw err;
+    }
     console.warn('[ktxZones] upsert exception:', err);
   }
 
@@ -869,8 +991,10 @@ export async function previewKtxRenameImpact(ktxName: string): Promise<KtxRename
       return data.filter((p: { assigned_blocks?: string[] | null }) =>
         Array.isArray(p.assigned_blocks) &&
         p.assigned_blocks.some(b => {
-          const idx = String(b || '').indexOf(' - ');
-          return idx > 0 && String(b).slice(0, idx).trim().toLowerCase() === lower;
+          const str = String(b || '');
+          const pipeIdx = str.indexOf('||');
+          const idx = pipeIdx > 0 ? pipeIdx : str.indexOf(' - ');
+          return idx > 0 && str.slice(0, idx).trim().toLowerCase() === lower;
         })
       ).length;
     } catch {
@@ -1146,13 +1270,16 @@ export async function renameKtxZoneAtomic(params: {
       ? sanitizeAliases([...(oldMeta?.aliases || []), cleanOld], cleanNew)
       : sanitizeAliases(oldMeta?.aliases || [], cleanNew);
 
-    // Update workers (ktx + khoa_tra_cuu)
-    const { data: workerRows } = await supabase
-      .from('workers')
-      .select('id, day, phong_so')
-      .ilike('ktx', cleanOld)
-      .range(0, 4999);
-    if (Array.isArray(workerRows) && workerRows.length > 0) {
+    // Update workers (ktx + khoa_tra_cuu) using paginated reads (>5,000 safe)
+    const workerRows = await fetchAllPaginated<{ id: string; day?: string | null; phong_so?: string | null }>(
+      (from, to) =>
+        supabase
+          .from('workers')
+          .select('id, day, phong_so')
+          .ilike('ktx', cleanOld)
+          .range(from, to)
+    );
+    if (workerRows.length > 0) {
       for (let i = 0; i < workerRows.length; i += 40) {
         const slice = workerRows.slice(i, i + 40);
         await Promise.all(
@@ -1171,27 +1298,69 @@ export async function renameKtxZoneAtomic(params: {
       totalUpdated += workerRows.length;
     }
 
-    // Update core tables with `ktx` column
+    // Rewrite room_key + ktx for room_locks & room_leaders
+    for (const keyTable of ['room_locks', 'room_leaders']) {
+      try {
+        const rows = await fetchAllPaginated<{ room_key: string; ktx?: string | null }>(
+          (from, to) =>
+            supabase.from(keyTable).select('*').ilike('ktx', cleanOld).range(from, to)
+        );
+        let rewritten = 0;
+        for (const r of rows) {
+          const nextKey = rewriteRoomKeyForKtx(r.room_key, cleanOld, cleanNew);
+          if (nextKey === r.room_key) {
+            await supabase.from(keyTable).update({ ktx: cleanNew }).eq('room_key', r.room_key);
+          } else {
+            const { data: conflict } = await supabase
+              .from(keyTable)
+              .select('room_key')
+              .eq('room_key', nextKey)
+              .maybeSingle();
+            if (!conflict) {
+              await supabase.from(keyTable).insert({ ...r, room_key: nextKey, ktx: cleanNew });
+            }
+            await supabase.from(keyTable).delete().eq('room_key', r.room_key);
+          }
+          rewritten++;
+        }
+        if (rewritten > 0) {
+          counts[keyTable] = rewritten;
+          totalUpdated += rewritten;
+        }
+      } catch {
+        // non-blocking for optional tables
+      }
+    }
+
+    // Update core & history tables with `ktx` column
     const coreTables = [
       'facilities',
       'beds',
       'worker_registrations',
       'bed_reservations',
       'maintenance_tickets',
+      'preventive_maintenance_schedules',
       'room_units',
       'attendance_records',
       'checkout_requests',
+      'room_attendance_logs',
+      'worker_disciplines',
+      'departed_workers',
       'shift_handover_logs',
+      'gate_activity_logs',
+      'workflow_proposals',
+      'daily_occupancy_snapshots',
       'worker_stay_history',
       'worker_entry_log',
       'worker_deletion_log',
     ];
     for (const tbl of coreTables) {
       try {
-        const { error, count } = await supabase
+        const query = supabase
           .from(tbl)
           .update({ ktx: cleanNew }, { count: 'exact' })
           .ilike('ktx', cleanOld);
+        const { error, count } = tbl === 'room_units' ? await query.neq('ktx', '__SYSTEM__') : await query;
         if (!error && count && count > 0) {
           counts[tbl] = count;
           totalUpdated += count;
@@ -1201,12 +1370,20 @@ export async function renameKtxZoneAtomic(params: {
       }
     }
 
-    // Update attendance_sessions.zone_ktx
+    // Update attendance_sessions.zone_ktx & duty_assignments.duty_ktx
     try {
       await supabase
         .from('attendance_sessions')
         .update({ zone_ktx: cleanNew })
         .ilike('zone_ktx', cleanOld);
+    } catch {
+      // ignore
+    }
+    try {
+      await supabase
+        .from('duty_assignments')
+        .update({ duty_ktx: cleanNew })
+        .ilike('duty_ktx', cleanOld);
     } catch {
       // ignore
     }
@@ -1222,12 +1399,16 @@ export async function renameKtxZoneAtomic(params: {
         if (!Array.isArray(prof.assigned_blocks) || prof.assigned_blocks.length === 0) continue;
         let changed = false;
         const nextBlocks = prof.assigned_blocks.map((b: string) => {
-          const idx = String(b || '').indexOf(' - ');
-          if (idx > 0 && b.slice(0, idx).trim().toLowerCase() === lowerOld) {
+          const str = String(b || '');
+          const pipeIdx = str.indexOf('||');
+          const dashIdx = pipeIdx < 0 ? str.indexOf(' - ') : -1;
+          const idx = pipeIdx > 0 ? pipeIdx : dashIdx;
+          const len = pipeIdx > 0 ? 2 : 3;
+          if (idx > 0 && str.slice(0, idx).trim().toLowerCase() === lowerOld) {
             changed = true;
-            return `${cleanNew} - ${b.slice(idx + 3)}`;
+            return `${cleanNew}${str.slice(idx, idx + len)}${str.slice(idx + len)}`;
           }
-          return b;
+          return str;
         });
         if (changed) {
           await supabase
@@ -1326,13 +1507,16 @@ export async function mergeKtxZonesAtomic(params: {
   } else if (rpcRes.error && !isRpcMissingError(rpcRes.error)) {
     throw new Error(rpcRes.error.message || 'Không thể gộp khu KTX.');
   } else {
-    // Fallback client merge
-    const { data: workerRows } = await supabase
-      .from('workers')
-      .select('id, day, phong_so')
-      .ilike('ktx', cleanSrc)
-      .range(0, 4999);
-    if (Array.isArray(workerRows) && workerRows.length > 0) {
+    // Fallback client merge (paginated + room_key safe + full table coverage)
+    const workerRows = await fetchAllPaginated<{ id: string; day?: string | null; phong_so?: string | null }>(
+      (from, to) =>
+        supabase
+          .from('workers')
+          .select('id, day, phong_so')
+          .ilike('ktx', cleanSrc)
+          .range(from, to)
+    );
+    if (workerRows.length > 0) {
       for (let i = 0; i < workerRows.length; i += 40) {
         const slice = workerRows.slice(i, i + 40);
         await Promise.all(
@@ -1351,22 +1535,99 @@ export async function mergeKtxZonesAtomic(params: {
       totalUpdated += workerRows.length;
     }
 
+    for (const keyTable of ['room_locks', 'room_leaders']) {
+      try {
+        const rows = await fetchAllPaginated<{ room_key: string; ktx?: string | null }>(
+          (from, to) =>
+            supabase.from(keyTable).select('*').ilike('ktx', cleanSrc).range(from, to)
+        );
+        for (const r of rows) {
+          const nextKey = rewriteRoomKeyForKtx(r.room_key, cleanSrc, cleanTgt);
+          if (nextKey !== r.room_key) {
+            const { data: conflict } = await supabase
+              .from(keyTable)
+              .select('room_key')
+              .eq('room_key', nextKey)
+              .maybeSingle();
+            if (!conflict) {
+              await supabase.from(keyTable).insert({ ...r, room_key: nextKey, ktx: cleanTgt });
+            }
+            await supabase.from(keyTable).delete().eq('room_key', r.room_key);
+          } else {
+            await supabase.from(keyTable).update({ ktx: cleanTgt }).eq('room_key', r.room_key);
+          }
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
     const coreTables = [
       'facilities',
       'beds',
       'worker_registrations',
       'bed_reservations',
       'maintenance_tickets',
+      'preventive_maintenance_schedules',
       'attendance_records',
       'checkout_requests',
+      'room_attendance_logs',
+      'worker_disciplines',
+      'departed_workers',
       'shift_handover_logs',
+      'gate_activity_logs',
+      'workflow_proposals',
+      'daily_occupancy_snapshots',
+      'worker_stay_history',
+      'worker_entry_log',
+      'worker_deletion_log',
+      'room_units',
     ];
     for (const tbl of coreTables) {
       try {
-        await supabase.from(tbl).update({ ktx: cleanTgt }).ilike('ktx', cleanSrc);
+        const q = supabase.from(tbl).update({ ktx: cleanTgt }).ilike('ktx', cleanSrc);
+        await (tbl === 'room_units' ? q.neq('ktx', '__SYSTEM__') : q);
       } catch {
         // ignore optional table error
       }
+    }
+    try {
+      await supabase.from('attendance_sessions').update({ zone_ktx: cleanTgt }).ilike('zone_ktx', cleanSrc);
+    } catch {
+      // ignore
+    }
+    try {
+      await supabase.from('duty_assignments').update({ duty_ktx: cleanTgt }).ilike('duty_ktx', cleanSrc);
+    } catch {
+      // ignore
+    }
+    try {
+      const { data: profiles } = await supabase.from('profiles').select('id, assigned_blocks');
+      const lowerSrc = cleanSrc.toLowerCase();
+      for (const prof of profiles || []) {
+        if (!Array.isArray(prof.assigned_blocks) || prof.assigned_blocks.length === 0) continue;
+        let changed = false;
+        const nextBlocks = prof.assigned_blocks.map((b: string) => {
+          const str = String(b || '');
+          const pipeIdx = str.indexOf('||');
+          const dashIdx = pipeIdx < 0 ? str.indexOf(' - ') : -1;
+          const idx = pipeIdx > 0 ? pipeIdx : dashIdx;
+          const len = pipeIdx > 0 ? 2 : 3;
+          if (idx > 0 && str.slice(0, idx).trim().toLowerCase() === lowerSrc) {
+            changed = true;
+            return `${cleanTgt}${str.slice(idx, idx + len)}${str.slice(idx + len)}`;
+          }
+          return str;
+        });
+        if (changed) {
+          await supabase
+            .from('profiles')
+            .update({ assigned_blocks: Array.from(new Set(nextBlocks)) })
+            .eq('id', prof.id);
+        }
+      }
+    } catch {
+      // ignore
     }
 
     const currentZones = await fetchKtxZones(true);
@@ -1553,10 +1814,17 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
       facilities: 0,
       daysCount: 0,
       beds: 0,
+      occupiedBeds: 0,
       tickets: 0,
       registrations: 0,
+      pendingRegistrations: 0,
+      pendingCheckouts: 0,
+      activeReservations: 0,
       profiles: 0,
       settingsKeysCount: 0,
+      isHubDefault: false,
+      isLastActiveZone: false,
+      blockReasons: ['Không xác định được khu KTX.'],
       canDelete: false,
     };
   }
@@ -1566,14 +1834,15 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
 
   const fetchWorkerStats = async (): Promise<{ active: number; total: number }> => {
     try {
-      const { data, error } = await supabase
-        .from('workers')
-        .select('id, ngay_ra_ktx')
-        .ilike('ktx', clean)
-        .range(0, 4999);
-      if (error || !Array.isArray(data)) return { active: 0, total: 0 };
+      const data = await fetchAllPaginated<{ id: string; ngay_ra_ktx?: string | null }>((from, to) =>
+        supabase
+          .from('workers')
+          .select('id, ngay_ra_ktx')
+          .ilike('ktx', clean)
+          .range(from, to)
+      );
       const active = data.filter(
-        (w: { ngay_ra_ktx?: string | null }) => !w.ngay_ra_ktx || String(w.ngay_ra_ktx).trim() === ''
+        w => !w.ngay_ra_ktx || String(w.ngay_ra_ktx).trim() === ''
       ).length;
       return { active, total: data.length };
     } catch {
@@ -1583,14 +1852,15 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
 
   const fetchFacilityStats = async (): Promise<{ facilities: number; daysCount: number }> => {
     try {
-      const { data, error } = await supabase
-        .from('facilities')
-        .select('id, day')
-        .ilike('ktx', clean)
-        .range(0, 4999);
-      if (error || !Array.isArray(data)) return { facilities: 0, daysCount: 0 };
+      const data = await fetchAllPaginated<{ id: string; day?: string | null }>((from, to) =>
+        supabase
+          .from('facilities')
+          .select('id, day')
+          .ilike('ktx', clean)
+          .range(from, to)
+      );
       const days = new Set<string>();
-      data.forEach((f: { day?: string | null }) => {
+      data.forEach(f => {
         if (f.day && String(f.day).trim()) days.add(String(f.day).trim());
       });
       return { facilities: data.length, daysCount: days.size };
@@ -1599,13 +1869,29 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
     }
   };
 
-  const safeCount = async (table: string): Promise<number> => {
+  const safeCount = async (table: string, status?: string): Promise<number> => {
     try {
-      const { count, error } = await supabase
+      let query = supabase
         .from(table)
         .select('id', { count: 'exact', head: true })
         .ilike('ktx', clean);
+      if (status) query = query.eq('status', status);
+      const { count, error } = await query;
       if (error) return 0;
+      return count || 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const countOccupiedBeds = async (): Promise<number> => {
+    try {
+      const { count, error } = await supabase
+        .from('beds')
+        .select('id', { count: 'exact', head: true })
+        .ilike('ktx', clean)
+        .or('status.eq.occupied,worker_id.not.is.null');
+      if (error) return await safeCount('beds', 'occupied');
       return count || 0;
     } catch {
       return 0;
@@ -1620,8 +1906,10 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
         (p: { assigned_blocks?: string[] | null }) =>
           Array.isArray(p.assigned_blocks) &&
           p.assigned_blocks.some(b => {
-            const idx = String(b || '').indexOf(' - ');
-            return idx > 0 && String(b).slice(0, idx).trim().toLowerCase() === targetLower;
+            const s = String(b || '');
+            const pipeIdx = s.indexOf('||');
+            const idx = pipeIdx > 0 ? pipeIdx : s.indexOf(' - ');
+            return idx > 0 && s.slice(0, idx).trim().toLowerCase() === targetLower;
           })
       ).length;
     } catch {
@@ -1667,16 +1955,47 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
     }
   };
 
-  const [workerStats, facStats, beds, tickets, registrations, profiles, settingsKeysCount] =
-    await Promise.all([
-      fetchWorkerStats(),
-      fetchFacilityStats(),
-      safeCount('beds'),
-      safeCount('maintenance_tickets'),
-      safeCount('worker_registrations'),
-      countProfiles(),
-      countSettingsKeys(),
-    ]);
+  const [
+    zonesList,
+    workerStats,
+    facStats,
+    beds,
+    occupiedBeds,
+    tickets,
+    registrations,
+    pendingRegistrations,
+    pendingCheckouts,
+    activeReservations,
+    profiles,
+    settingsKeysCount,
+  ] = await Promise.all([
+    fetchKtxZones(false),
+    fetchWorkerStats(),
+    fetchFacilityStats(),
+    safeCount('beds'),
+    countOccupiedBeds(),
+    safeCount('maintenance_tickets'),
+    safeCount('worker_registrations'),
+    safeCount('worker_registrations', 'pending'),
+    safeCount('checkout_requests', 'pending'),
+    safeCount('bed_reservations', 'active'),
+    countProfiles(),
+    countSettingsKeys(),
+  ]);
+
+  const targetMeta = zonesList.find(z => z.name.toLowerCase() === targetLower);
+  const isHubDefault = targetMeta?.hub_default === true;
+  const activeZonesCount = zonesList.filter(z => z.status === 'active').length;
+  const isLastActiveZone = targetMeta?.status === 'active' && activeZonesCount <= 1;
+
+  const blockReasons: string[] = [];
+  if (isHubDefault) blockReasons.push('Đang là khu mặc định của hệ thống — hãy chọn khu mặc định khác trước');
+  if (isLastActiveZone) blockReasons.push('Cần giữ lại ít nhất 1 khu KTX đang hoạt động');
+  if (workerStats.active > 0) blockReasons.push(`${workerStats.active} công nhân đang lưu trú`);
+  if (occupiedBeds > 0) blockReasons.push(`${occupiedBeds} giường đang có người`);
+  if (pendingRegistrations > 0) blockReasons.push(`${pendingRegistrations} đơn QR chờ duyệt`);
+  if (pendingCheckouts > 0) blockReasons.push(`${pendingCheckouts} yêu cầu trả phòng chờ duyệt`);
+  if (activeReservations > 0) blockReasons.push(`${activeReservations} giường đang giữ chỗ`);
 
   return {
     activeWorkers: workerStats.active,
@@ -1684,17 +2003,24 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
     facilities: facStats.facilities,
     daysCount: facStats.daysCount,
     beds,
+    occupiedBeds,
     tickets,
     registrations,
+    pendingRegistrations,
+    pendingCheckouts,
+    activeReservations,
     profiles,
     settingsKeysCount,
-    canDelete: workerStats.active === 0,
+    isHubDefault,
+    isLastActiveZone,
+    blockReasons,
+    canDelete: blockReasons.length === 0,
   };
 }
 
 /**
- * Safely deletes a KTX zone that has 0 active workers, cleaning up all rooms (facilities),
- * beds, room_units, room locks/leaders, profile scope bindings, and system_settings keys.
+ * Safely deletes a KTX zone that has 0 active workers and 0 pending workflows, cleaning up
+ * rooms (facilities), beds, room_units, room locks/leaders, profile scope bindings, and system_settings keys.
  * Uses PostgreSQL atomic RPC when deployed, with a safe multi-step client fallback.
  */
 export async function deleteKtxZoneSafeAtomic(ktxName: string): Promise<KtxDeleteResult> {
@@ -1710,11 +2036,11 @@ export async function deleteKtxZoneSafeAtomic(ktxName: string): Promise<KtxDelet
     );
   }
 
-  // Fresh active-worker guard before executing (prevents race condition with another tab)
+  // Fresh full guard before executing (prevents race condition with another tab)
   const freshImpact = await previewKtxDeleteImpact(cleanName);
-  if (freshImpact.activeWorkers > 0) {
+  if (!freshImpact.canDelete) {
     throw new Error(
-      `Khu "${cleanName}" hiện vẫn còn ${freshImpact.activeWorkers} công nhân đang lưu trú. Vui lòng chuyển khu hoặc cho ra KTX trước khi xóa.`
+      `Không thể xóa khu "${cleanName}": ${freshImpact.blockReasons.join(' · ')}.`
     );
   }
 
@@ -1785,11 +2111,13 @@ export async function deleteKtxZoneSafeAtomic(ktxName: string): Promise<KtxDelet
         for (const p of profiles) {
           if (!Array.isArray(p.assigned_blocks) || p.assigned_blocks.length === 0) continue;
           const nextBlocks = p.assigned_blocks.filter((blk: string) => {
-            const idx = String(blk || '').indexOf(' - ');
+            const str = String(blk || '');
+            const pipeIdx = str.indexOf('||');
+            const idx = pipeIdx > 0 ? pipeIdx : str.indexOf(' - ');
             if (idx > 0) {
-              return String(blk).slice(0, idx).trim().toLowerCase() !== lower;
+              return str.slice(0, idx).trim().toLowerCase() !== lower;
             }
-            return String(blk || '').trim().toLowerCase() !== lower;
+            return str.trim().toLowerCase() !== lower;
           });
           if (nextBlocks.length !== p.assigned_blocks.length) {
             await supabase
@@ -2382,12 +2710,14 @@ export async function expandKtxZoneRooms(params: {
 export function useKtxZones(enabled = true) {
   const [zones, setZones] = useState<KtxZoneRecord[]>(() => _cachedZones || [DEFAULT_PRIMARY_ZONE]);
   const [loading, setLoading] = useState<boolean>(!_cachedZones);
+  const [catalogLoaded, setCatalogLoaded] = useState<boolean>(_catalogLoaded);
 
   const refresh = useCallback(async (force = true) => {
     setLoading(true);
     try {
       const next = await fetchKtxZones(force);
       setZones(next);
+      setCatalogLoaded(_catalogLoaded);
     } finally {
       setLoading(false);
     }
@@ -2397,7 +2727,10 @@ export function useKtxZones(enabled = true) {
     let mounted = true;
     if (!enabled) return;
     const onUpdate = (next: KtxZoneRecord[]) => {
-      if (mounted) setZones(next);
+      if (mounted) {
+        setZones(next);
+        setCatalogLoaded(_catalogLoaded);
+      }
     };
     _zoneListeners.add(onUpdate);
 
@@ -2405,6 +2738,7 @@ export function useKtxZones(enabled = true) {
       .then(list => {
         if (mounted) {
           setZones(list);
+          setCatalogLoaded(_catalogLoaded);
           setLoading(false);
         }
       })
@@ -2429,5 +2763,5 @@ export function useKtxZones(enabled = true) {
     };
   }, [enabled]);
 
-  return { zones, loading, refresh };
+  return { zones, loading, catalogLoaded, refresh };
 }

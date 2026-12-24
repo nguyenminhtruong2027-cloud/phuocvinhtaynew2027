@@ -31,6 +31,7 @@ import { QrCodeImage } from '@/components/QrCodeImage';
 import ThemeSwitcher from '@/components/ui/ThemeSwitcher';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { fetchKtxZones, resolveCanonicalKtxName } from '@/lib/ktxZones';
+import { useHubFilter } from '@/lib/useHubView';
 import { getVNDateString } from '@/lib/vnDate';
 import {
   decodeCCCDFromVideoFrame,
@@ -385,6 +386,7 @@ function RequestStatusRow({
 }
 
 export default function WorkerPortalPage() {
+  const { visible: hubVisible } = useHubFilter();
   const [hydrated, setHydrated] = useState(false);
   const [posterKtx, setPosterKtx] = useState('');
   const [posterDay, setPosterDay] = useState('');
@@ -521,10 +523,10 @@ export default function WorkerPortalPage() {
     if (day) checkoutParams.set('day', day);
     if (phong) checkoutParams.set('phong', phong);
 
-    // 4. Register link: poster KTX/Day prefill if scanned from zone poster
+    // 4. Register link: poster KTX/Day prefill only if zone is currently visible/active
     const regParams = new URLSearchParams();
-    if (posterKtx) regParams.set('ktx', posterKtx);
-    if (posterDay) regParams.set('day', posterDay);
+    if (posterKtx && hubVisible(posterKtx)) regParams.set('ktx', posterKtx);
+    if (posterDay && (!posterKtx || hubVisible(posterKtx))) regParams.set('day', posterDay);
 
     return {
       attendance: `/attendance?${attParams.toString()}`,
@@ -532,7 +534,7 @@ export default function WorkerPortalPage() {
       checkout: checkoutParams.toString() ? `/checkout?${checkoutParams.toString()}` : '/checkout',
       register: regParams.toString() ? `/register?${regParams.toString()}` : '/register',
     };
-  }, [resident, attendanceToday, activeCode, posterKtx, posterDay]);
+  }, [resident, attendanceToday, activeCode, posterKtx, posterDay, hubVisible]);
 
   const tamTruSummary = useMemo(() => {
     if (!resident) return null;

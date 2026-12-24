@@ -26,12 +26,18 @@ export function hubIndex(zones: HubZone[]) {
   return map;
 }
 // Build once per catalog or trial change, then reuse for all live rows.
-export function hubVisibility(zones: HubZone[], preview: string[]) {
+export function hubVisibility(
+  zones: HubZone[],
+  preview: string[],
+  options?: { loading?: boolean; catalogLoaded?: boolean },
+) {
   const index = hubIndex(zones);
   const canonical = (name?: string | null) => hubKey(index.get(hubKey(name))?.name || name);
   const blocked = new Set(preview.map(canonical));
+  const waitCatalog = options?.loading === true && options?.catalogLoaded === false;
   const visible = (name?: string | null) => {
     const zone = index.get(hubKey(name));
+    if (!zone && waitCatalog) return false;
     return (!zone || zone.status === "active") && !blocked.has(hubKey(zone?.name || name));
   };
   return { index, canonical, visible };
@@ -97,3 +103,117 @@ export function liveHubOrAll(selected: string, visible: (name: string) => boolea
 export function movementScope(scope: string) {
   return { ktx: scope === 'all' ? '' : scope, day: '' };
 }
+
+export type ZoneValidationCandidate = {
+  id?: string;
+  name: string;
+  code?: string;
+  aliases?: string[];
+};
+
+export function validateKtxZoneInput(
+  candidate: ZoneValidationCandidate,
+  existingZones: ZoneValidationCandidate[],
+): string[] {
+  const errors: string[] = [];
+  const name = (candidate.name || "").trim();
+  const nameKey = hubKey(name);
+  const code = (candidate.code || "").trim().toUpperCase();
+  const selfId = candidate.id || "";
+
+  if (!name) {
+    errors.push("Tên khu KTX không được để trống.");
+    return errors;
+  }
+  if (name.includes(" - ") || name.includes("||")) {
+    errors.push('Tên khu KTX không được chứa ký tự " - " hoặc "||" để tránh lỗi phân quyền và khóa phòng.');
+  }
+
+  const others = existingZones.filter((z) => {
+    if (selfId && z.id && z.id === selfId) return false;
+    return hubKey(z.name) !== nameKey;
+  });
+
+  if (code) {
+    const dupCode = others.find((z) => (z.code || "").trim().toUpperCase() === code);
+    if (dupCode) {
+      errors.push(`Mã viết tắt "${code}" đang trùng với khu "${dupCode.name}".`);
+    }
+  }
+
+  const selfAliases = (candidate.aliases || [])
+    .map((a) => a.trim())
+    .filter(Boolean);
+
+  for (const other of others) {
+    const otherNameKey = hubKey(other.name);
+    if (otherNameKey === nameKey) continue;
+    const otherAliasKeys = new Set((other.aliases || []).map(hubKey).filter(Boolean));
+    if (otherAliasKeys.has(nameKey)) {
+      errors.push(`Tên khu "${name}" đang trùng với tên QR cũ (alias) của khu "${other.name}".`);
+    }
+    for (const alias of selfAliases) {
+      const aKey = hubKey(alias);
+      if (aKey === otherNameKey) {
+        errors.push(`Alias "${alias}" trùng với tên chính thức của khu "${other.name}".`);
+      } else if (otherAliasKeys.has(aKey)) {
+        errors.push(`Alias "${alias}" đang được dùng bởi khu "${other.name}".`);
+      }
+    }
+  }
+
+  return errors;
+}
+
+export function rewriteRoomKeyForKtx(roomKey: string, oldKtx: string, newKtx: string): string {
+  const key = String(roomKey || "");
+  const sep = key.indexOf("||");
+  if (sep <= 0) return key;
+  const prefix = key.slice(0, sep);
+  if (hubKey(prefix) !== hubKey(oldKtx)) return key;
+  return `${newKtx.trim()}||${key.slice(sep + 2)}`;
+}
+
+export type ZoneCapacitySnapshot = {
+  name: string;
+  code: string;
+  status: string;
+  capacity: number;
+  activeWorkers: number;
+  vacant: number;
+  fillPct: number;
+};
+
+export type ZoneBalanceSuggestion = {
+  source: ZoneCapacitySnapshot;
+  targets: ZoneCapacitySnapshot[];
+  recommendedTransfer: number;
+};
+
+export function buildZoneBalanceSuggestions(
+  zones: ZoneCapacitySnapshot[],
+  overloadThresholdPct = 85,
+): ZoneBalanceSuggestion[] {
+  const active = zones.filter((z) => z.status === "active" && z.capacity > 0);
+  const overloaded = active
+    .filter((z) => z.fillPct >= overloadThresholdPct)
+    .sort((a, b) => b.fillPct - a.fillPct);
+
+  return overloaded
+    .map((source) => {
+      const targetCap = Math.floor((source.capacity * overloadThresholdPct) / 100);
+      const recommendedTransfer = Math.max(1, source.activeWorkers - targetCap);
+      const targets = active
+        .filter(
+          (z) =>
+            hubKey(z.name) !== hubKey(source.name) &&
+            z.fillPct < overloadThresholdPct - 10 &&
+            z.vacant > 0,
+        )
+        .sort((a, b) => b.vacant - a.vacant || a.fillPct - b.fillPct)
+        .slice(0, 3);
+      return { source, targets, recommendedTransfer };
+    })
+    .filter((item) => item.targets.length > 0);
+}
+

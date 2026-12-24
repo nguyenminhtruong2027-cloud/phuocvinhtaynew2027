@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/client";
 import { QrCodeImage } from "./QrCodeImage";
 import { toast } from "sonner";
 import { QrCode, ClipboardCheck } from "lucide-react";
+import { confirmDialog } from "./ui/ConfirmDialog";
 
 async function act(a: string, j: Record<string, string>) {
   const { data, error } = await createClient().rpc("pvt_stay_action", { a, j });
@@ -28,11 +29,11 @@ export function StayBadge({ id }: { id: string }) {
   }, [value]);
   async function issue(a: "issue" | "revoke") {
     if (
-      !window.confirm(
+      !(await confirmDialog(
         a === "issue"
           ? "Cấp mã 10 phút cho hồ sơ đang lưu. Mã cũ sẽ hết hiệu lực."
           : "Thu hồi mã cá nhân của hồ sơ này?",
-      )
+      ))
     )
       return;
     wait(true);
@@ -91,11 +92,11 @@ export function InspectNote({ bed }: { bed: string }) {
   const [busy, wait] = useState(false);
   async function note(event: keyof typeof events) {
     if (
-      !window.confirm(
+      !(await confirmDialog(
         "Ghi kiểm kê “" +
           events[event] +
           "” cho giường đang xem? Không thay đổi người ở.",
-      )
+      ))
     )
       return;
     wait(true);
@@ -187,7 +188,7 @@ export function Turnover({
   }, [load]);
   async function advance(item: Item, to: Stage, where: string) {
     if (
-      !window.confirm(
+      !(await confirmDialog(
         where +
           " · " +
           labels[item.stage] +
@@ -196,7 +197,7 @@ export function Turnover({
           (to === "ready"
             ? "? Xác nhận đã kiểm tra và có thể tiếp nhận người mới."
             : "?"),
-      )
+      ))
     )
       return;
     wait(true);

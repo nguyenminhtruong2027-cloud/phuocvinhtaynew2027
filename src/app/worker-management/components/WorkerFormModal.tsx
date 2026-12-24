@@ -7,6 +7,7 @@ import { useForm } from 'react-hook-form';
 import { Worker, calcSoNgay, compareKtxNames, removeAccents } from '@/data/workers';
 import { X, Loader2, Save, ScanLine, CheckCircle2, AlertTriangle, AlertCircle, Sparkles, ShieldAlert, RotateCcw, CalendarClock } from 'lucide-react';
 import { toast } from 'sonner';
+import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import { useKtxStructure, compareDayNames, normalizeDayLabel, normalizeKtxLabel } from '@/lib/ktxStructure';
 import { fetchRoomBedAvailability, RoomBedAvailability } from '@/lib/workerHierarchy';
 import { buildRoomKey, FacilityItem, fetchFacilitiesList, formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
@@ -831,7 +832,7 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
           const display=(v?:string)=>k==='cccd'&&v?'••••'+v.slice(-4):v||'—'
           return fields[k]+': '+display(worker[k])+' → '+display(saved[k])
         })
-        if(lines.length&&!window.confirm('Xác nhận cập nhật '+worker.hoVaTen+'?\n'+lines.join('\n')))return
+        if(lines.length&&!(await confirmDialog({title:'Xác nhận cập nhật hồ sơ',message:'Xác nhận cập nhật '+worker.hoVaTen+'?\n'+lines.join('\n'),confirmLabel:'Lưu thay đổi'})))return
       }
       const result = await onSave(saved);
       if (!isEdit && result !== false) clearWorkerDraft();

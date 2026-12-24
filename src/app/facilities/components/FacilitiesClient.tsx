@@ -3749,9 +3749,9 @@ export default function FacilitiesClient() {
                     type="button"
                     onClick={() => setFilterCapacityGap(prev => (prev === 'zero' ? 'all' : 'zero'))}
                     className="text-left text-[10px] text-amber-500/90 hover:underline font-tabular leading-tight cursor-pointer"
-                    title="Bấm để lọc nhanh danh sách các phòng đang có 0 giường"
+                    title="Bấm để lọc nhanh danh sách các phòng chưa lắp giường"
                   >
-                    {operationalMetrics.opUninstalledRooms} phòng 0 giường
+                    {operationalMetrics.opUninstalledRooms} phòng chưa lắp giường
                   </button>
                 )}
                 {isCapCard && operationalMetrics.opNonStandardRooms > 0 && (

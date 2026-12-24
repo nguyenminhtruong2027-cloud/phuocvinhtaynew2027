@@ -266,12 +266,21 @@ export default function WorkerDetailModal({
     const id=w.id;
     setPast({id,rows:[],status:'Đang tra cứu…'});
     try{
-      const multi=process.env.NEXT_PUBLIC_STAY_V2==='enabled';
-      const {data,error}=multi?await createClient().rpc('pvt_stay_visits',{wid:id}):await createClient().from('worker_stay_history')
+      const sb=createClient();
+      const rpcRes=await sb.rpc('pvt_stay_visits',{wid:id});
+      if(!rpcRes.error&&Array.isArray(rpcRes.data)){
+        setPast({id,rows:rpcRes.data,status:rpcRes.data.length?'Tối đa 50 đợt gần nhất trong phạm vi của bạn':'Chưa có đợt phù hợp trong phạm vi được xem.'});
+        return;
+      }
+      const rpcCode=String(rpcRes.error?.code||'');
+      const rpcMsg=String(rpcRes.error?.message||'').toLowerCase();
+      const missingRpc=rpcCode==='42883'||rpcCode==='PGRST202'||rpcMsg.includes('does not exist')||rpcMsg.includes('not found');
+      if(!missingRpc)throw Error(rpcRes.error?.message||'rpc_error');
+      const {data,error}=await sb.from('worker_stay_history')
         .select('ktx,day,phong_so,ngay_vao_ktx,ngay_ra_ktx')
         .eq('worker_id',id).order('archived_at',{ascending:false}).limit(50);
       if(error||!data)throw Error();
-      setPast({id,rows:data,status:multi?(data.length?'Tối đa 50 đợt gần nhất trong phạm vi của bạn':'Chưa có đợt phù hợp trong phạm vi được xem.'):data.length?'Tối đa 50 đợt gần nhất cùng mã hồ sơ':'Chưa thấy đợt lưu trú cũ cùng mã hồ sơ trong phạm vi được xem.'});
+      setPast({id,rows:data,status:data.length?'Tối đa 50 đợt gần nhất cùng mã hồ sơ':'Chưa thấy đợt lưu trú cũ cùng mã hồ sơ trong phạm vi được xem.'});
     }catch{setPast({id,rows:[],status:'Không tải được lịch sử. Vui lòng thử lại.'})}
   }
   const [events, setEvents] = useState<TimelineEvent[]>([]);

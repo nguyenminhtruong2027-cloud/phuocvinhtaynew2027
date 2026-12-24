@@ -8,6 +8,7 @@ import {
   Camera, ArrowLeft, Clock, Building2, QrCode,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import { subscribeTableChangesDebounced } from '@/lib/realtimeHub';
 import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -736,7 +737,7 @@ export default function BedInspectClient() {
       if((scanId&&scanId!==id)||!id||!worker||worker.id!==id||bed.status!=='occupied')throw new Error('Không xác định được duy nhất người đang ở. Vui lòng đối soát.')
       const targetName=worker.hoVaTen
       const targetMaNv=worker.maNV
-      if(!window.confirm('Trả giường và xóa hồ sơ đang ở của '+targetName+' ('+targetMaNv+') tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+'? Nếu cần lưu hồ sơ nghỉ việc, hãy dùng Điều chuyển · Nghỉ việc.'))return
+      if(!(await confirmDialog({title:'Xác nhận trả giường',message:'Trả giường và xóa hồ sơ đang ở của '+targetName+' ('+targetMaNv+') tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+'? Nếu cần lưu hồ sơ nghỉ việc, hãy dùng Điều chuyển · Nghỉ việc.',confirmLabel:'Trả giường',tone:'danger'})))return
       const actor=currentUser?.name||currentUser?.email||'Admin'
       const handover=handoverId===bed.id
       const verifiedDeletedIds=await confirmedCheckout(supabase,bed,worker,handover)
@@ -838,7 +839,7 @@ export default function BedInspectClient() {
       try {
         if(scanId&&candidate.id!==scanId)throw new Error('Sai hồ sơ đã quét.')
         if(!hubVisible(bed.ktx)||!isAdmin&&!canWriteBlock(candidate.day,candidate.ktx))throw new Error('Ngoài phạm vi được xếp giường.')
-        if(!window.confirm('Xếp '+candidate.hoVaTen+' vào '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+'?'))return
+        if(!(await confirmDialog({title:'Xác nhận xếp giường',message:'Xếp '+candidate.hoVaTen+' vào '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+'?',confirmLabel:'Xếp vào giường'})))return
         const [person,slot]=await Promise.all([
           supabase.from('workers').select('id,ktx,day,phong_so,giuong,ngay_ra_ktx,cccd,updated_at').eq('id',candidate.id).single(),
           supabase.from('beds').select(BED_INSPECT_COLUMNS).eq('id',bed.id).single()

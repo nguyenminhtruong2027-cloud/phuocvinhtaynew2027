@@ -43,6 +43,7 @@ import { getVNDateString } from '@/lib/vnDate';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { StatusTag } from '@/components/ui/StatusTag';
 import { getActiveRealtimeChannelCount } from '@/lib/realtimeHub';
+import { createClient } from '@/lib/supabase/client';
 import {
   DEFAULT_OPERATIONAL_POLICY,
   fetchOperationalPolicy,
@@ -242,6 +243,7 @@ export default function DbHealthClient() {
   const [phase2Missing, setPhase2Missing] = useState(false);
   const [phase3Missing, setPhase3Missing] = useState(false);
   const [phase4Missing, setPhase4Missing] = useState(false);
+  const [roomLocksExtStatus, setRoomLocksExtStatus] = useState<'unknown' | 'ready' | 'missing'>('unknown');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<DatabaseHealthAuditReport | null>(null);
   const [telemetry, setTelemetry] = useState<DatabaseStorageTelemetry | null>(null);
@@ -310,13 +312,25 @@ export default function DbHealthClient() {
     setErrorMsg(null);
     resetPhase4RpcFlags();
     try {
-      const [auditRes, telRes, snapRes, histRes, latencyMetrics] = await Promise.all([
+      const [auditRes, telRes, snapRes, histRes, latencyMetrics, roomLocksExtRes] = await Promise.all([
         runDatabaseHealthAudit(),
         fetchDatabaseStorageTelemetry(),
         fetchDailyOccupancySnapshots(90),
         searchWorkerStayHistoryFast('', 120),
         measureDatabaseQueryLatencies(),
+        createClient().from('room_locks').select('lock_mode,unlock_at').limit(1),
       ]);
+      if (!roomLocksExtRes.error) {
+        setRoomLocksExtStatus('ready');
+      } else {
+        const code = String(roomLocksExtRes.error.code || '');
+        const msg = String(roomLocksExtRes.error.message || '').toLowerCase();
+        if (code === '42703' || code === 'PGRST204' || msg.includes('lock_mode') || msg.includes('unlock_at')) {
+          setRoomLocksExtStatus('missing');
+        } else {
+          setRoomLocksExtStatus('unknown');
+        }
+      }
 
       const hasReport = Boolean(auditRes.report);
       const checks = auditRes.report?.security_checks;
@@ -1017,6 +1031,40 @@ export default function DbHealthClient() {
                 </div>
               </div>
             )}
+
+            {/* Optional room_locks extended columns info (does not affect 100/100 score) */}
+            <div className="pt-2 border-t border-bdr/70 space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-mu">Cột mở rộng tùy chọn (không trừ điểm)</p>
+              <div className="p-3 rounded-xl bg-page/60 border border-bdr flex items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-tx">room_locks.lock_mode &amp; unlock_at</p>
+                  <p className="text-[11px] text-mu mt-0.5 leading-relaxed">
+                    Hỗ trợ 2 chế độ khóa phòng (chặn xếp mới / phong tỏa toàn phòng) và ngày dự kiến mở khóa.
+                  </p>
+                  {roomLocksExtStatus === 'missing' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPath('supabase/migrations/20261223170000_room_locks_mode_and_expiry.sql')}
+                      className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-mono text-lnk hover:underline cursor-pointer"
+                    >
+                      {copiedPath === 'supabase/migrations/20261223170000_room_locks_mode_and_expiry.sql' ? (
+                        <Check size={12} className="text-ok" />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                      <span>20261223170000_room_locks_mode_and_expiry.sql</span>
+                    </button>
+                  )}
+                </div>
+                <StatusTag tone={roomLocksExtStatus === 'ready' ? 'teal' : roomLocksExtStatus === 'missing' ? 'amber' : 'blue'}>
+                  {roomLocksExtStatus === 'ready'
+                    ? 'Sẵn sàng'
+                    : roomLocksExtStatus === 'missing'
+                    ? 'Chưa bổ sung'
+                    : 'Chưa xác định'}
+                </StatusTag>
+              </div>
+            </div>
           </div>
 
           {/* Performance & Unique Indexes */}

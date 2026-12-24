@@ -1,13 +1,24 @@
 "use client";
 import StayRecords, { type Scope } from "./StayRecords";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { X, History, CalendarClock, Undo2 } from "lucide-react";
-const live = process.env.NEXT_PUBLIC_STAY_V2 === "enabled";
+
 type Batch = { batch: string; latest: string; total: number };
 type Review = { ids: string[]; created: number; skipped: number };
-const sample = { batch: "demo", latest: "", total: 4 };
 const tabs = ["Hoàn tác Excel", "Lịch sử ở", "Giữ chỗ"];
+
+function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    (msg.includes("pvt_excel_review") && (msg.includes("does not exist") || msg.includes("not found")))
+  );
+}
+
 export default function StayReview({
   close,
   refresh,
@@ -18,44 +29,40 @@ export default function StayReview({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState(0),
-    [batches, setBatches] = useState<Batch[]>(live ? [] : [sample]),
+    [batches, setBatches] = useState<Batch[]>([]),
     [chosen, choose] = useState<Batch>(),
     [plan, setPlan] = useState<Review>(),
     [busy, pending] = useState(false),
     [note, say] = useState(""),
+    [missingSql, setMissingSql] = useState(false),
     [ok, confirm] = useState(false);
-  useEffect(() => {
-    const el = dialog.current;
-    el?.showModal();
-    return () => el?.close();
-  }, []);
-  async function run(batch?: Batch, approved?: Review) {
-    if (busy) return;
+
+  const busyRef = useRef(false);
+  const run = useCallback(async (batch?: Batch, approved?: Review) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     pending(true);
     say("");
     confirm(false);
     setPlan(undefined);
     choose(batch);
     try {
-      if (!live) {
-        if (approved) {
-          setBatches([]);
-          say(
-            "Đã mô phỏng khôi phục 2 hồ sơ và thu hồi 1 hồ sơ mới. Giữ nguyên 1 dòng đã sửa tiếp.",
-          );
-        } else if (batch)
-          setPlan({ ids: ["1", "2", "3"], created: 1, skipped: 1 });
-        else setBatches([sample]);
-        return;
-      }
       const { data, error } = await createClient().rpc("pvt_excel_review", {
         target: batch?.batch ?? null,
         expected: approved?.ids ?? null,
       });
-      if (error)
+      if (error) {
+        if (isMissingRpcError(error)) {
+          setMissingSql(true);
+          setBatches([]);
+          say("Chưa kích hoạt hàm pvt_excel_review trên cơ sở dữ liệu. Vui lòng chạy migration 20261223125025_pvt_stay_v2_excel_visits_expiry.sql để bật hoàn tác nhập Excel.");
+          return;
+        }
         throw new Error(
           "Không thể xử lý. Hãy tải lại danh sách và kiểm tra quyền hoặc thay đổi mới.",
         );
+      }
+      setMissingSql(false);
       if (approved) {
         setBatches([]);
         say(
@@ -72,15 +79,25 @@ export default function StayReview({
         }
       } else if (batch) setPlan(data);
       else {
-        setBatches(data);
-        if (!data.length) say("Chưa có đợt nhập còn hạn.");
+        const rows = Array.isArray(data) ? data : [];
+        setBatches(rows);
+        if (!rows.length) say("Chưa có đợt nhập còn hạn.");
       }
     } catch (e) {
       say(e instanceof Error ? e.message : "Không thể kiểm tra.");
     } finally {
+      busyRef.current = false;
       pending(false);
     }
-  }
+  }, [refresh]);
+
+  useEffect(() => {
+    const el = dialog.current;
+    el?.showModal();
+    void run();
+    return () => el?.close();
+  }, [run]);
+
   const cls =
     "rounded-lg px-3 py-2 border border-bdr hover:bg-act disabled:opacity-50";
   return (
@@ -105,11 +122,6 @@ export default function StayReview({
           <X size={18} />
         </button>
       </div>
-      {!live && tab === 0 && (
-        <p className="my-2 text-wn text-xs">
-          Mô phỏng bằng dữ liệu mẫu · Không ghi vào hệ thống
-        </p>
-      )}
       <div className="flex gap-1 flex-wrap border-b border-bdr py-3">
         {tabs.map((t, i) => {
           const Icon = [Undo2, History, CalendarClock][i];
@@ -142,13 +154,21 @@ export default function StayReview({
                 disabled={busy}
                 onClick={() => run()}
               >
-                {live ? "Tải danh sách" : "Đặt lại"}
+                Tải danh sách
               </button>
             </div>
             <p className="text-mu text-xs">
               Bỏ qua dòng đã sửa tiếp, đổi vị trí hoặc thay đổi định danh. Chỉ
               thu hồi hồ sơ mới đủ điều kiện.
             </p>
+            {missingSql && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                Tính năng hoàn tác nhập Excel cần chạy migration bổ sung{" "}
+                <code className="font-mono">20261223125025_pvt_stay_v2_excel_visits_expiry.sql</code>{" "}
+                trên Supabase SQL Editor. Hai tab <strong>Lịch sử ở</strong> và{" "}
+                <strong>Giữ chỗ</strong> vẫn hoạt động bình thường.
+              </div>
+            )}
             {batches.map((b) => (
               <button
                 type="button"
@@ -158,10 +178,7 @@ export default function StayReview({
                 onClick={() => run(b)}
               >
                 <span>
-                  {live
-                    ? new Date(b.latest).toLocaleString("vi-VN")
-                    : "Danh sách mẫu"}{" "}
-                  · {b.total} dòng
+                  {new Date(b.latest).toLocaleString("vi-VN")} · {b.total} dòng
                 </span>
                 <strong className="text-lnk">Kiểm tra</strong>
               </button>
@@ -194,7 +211,7 @@ export default function StayReview({
                       disabled={!ok || busy}
                       onClick={() => run(chosen, plan)}
                     >
-                      {live ? "Xác nhận hoàn tác" : "Thử hoàn tác"}
+                      Xác nhận hoàn tác
                     </button>
                   </>
                 )}
@@ -209,3 +226,4 @@ export default function StayReview({
     </dialog>
   );
 }
+

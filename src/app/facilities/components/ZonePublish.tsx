@@ -4,7 +4,7 @@ import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { invalidateKtxZonesCache, fetchKtxZones } from "@/lib/ktxZones";
 import type { Campus } from "./HubControls";
-type Action = "hide" | "activate" | "default";
+type Action = "hide" | "activate" | "default" | "rename" | "merge" | "delete" | "update_config";
 type Entry = {
   zone_name: string;
   action: Action;
@@ -13,11 +13,16 @@ type Entry = {
   capacity: number;
   rooms: number;
   actor_id: string;
+  actor_name?: string;
 };
-const labels = {
+const labels: Record<Action, string> = {
   hide: "Tạm ẩn",
   activate: "Kích hoạt lại",
   default: "Đặt mặc định chung",
+  rename: "Đổi tên nguyên tử",
+  merge: "Gộp khu",
+  delete: "Xóa an toàn",
+  update_config: "Cập nhật cấu hình",
 };
 export default function ZonePublish({
   setSaving,
@@ -38,16 +43,24 @@ export default function ZonePublish({
   const [busy, lock] = useState(false),
     [msg, note] = useState("");
   async function load() {
-    const { data, error } = await createClient()
+    const db = createClient();
+    let res = await db
       .from("ktx_zone_events")
-      .select("zone_name,action,changed_at,reason,rooms,capacity,actor_id")
+      .select("zone_name,action,changed_at,reason,rooms,capacity,actor_id,actor_name")
       .order("changed_at", { ascending: false })
       .limit(50);
-    if (error) {
+    if (res.error && String(res.error.message || "").toLowerCase().includes("actor_name")) {
+      res = (await db
+        .from("ktx_zone_events")
+        .select("zone_name,action,changed_at,reason,rooms,capacity,actor_id")
+        .order("changed_at", { ascending: false })
+        .limit(50)) as typeof res;
+    }
+    if (res.error) {
       note("Không đọc được nhật ký");
       return;
     }
-    history(data || []);
+    history((res.data as Entry[]) || []);
   }
   function begin(card: Campus, action: Action) {
     choose({ card, action });
@@ -177,10 +190,10 @@ export default function ZonePublish({
       </button>
       <p role="status">{msg}</p>
       {events.map((e, i) => (
-        <p key={i}>
+        <p key={i} className="text-xs leading-relaxed">
           {new Date(e.changed_at).toLocaleString("vi-VN")} · {e.zone_name} ·{" "}
-          {labels[e.action]} · {e.rooms} phòng / {e.capacity} chỗ · {e.reason} ·
-          ID {e.actor_id}
+          <strong>{labels[e.action] || e.action}</strong> · {e.rooms} phòng / {e.capacity} chỗ · {e.reason} ·{" "}
+          {e.actor_name ? e.actor_name : `ID ${e.actor_id}`}
         </p>
       ))}
     </section>

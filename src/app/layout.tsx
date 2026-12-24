@@ -13,6 +13,7 @@ import { WorkspaceProvider } from '@/context/WorkspaceContext';
 import { MotionProvider } from '@/components/ui/MotionPrimitives';
 import AppShell from '@/components/AppShell';
 import AppErrorBoundary from '@/components/AppErrorBoundary';
+import { ConfirmDialogHost } from '@/components/ui/ConfirmDialog';
 
 const jakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin', 'vietnamese'],
@@ -81,6 +82,7 @@ export default function RootLayout({
             </AuthProvider>
           </AppErrorBoundary>
         </MotionProvider>
+        <ConfirmDialogHost />
         <ResponsiveToaster />
       </body>
     </html>

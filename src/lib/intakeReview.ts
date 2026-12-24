@@ -49,9 +49,3 @@ export function simulate(rooms: Room[], male: number, female: number, preferEmpt
   }
   return { plan, need };
 }
-export function consumption(start: number, end: number, rate: number, days: number) {
-  if (![start, end, rate, days].every(Number.isFinite) || start < 0 || end < start || rate < 0 || days <= 0)
-    return null;
-  const used = end - start;
-  return { used, cost: Math.round(used * rate), daily: used / days };
-}

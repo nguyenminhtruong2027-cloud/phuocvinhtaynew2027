@@ -13,7 +13,7 @@ function unit(name, deps = {}) {
   return out;
 }
 const pages = unit('verifiedPages');
-const { assessRoom, simulate, consumption } = unit('intakeReview');
+const { assessRoom, simulate } = unit('intakeReview');
 const { readPages, employeeKey, uniqueCodes } = pages;
 const { validateTargets } = unit('smartRoomAssign', {
   '@/lib/bedSync': { normalizeBedLabel: (s) => s.replace(/^G/, '') },
@@ -76,11 +76,7 @@ test('Phòng nữ và phòng tự do', () => {
   const result = simulate([assessRoom(base), assessRoom({ ...base, key: 'B', gender: 'female' })], 4, 4);
   assert.deepEqual(result.need, { male: 0, female: 0 });
 });
-test('Chỉ số tiêu thụ sai và tính chi phí', () => {
-  assert.equal(consumption(10, 9, 1, 2), null);
-  assert.equal(consumption(0, 20, 1, 0), null);
-  assert.deepEqual(consumption(3, 13, 1500, 5), { used: 10, cost: 15000, daily: 2 });
-});
+
 const target = { ktx: 'A', day: '1', room: 'P1', bed: 'G1', workerId: 'a' };
 const rules = { lockedRoomKeys: new Set(), blockedBedsByRoom: new Map() };
 test('Trùng giường và trùng người trong đợt', () => {
@@ -209,14 +205,7 @@ test('Dự báo không tính chỗ khóa, từ chối số ra không hợp lệ'
  assert.deepEqual(forecast(40,18,10,3,2),{expected:25,balance:13});
  assert.equal(forecast(40,18,10,19,0),null);assert.equal(forecast(40,38,5,0,0).balance,-3);
 });
-test('Điện nước kiểm tra trùng kỳ, đảo số, đứt kỳ và tăng trên 20%',()=>{
- const {compareReading}=unit('shiftPlan');
- const r={month:'2026-01',area:1,room:1,kind:'electric',start:0,end:10,price:2};
- assert.equal(typeof compareReading([r],r),'string');
- assert.equal(compareReading([],{...r,end:-1}),null);
- assert.equal(typeof compareReading([r],{...r,month:'2026-02'}),'string');
- assert.deepEqual(compareReading([r],{...r,month:'2026-02',start:10,end:24}),{used:14,cost:28,high:true});
-});
+
 
 const bedsOffline=unit('bedSync',{'@/lib/facilityCapacity':{normalizeRoomLabel:String}});
 const sampleRoom={ktx:'TEST',day:'A',phong_khu_vuc:'1',giuong:0};
@@ -249,13 +238,7 @@ test('Kế hoạch cộng dồn, cảnh báo thiếu chỗ và dừng sau tháng
  const plan=monthlyPlan(50,20,5,[{incoming:12,outgoing:2},{incoming:20,outgoing:0},{incoming:0,outgoing:55},{incoming:2,outgoing:1}]);
  assert.deepEqual(plan,[{expected:30,balance:15},{expected:50,balance:-5},null,null]);
 });
-test('Tổng điện nước theo tháng và chia nguyên đồng không thất thoát',()=>{
- const {costs,splitCost}=unit('shiftPlan');
- const r={month:'2026-04',kind:'Điện (kWh)',start:3,end:8,price:2000};
- assert.deepEqual(costs([r,{...r,kind:'Nước (m³)',price:2500}]),[['2026-04',{electric:10000,water:12500}]]);
- assert.deepEqual(splitCost(10000,3),{each:3333,extra:1});
- assert.equal(splitCost(10000,0),null);
-});
+
 
 const hub=unit('hubPolicy');
 test('Multi-Hub chặn tên cũ của khu tạm ẩn và không ghép lại từ CSVC',()=>{

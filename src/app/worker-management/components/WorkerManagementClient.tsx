@@ -7,6 +7,7 @@ import React, { useState, useMemo, useCallback, useRef, useEffect, useDeferredVa
 import dynamic from 'next/dynamic';
 const StayReview=dynamic(()=>import('@/components/StayReview'),{ssr:false});
 import { toast } from 'sonner';
+import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import { Worker, getProfileStatus, calcSoNgay, DEFAULT_ROOM_CAPACITY, removeAccents } from '@/data/workers';
 import WorkerTable from './WorkerTable';
 import WorkerFilters from './WorkerFilters';
@@ -927,7 +928,7 @@ function ExcelImportModal({
       }
       return next
     });
-    if(capacityCheck.overloadedList.length>0&&!window.confirm('Có '+capacityCheck.overloadedList.length+' phòng dự kiến vượt sức chứa. Xem tiếp bước kiểm tra cuối?'))return
+    if(capacityCheck.overloadedList.length>0&&!(await confirmDialog({title:'Cảnh báo vượt sức chứa',message:'Có '+capacityCheck.overloadedList.length+' phòng dự kiến vượt sức chứa. Xem tiếp bước kiểm tra cuối?',confirmLabel:'Tiếp tục kiểm tra',tone:'warning'})))return
     setImporting(true);
     try {
       await onImport(workersToCommit);
@@ -3034,7 +3035,7 @@ export function WorkerManagementClient() {
       if(!ids.length||selectedIds.size!==ids.length||arr.some(w=>!isAdmin&&!canWriteBlock(w.day,w.ktx)))throw new Error('Kiểm tra lại quyền xử lý danh sách.')
       const live=new Map(workers.map(w=>[w.id,w]))
       if(arr.some(w=>!live.has(w.id)||live.get(w.id)?.updatedAt!==w.updatedAt))throw new Error('Hồ sơ đã thay đổi. Hãy chọn lại.')
-      if((arr.length>1||!archiveForRestore)&&!window.confirm((archiveForRestore?'Chuyển ra: ':'Xóa hẳn: ')+arr.length+' hồ sơ · '+arr.filter(w=>w.giuong).length+' có giường · '+arr.filter(w=>w.tamTruStatus==='registered').length+' đã đăng ký tạm trú. Tiếp tục?'))return
+      if((arr.length>1||!archiveForRestore)&&!(await confirmDialog({title:archiveForRestore?'Xác nhận chuyển ra':'Xác nhận xóa hồ sơ',message:(archiveForRestore?'Chuyển ra: ':'Xóa hẳn: ')+arr.length+' hồ sơ · '+arr.filter(w=>w.giuong).length+' có giường · '+arr.filter(w=>w.tamTruStatus==='registered').length+' đã đăng ký tạm trú. Tiếp tục?',confirmLabel:archiveForRestore?'Chuyển ra':'Xóa hẳn',tone:'danger'})))return
       if (archiveForRestore) {
         await recordDepartedWorkers(arr, {
           reason,
@@ -3069,7 +3070,7 @@ export function WorkerManagementClient() {
     const chosen=new Set(ids)
     const targets = workers.filter(w => chosen.has(w.id))
     if(!ids.length||targets.length!==ids.length||targets.some(w=>!isAdmin&&!canWriteBlock(w.day,w.ktx)))throw new Error('Phạm vi đã thay đổi. Chọn lại hồ sơ.')
-    if(!window.confirm('Xóa '+ids.length+' hồ sơ theo bộ lọc? Có '+targets.filter(w=>w.giuong).length+' hồ sơ gắn giường. Nếu nghỉ việc, hãy dùng Điều chuyển · Nghỉ việc.'))throw new Error('Đã hủy xóa.')
+    if(!(await confirmDialog({title:'Xóa hàng loạt theo bộ lọc',message:'Xóa '+ids.length+' hồ sơ theo bộ lọc? Có '+targets.filter(w=>w.giuong).length+' hồ sơ gắn giường. Nếu nghỉ việc, hãy dùng Điều chuyển · Nghỉ việc.',confirmLabel:'Xóa '+ids.length+' hồ sơ',tone:'danger'})))throw new Error('Đã hủy xóa.')
     await deleteWorkers(ids);
     setSelectedIds(new Set());
     writeAuditLog('DELETE', `Xóa hàng loạt ${ids.length} công nhân theo bộ lọc`);
@@ -3382,7 +3383,7 @@ export function WorkerManagementClient() {
       const {validateTargets,fetchRoomAllocationConstraints}=await import('@/lib/smartRoomAssign')
       validateTargets(plan,await fetchRoomAllocationConstraints())
     }
-    if(!window.confirm('Kiểm tra trước khi nhập\nThêm mới: '+(normalizedRows.length-review.updates)+' · Cập nhật: '+review.updates+'\nGiữ lại '+review.preserved+' ô đã có dữ liệu · Bỏ qua '+(rows.length-permitted.length)+' dòng ngoài quyền.\nTiếp tục?'))throw new Error('Đã dừng nhập trước khi ghi.')
+    if(!(await confirmDialog({title:'Kiểm tra trước khi nhập',message:'Thêm mới: '+(normalizedRows.length-review.updates)+' · Cập nhật: '+review.updates+'\nGiữ lại '+review.preserved+' ô đã có dữ liệu · Bỏ qua '+(rows.length-permitted.length)+' dòng ngoài quyền.\nTiếp tục?',confirmLabel:'Nhập dữ liệu',tone:'warning'})))throw new Error('Đã dừng nhập trước khi ghi.')
     if (!isAdmin) {
       const authorizedRows = normalizedRows.filter(r => canWriteBlock(r.day, r.ktx));
       const blockedCount = normalizedRows.length - authorizedRows.length;

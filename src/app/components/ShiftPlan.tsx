@@ -3,28 +3,12 @@ import React, { useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useOperations } from "@/context/OperationsContext";
 import {
-  compareReading,
-  costs,
-  splitCost,
-  meter,
   stages,
   type Job,
   type Plan,
 } from "@/lib/shiftPlan";
 
-function shareText(r: Plan["readings"][number]) {
-  const cost = meter(r.start, r.end, r.price, 0)?.cost;
-  const part = splitCost(cost ?? -1, r.people || 0);
-  if (!part) return "";
-  return (
-    r.people +
-    " người × " +
-    part.each.toLocaleString("vi-VN") +
-    " đ" +
-    (part.extra ? " · " + part.extra + " người thêm 1 đ" : "")
-  );
-}
-const blank: Plan = { jobs: [], readings: [] };
+const blank: Plan = { jobs: [] };
 const input =
   "rounded-lg border border-bdr bg-surf px-2 py-2 text-sm text-tx min-w-0 w-full";
 const action = "rounded-lg bg-pri px-3 py-2 text-sm font-semibold text-white";
@@ -50,9 +34,9 @@ function Desk({ storage, site }: { storage: string; site: string }) {
       try {
         const raw = localStorage.getItem(storage);
         const next = raw ? JSON.parse(raw) : blank;
-        if (!Array.isArray(next.jobs) || !Array.isArray(next.readings))
+        if (!Array.isArray(next.jobs))
           throw Error();
-        set(next);
+        set({ jobs: next.jobs });
         rev(raw);
         enable(true);
       } catch {
@@ -102,43 +86,19 @@ function Desk({ storage, site }: { storage: string; site: string }) {
     const form = new FormData(e.currentTarget);
     const get = (k: string) => String(form.get(k) || "");
     const location = { area: +get("area"), room: +get("room") };
-    if (tab === 2) {
-      const r = {
-        ...location,
-        month: get("month"),
-        kind: get("kind"),
-        start: +get("start"),
-        end: +get("end"),
-        price: +get("price"),
-        people: +get("people"),
-      };
-      const result = compareReading(data.readings, r);
-      if (!result || typeof result === "string") {
-        note(result || "Chỉ số cuối phải từ chỉ số đầu trở lên");
-        return;
-      }
-      save(
-        { ...data, readings: [r, ...data.readings] },
-        "Đã lưu kỳ trên máy" +
-          (result.high
-            ? " · Tiêu thụ tăng trên 20% so với kỳ đã lưu trước"
-            : ""),
-      );
-    } else {
-      const j: Job = {
-        ...location,
-        id: crypto.randomUUID(),
-        type: get("type"),
-        asset: get("asset").trim().toUpperCase(),
-        work: get("work"),
-        owner: get("owner"),
-        due: get("due"),
-        urgent: form.has("urgent"),
-        step: 0,
-        times: [new Date().toLocaleString("vi-VN")],
-      };
-      save({ ...data, jobs: [j, ...data.jobs] }, "Đã thêm việc vào sổ nháp");
-    }
+    const j: Job = {
+      ...location,
+      id: crypto.randomUUID(),
+      type: get("type"),
+      asset: get("asset").trim().toUpperCase(),
+      work: get("work"),
+      owner: get("owner"),
+      due: get("due"),
+      urgent: form.has("urgent"),
+      step: 0,
+      times: [new Date().toLocaleString("vi-VN")],
+    };
+    save({ ...data, jobs: [j, ...data.jobs] }, "Đã thêm việc vào sổ nháp");
   }
   return (
     <section className="space-y-3 rounded-xl border border-bdr bg-surf p-4 text-sm">
@@ -172,7 +132,6 @@ function Desk({ storage, site }: { storage: string; site: string }) {
         {[
           "Giao ca (" + tasks.length + ")",
           "Bảo trì tài sản",
-          "Điện nước",
           "Lịch sử",
         ].map((t, i) => (
           <button
@@ -191,7 +150,7 @@ function Desk({ storage, site }: { storage: string; site: string }) {
           </button>
         ))}
       </div>
-      {tab < 3 && (
+      {tab < 2 && (
         <form
           key={tab}
           onSubmit={submit}
@@ -219,47 +178,7 @@ function Desk({ storage, site }: { storage: string; site: string }) {
               required
             />
           </label>
-          {tab === 2 ? (
-            <>
-              <label>
-                Kỳ
-                <input className={input} name="month" type="month" required />
-              </label>
-              <label>
-                Đồng hồ
-                <select name="kind" className={input}>
-                  <option>Điện (kWh)</option>
-                  <option>Nước (m³)</option>
-                </select>
-              </label>
-              <label>
-                Số người chia phí
-                <input
-                  type="number"
-                  min="1"
-                  max="10000"
-                  name="people"
-                  className={input}
-                  required
-                  defaultValue="1"
-                />
-              </label>
-              {["start", "end", "price"].map((k, i) => (
-                <label key={k}>
-                  {["Chỉ số đầu", "Chỉ số cuối", "Đơn giá (đ)"][i]}
-                  <input
-                    className={input}
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    name={k}
-                    required
-                  />
-                </label>
-              ))}
-            </>
-          ) : (
-            <>
+          <>
               {tab === 1 && (
                 <>
                   <label>
@@ -329,64 +248,35 @@ function Desk({ storage, site }: { storage: string; site: string }) {
               <label className="p-2">
                 <input type="checkbox" name="urgent" /> Khẩn
               </label>
-            </>
-          )}
+          </>
           <button disabled={!ready} className={action}>
             Lưu nháp
           </button>
         </form>
       )}
       <p role="status">{msg}</p>
-      {tab === 2 ? (
-        <div className="space-y-2">
-          {costs(data.readings).map(([m, total]) => (
-            <div key={m} className="bg-act p-2 rounded-lg">
-              {m} · Điện {total.electric.toLocaleString("vi-VN")} đ · Nước{" "}
-              {total.water.toLocaleString("vi-VN")} đ ·{" "}
-              <b>
-                Tổng {(total.water + total.electric).toLocaleString("vi-VN")} đ
-              </b>
-            </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <select
+          className={input}
+          aria-label="Lọc người phụ trách"
+          value={owner}
+          onChange={(e) => filterOwner(e.target.value)}
+        >
+          <option value="">Mọi ca và bộ phận</option>
+          {Array.from(new Set(data.jobs.map((j) => j.owner))).map((o) => (
+            <option key={o}>{o}</option>
           ))}
-        </div>
-      ) : (
-        <div className="grid gap-2 sm:grid-cols-2">
-          <select
-            className={input}
-            aria-label="Lọc người phụ trách"
-            value={owner}
-            onChange={(e) => filterOwner(e.target.value)}
-          >
-            <option value="">Mọi ca và bộ phận</option>
-            {Array.from(new Set(data.jobs.map((j) => j.owner))).map((o) => (
-              <option key={o}>{o}</option>
-            ))}
-          </select>
-          <input
-            className={input}
-            placeholder="Tìm theo mã thiết bị"
-            aria-label="Lọc thiết bị"
-            value={asset}
-            onChange={(e) => filterAsset(e.target.value)}
-          />
-        </div>
-      )}
+        </select>
+        <input
+          className={input}
+          placeholder="Tìm theo mã thiết bị"
+          aria-label="Lọc thiết bị"
+          value={asset}
+          onChange={(e) => filterAsset(e.target.value)}
+        />
+      </div>
       <div className="max-h-72 overflow-auto divide-y divide-bdr">
-        {tab === 2
-          ? data.readings.map((r, i) => (
-              <p className="py-2" key={i}>
-                {r.month} · Dãy {r.area} / P.{r.room} · {r.kind} · {r.start} →{" "}
-                {r.end} · {+(r.end - r.start).toFixed(2)} × {r.price} đ ={" "}
-                <b>
-                  {meter(r.start, r.end, r.price, 0)?.cost.toLocaleString(
-                    "vi-VN",
-                  )}{" "}
-                  đ
-                </b>
-                {r.people && <span> · {shareText(r)}</span>}
-              </p>
-            ))
-          : (tab === 3 ? data.jobs : tasks)
+        {(tab === 2 ? data.jobs : tasks)
               .filter(
                 (j) =>
                   (!owner || j.owner === owner) &&
@@ -412,14 +302,14 @@ function Desk({ storage, site }: { storage: string; site: string }) {
                     >
                       {j.step < 3 && j.due < today ? "Quá hạn" : "Hạn"} {j.due}
                     </p>
-                    {tab === 3 &&
+                    {tab === 2 &&
                       j.times.map((t, i) => (
                         <p key={i}>
                           {stages[i]} · {t}
                         </p>
                       ))}
                   </div>
-                  {tab !== 3 && (
+                  {tab !== 2 && (
                     <button
                       type="button"
                       className={action}

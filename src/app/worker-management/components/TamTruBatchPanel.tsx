@@ -13,6 +13,7 @@ import {
   Send,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import type { Worker } from '@/data/workers';
 import {
   bulkUpdateTamTruAtomic,
@@ -117,7 +118,7 @@ export default function TamTruBatchPanel({
       return;
     }
 
-    if(!window.confirm('Bạn đã nhận kết quả xác nhận hoàn tất tạm trú cho '+targets.length+' người '+(selectedIds.size?'đã chọn':'trong toàn bộ danh sách chưa đăng ký')+'? Thao tác này cập nhật trạng thái thật. Nếu chỉ cần lập hồ sơ hãy bấm Hủy và chọn Xuất mẫu.'))return;
+    if(!(await confirmDialog({title:'Xác nhận hoàn tất tạm trú',message:'Bạn đã nhận kết quả xác nhận hoàn tất tạm trú cho '+targets.length+' người '+(selectedIds.size?'đã chọn':'trong toàn bộ danh sách chưa đăng ký')+'? Thao tác này cập nhật trạng thái thật. Nếu chỉ cần lập hồ sơ hãy bấm Hủy và chọn Xuất mẫu.',confirmLabel:'Xác nhận cập nhật',tone:'warning'})))return;
     setSubmittingBatch(true);
     try {
       const today = getVNDateString();

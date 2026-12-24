@@ -73,6 +73,12 @@ import {
   invalidateFacilitiesCache,
   normalizeRoomLabel,
 } from '@/lib/facilityCapacity';
+import {
+  fetchRoomLocks,
+  getRoomLockEntry,
+  isMaintenanceLockReason,
+  setRoomLockState,
+} from '@/lib/roomLocks';
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
 import { useKtxStructure } from '@/lib/ktxStructure';
 import { naturalSortCompare } from '@/data/workers';
@@ -635,18 +641,84 @@ export default function MaintenanceCenterClient() {
         actorLabel,
         encodedNote
       );
-      setTickets(prev => prev.map(t => (t.id === updated.id ? updated : t)));
+      const resolvedRoom = resolvingTicket;
+      const nextTickets = tickets.map(t => (t.id === updated.id ? updated : t));
+      setTickets(nextTickets);
       addLog(
         actorLabel,
         'MAINTENANCE_TICKET_RESOLVE',
-        `Hoàn thành phiếu ${resolvingTicket.ticket_code} (${resolvingTicket.day} - ${formatRoomDisplay(resolvingTicket.phong_so)}): ${baseNote}${partsCost > 0 ? ` · Vật tư: ${formatVnd(partsCost)}` : ''}`
+        `Hoàn thành phiếu ${resolvedRoom.ticket_code} (${resolvedRoom.day} - ${formatRoomDisplay(resolvedRoom.phong_so)}): ${baseNote}${partsCost > 0 ? ` · Vật tư: ${formatVnd(partsCost)}` : ''}`
       );
-      toast.success(`Đã hoàn thành phiếu ${resolvingTicket.ticket_code}`);
       setResolvingTicket(null);
       setResolutionNote('');
       setSelectedParts([]);
       setCustomPartName('');
       setCustomPartCost('');
+
+      const normTargetRoom = normalizeRoomLabel(resolvedRoom.phong_so);
+      const remainingOpenInRoom = nextTickets.filter(
+        t =>
+          (t.status === 'open' || t.status === 'in_progress') &&
+          (t.ktx || '').trim() === (resolvedRoom.ktx || '').trim() &&
+          (t.day || '').trim() === (resolvedRoom.day || '').trim() &&
+          normalizeRoomLabel(t.phong_so) === normTargetRoom
+      );
+
+      let unlockPromptShown = false;
+      if (remainingOpenInRoom.length === 0) {
+        try {
+          const locks = await fetchRoomLocks(true);
+          const lockEntry = getRoomLockEntry(
+            locks,
+            resolvedRoom.ktx || '',
+            resolvedRoom.day || '',
+            resolvedRoom.phong_so || ''
+          );
+          if (lockEntry?.locked && isMaintenanceLockReason(lockEntry.reason)) {
+            unlockPromptShown = true;
+            toast.success(
+              `Đã xử lý xong phiếu cuối tại ${resolvedRoom.day} · ${formatRoomDisplay(resolvedRoom.phong_so)}. Phòng đang khóa: "${lockEntry.reason || 'Bảo trì'}"`,
+              {
+                duration: 10000,
+                action: {
+                  label: 'Mở khóa phòng',
+                  onClick: () => {
+                    void (async () => {
+                      try {
+                        await setRoomLockState(
+                          locks,
+                          resolvedRoom.ktx || '',
+                          resolvedRoom.day || '',
+                          resolvedRoom.phong_so || '',
+                          false,
+                          { updatedBy: actorLabel }
+                        );
+                        addLog(
+                          actorLabel,
+                          'FACILITY_UPDATE',
+                          `Mở khóa phòng sau khi hoàn tất bảo trì: ${resolvedRoom.ktx} · ${resolvedRoom.day} · ${formatRoomDisplay(resolvedRoom.phong_so)}`
+                        );
+                        toast.success(`Đã mở khóa ${resolvedRoom.day} · ${formatRoomDisplay(resolvedRoom.phong_so)}`);
+                      } catch (unlockErr) {
+                        toast.error(
+                          unlockErr instanceof Error
+                            ? unlockErr.message
+                            : 'Không thể mở khóa phòng.'
+                        );
+                      }
+                    })();
+                  },
+                },
+              }
+            );
+          }
+        } catch {
+          // Không chặn luồng hoàn thành phiếu nếu không kiểm tra được room_locks
+        }
+      }
+      if (!unlockPromptShown) {
+        toast.success(`Đã hoàn thành phiếu ${resolvedRoom.ticket_code}`);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không thể cập nhật hoàn thành.');
     } finally {

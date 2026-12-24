@@ -17,24 +17,6 @@ export function forecast(
   const balance = capacity - held - expected;
   return { expected, balance };
 }
-export function meter(
-  start: number,
-  end: number,
-  price: number,
-  previous: number,
-) {
-  if (
-    ![start, end, price, previous].every((n) => Number.isFinite(n) && n >= 0) ||
-    end < start
-  )
-    return null;
-  const used = end - start;
-  return {
-    used,
-    cost: Math.round(used * price),
-    high: previous > 0 && used > previous * 1.2,
-  };
-}
 export const stages = [
   "Chờ xử lý",
   "Đang làm",
@@ -54,28 +36,7 @@ export type Job = {
   urgent: boolean;
   times: string[];
 };
-export type Reading = {
-  people?: number;
-  month: string;
-  kind: string;
-  area: number;
-  room: number;
-  start: number;
-  end: number;
-  price: number;
-};
-export type Plan = { jobs: Job[]; readings: Reading[] };
-export function compareReading(rows: Reading[], r: Reading) {
-  const same = rows.filter(
-    (x) => x.kind === r.kind && x.area === r.area && x.room === r.room,
-  );
-  if (same.some((x) => x.month === r.month)) return "Kỳ đã có chỉ số";
-  const last = same.sort((a, b) => b.month.localeCompare(a.month))[0];
-  if (last && last.month > r.month) return "Chỉ thêm kỳ mới hơn kỳ gần nhất";
-  if (last && last.end !== r.start)
-    return "Chỉ số đầu cần khớp cuối kỳ trước (" + last.end + ")";
-  return meter(r.start, r.end, r.price, last ? last.end - last.start : 0);
-}
+export type Plan = { jobs: Job[] };
 
 export function monthlyPlan(
   cap: number,
@@ -89,27 +50,4 @@ export function monthlyPlan(
     count = row?.expected ?? NaN;
     return row;
   });
-}
-export function splitCost(total: number, people: number) {
-  if (
-    !Number.isSafeInteger(total) ||
-    total < 0 ||
-    !Number.isSafeInteger(people) ||
-    people < 1
-  )
-    return null;
-  const each = Math.floor(total / people);
-  return { each, extra: total % people };
-}
-export function costs(rows: Reading[]) {
-  const byMonth = new Map<string, { electric: number; water: number }>();
-  for (const r of rows) {
-    const value = meter(r.start, r.end, r.price, 0);
-    if (!value) continue;
-    const entry = byMonth.get(r.month) || { electric: 0, water: 0 };
-    if (r.kind.startsWith("Điện")) entry.electric += value.cost;
-    else entry.water += value.cost;
-    byMonth.set(r.month, entry);
-  }
-  return Array.from(byMonth.entries()).sort(([a], [b]) => b.localeCompare(a));
 }

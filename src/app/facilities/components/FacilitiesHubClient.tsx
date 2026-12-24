@@ -57,7 +57,13 @@ const KtxZonesManagerTab = dynamic(() => import('./KtxZonesManagerTab'), {
 type FacilitiesHubTab = 'maintenance' | 'preventive' | 'facilities' | 'zones' | '3d';
 
 function isValidFacTab(v: string | null | undefined): v is FacilitiesHubTab {
-  return v === 'maintenance' || v === 'preventive' || v === 'facilities' || v === 'zones' || v === '3d';
+  return (
+    v === 'maintenance' ||
+    v === 'preventive' ||
+    v === 'facilities' ||
+    v === 'zones' ||
+    v === '3d'
+  );
 }
 
 export default function FacilitiesHubClient() {
