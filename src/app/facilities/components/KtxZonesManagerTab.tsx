@@ -541,7 +541,7 @@ export default function KtxZonesManagerTab() {
             const label = (hidden ? 'Hiện lại ' : 'Kiểm tra trước khi ẩn ') + meta.name;
             const eye = isSuperAdmin && (meta.status === 'active' || meta.status === 'hidden') && (
               <button type="button" title={label} aria-label={label}
-                disabled={zonesLoading || facLoading || (meta.status === 'hidden' && (hub.preview.length > 0 || process.env.NEXT_PUBLIC_KTX_HUB_V2 !== 'enabled'))}
+                disabled={zonesLoading || facLoading}
                 className="inline-flex items-center justify-center h-8 w-8 rounded-lg text-mu hover:text-lnk hover:bg-act focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40 transition-colors"
                 onClick={e => {
                   e.stopPropagation();

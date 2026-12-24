@@ -69,6 +69,8 @@ export default function KtxOccupancyBreakdown({
     0
   );
 
+  const hideDuplicateSingleKtxRow = selectedKtx !== 'all' && safeItems.length === 1;
+
   return (
     <div className="space-y-4">
       {/* Section Header */}
@@ -77,33 +79,38 @@ export default function KtxOccupancyBreakdown({
           <div className="flex items-center gap-2 min-w-0">
             <Building2 size={16} className="text-pri2 shrink-0" />
             <h2 className="text-sm sm:text-base font-bold text-tx tracking-tight">
-              Công Suất KTX &amp; Phân Bổ Dãy Nhà
+              {hideDuplicateSingleKtxRow
+                ? 'Phân Bổ Theo Dãy Nhà'
+                : 'Công Suất KTX & Phân Bổ Dãy Nhà'}
             </h2>
           </div>
           <span className="text-[11px] font-semibold text-mu whitespace-nowrap">
             {capacityMode === 'design' ? 'Định mức 20 chỗ/phòng' : 'Giường thực tế CSVC'}
           </span>
         </div>
-        <div className="flex items-center gap-x-2 gap-y-0.5 text-xs text-mu font-tabular flex-wrap">
-          <span className="whitespace-nowrap">{safeItems.length} KTX</span>
-          <span aria-hidden="true">·</span>
-          <span className="whitespace-nowrap">{totalRooms.toLocaleString('vi-VN')} phòng</span>
-          {totalUninstalled > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-semibold text-wn whitespace-nowrap">
-                {totalUninstalled}P chưa lắp giường
-              </span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <span className="font-semibold text-tx whitespace-nowrap">
-            Trống {totalVacant.toLocaleString('vi-VN')} chỗ
-          </span>
-        </div>
+        {!hideDuplicateSingleKtxRow && (
+          <div className="flex items-center gap-x-2 gap-y-0.5 text-xs text-mu font-tabular flex-wrap">
+            <span className="whitespace-nowrap">{safeItems.length} KTX</span>
+            <span aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">{totalRooms.toLocaleString('vi-VN')} phòng</span>
+            {totalUninstalled > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-wn whitespace-nowrap">
+                  {totalUninstalled}P chưa lắp giường
+                </span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span className="font-semibold text-tx whitespace-nowrap">
+              Trống {totalVacant.toLocaleString('vi-VN')} chỗ
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* KTX Level Overview */}
+      {/* KTX Level Overview (hidden when already filtered to 1 KTX because KPI cards above show it) */}
+      {!hideDuplicateSingleKtxRow && (
       <div
         className={
           safeItems.length === 1
@@ -162,7 +169,7 @@ export default function KtxOccupancyBreakdown({
                       · {capacityMode === 'design'
                         ? `Khả dụng ${readyCapacity.toLocaleString('vi-VN')} chỗ`
                         : `Thiết kế ${designCapacity.toLocaleString('vi-VN')} chỗ`}
-                      {' '}({uninstalledRooms}P 0 giường)
+                      {' '}({uninstalledRooms}P chưa lắp giường)
                     </span>
                   )}
                   {overflow > 0 && (
@@ -188,10 +195,11 @@ export default function KtxOccupancyBreakdown({
           );
         })}
       </div>
+      )}
 
       {/* Building / Day Level Breakdown Grid */}
       {safeBuildings.length > 0 && (
-        <div className="pt-3 border-t border-bdr/70 space-y-2.5">
+        <div className={`${hideDuplicateSingleKtxRow ? '' : 'pt-3 border-t border-bdr/70 '}space-y-2.5`}>
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-mu">
               Chi tiết theo dãy nhà ({safeBuildings.length} dãy)
@@ -255,7 +263,7 @@ export default function KtxOccupancyBreakdown({
                     {uninstalled > 0 ? (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-wn font-semibold whitespace-nowrap">{uninstalled}P 0G</span>
+                        <span className="text-wn font-semibold whitespace-nowrap">{uninstalled}P chưa lắp G</span>
                       </>
                     ) : null}
                     {b.overflow > 0 ? (

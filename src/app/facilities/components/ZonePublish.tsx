@@ -55,13 +55,7 @@ export default function ZonePublish({
     note("");
   }
   async function confirm() {
-    if (
-      process.env.NEXT_PUBLIC_KTX_HUB_V2 !== "enabled" ||
-      !change ||
-      busy ||
-      !reason.trim()
-    )
-      return;
+    if (!change || busy || !reason.trim()) return;
     const { card, action } = change;
     if (action === "hide" && approved !== card.meta.name) {
       note("Kiểm tra lại điều kiện tạm ẩn");

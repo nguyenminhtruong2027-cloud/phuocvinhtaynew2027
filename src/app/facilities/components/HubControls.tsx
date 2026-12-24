@@ -489,21 +489,26 @@ export default function HubControls({
                     </button>
                   </div>
                 ))}
-              {process.env.NEXT_PUBLIC_KTX_HUB_V2 === "enabled" &&
-                !preview.length && (
-                  <ZonePublish
-                    setSaving={setSaving}
-                    onSuccess={(action) => {
-                      closeDialog();
-                      setTab(action === "hide" ? "hidden" : "active");
-                      say(
-                        "Đã cập nhật " + shortcut.name + " cho toàn hệ thống.",
-                      );
-                    }}
-                    cards={cards.filter((c) => key(c) === shortcut.name)}
-                    approved={!blocks.length && !checking ? target : ""}
-                  />
-                )}
+              {preview.length > 0 ? (
+                !preview.includes(shortcut.name) && (
+                  <p className="rounded-xl border border-wn/40 tint-wn p-3 text-xs text-wn">
+                    Đang có khu ở chế độ <strong>Tạm ẩn thử</strong> — hãy bấm <strong>Thoát xem thử</strong> trước khi ẩn hoặc mở ẩn chính thức cho toàn hệ thống.
+                  </p>
+                )
+              ) : (
+                <ZonePublish
+                  setSaving={setSaving}
+                  onSuccess={(action) => {
+                    closeDialog();
+                    setTab(action === "hide" ? "hidden" : "active");
+                    say(
+                      "Đã cập nhật " + shortcut.name + " cho toàn hệ thống.",
+                    );
+                  }}
+                  cards={cards.filter((c) => key(c) === shortcut.name)}
+                  approved={!blocks.length && !checking ? target : ""}
+                />
+              )}
               {msg && <p role="status">{msg}</p>}
             </div>
           </dialog>

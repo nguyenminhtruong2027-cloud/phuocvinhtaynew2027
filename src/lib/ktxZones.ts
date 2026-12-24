@@ -572,12 +572,20 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
   _inflightZones = (async () => {
     const supabase = createClient();
     try {
-      // 1. Primary table: public.ktx_zones (extended Phase 2 columns with graceful fallback)
+      // 1. Primary table: public.ktx_zones (extended Multi-Hub + Phase 2 columns with graceful fallback)
       let res = await supabase
         .from('ktx_zones')
-        .select(process.env.NEXT_PUBLIC_KTX_HUB_V2==='enabled'?'id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at, hub_default':'id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
+        .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at, hub_default')
         .order('sort_order', { ascending: true })
         .order('name', { ascending: true });
+
+      if (res.error && isColumnMissingError(res.error)) {
+        res = (await supabase
+          .from('ktx_zones')
+          .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, sort_order, created_at, updated_at')
+          .order('sort_order', { ascending: true })
+          .order('name', { ascending: true })) as typeof res;
+      }
 
       if (res.error && isColumnMissingError(res.error)) {
         res = (await supabase

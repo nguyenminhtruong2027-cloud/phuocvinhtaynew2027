@@ -7,7 +7,6 @@ import {
   Briefcase,
   Building2,
   ChevronDown,
-  ClipboardCheck,
   Clock,
   DoorOpen,
   FileWarning,
@@ -568,17 +567,6 @@ export default function GlobalTopBar() {
                   >
                     <UserMinus size={14} className="text-wn shrink-0" />
                     <span>Check-out hàng loạt</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuickOpen(false);
-                      router.push('/bed-management?action=inspect');
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-tx hover:bg-act text-left cursor-pointer"
-                  >
-                    <ClipboardCheck size={14} className="text-ok shrink-0" />
-                    <span>Đi kiểm phòng hành lang</span>
                   </button>
                   <div className="my-1 border-t border-bdr" />
                   <button

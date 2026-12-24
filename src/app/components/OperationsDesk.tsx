@@ -1,200 +1,180 @@
-"use client";
-import { useMemo, useState } from "react";
-import Link from "next/link";
-import type { Worker } from "@/data/workers";
-import type { FacilityItem } from "@/lib/facilityCapacity";
-import { inventory } from "@/lib/inventory";
-import { forecast, monthlyPlan } from "@/lib/shiftPlan";
+'use client';
+
+import { useState } from 'react';
+import Link from 'next/link';
+import { CalendarRange, ExternalLink } from 'lucide-react';
+import type { Worker } from '@/data/workers';
+import { forecast, monthlyPlan } from '@/lib/shiftPlan';
+import { CraftIconBadge } from '@/components/ui/CraftIcon';
 
 export default function OperationsDesk({
   scope,
   workers,
-  facilities,
   capacity,
+  designCapacity,
 }: {
   scope: string;
   workers: Worker[];
-  facilities: FacilityItem[];
   capacity: number;
+  designCapacity?: number;
 }) {
-  const [incoming, a] = useState(0),
-    [leaving, b] = useState(0),
-    [held, c] = useState(0);
-  const result = forecast(capacity, workers.length, incoming, leaving, held);
+  const [incoming, setIncoming] = useState(0);
+  const [leaving, setLeaving] = useState(0);
+  const [held, setHeld] = useState(0);
   const [months, setMonths] = useState(() =>
-    Array.from({ length: 6 }, () => ({ incoming: 0, outgoing: 0 })),
+    Array.from({ length: 6 }, () => ({ incoming: 0, outgoing: 0 }))
   );
+
+  const result = forecast(capacity, workers.length, incoming, leaving, held);
   const plan = monthlyPlan(capacity, result?.expected ?? NaN, held, months);
-  const origin = new Date().toLocaleDateString("sv-SE", {
-    timeZone: "Asia/Ho_Chi_Minh",
+  const origin = new Date().toLocaleDateString('sv-SE', {
+    timeZone: 'Asia/Ho_Chi_Minh',
   });
-  const [year, month] = origin.split("-").map(Number);
-  const rooms = useMemo(
-    () =>
-      inventory(facilities.filter((f) => scope === "all" || f.ktx === scope)),
-    [facilities, scope],
-  );
-  const groups = useMemo(() => {
-    const today = Date.parse(
-      new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }),
-    );
-    const items = new Map<string, Worker[]>();
-    for (const w of workers) {
-      const date = (w.tamTruHetHan || "")
-        .trim()
-        .replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, "$3-$2-$1");
-      const days = Math.ceil((Date.parse(date) - today) / 86400000);
-      const category =
-        w.tamTruStatus !== "registered"
-          ? "Chưa đăng ký"
-          : !Number.isFinite(days)
-            ? "Cần kiểm tra hạn"
-            : days < 0
-              ? "Đã hết hạn"
-              : days <= 3
-                ? "Còn 0–3 ngày"
-                : days <= 7
-                  ? "Còn 4–7 ngày"
-                  : days <= 15
-                    ? "Còn 8–15 ngày"
-                    : days <= 30
-                      ? "Còn 16–30 ngày"
-                      : "Còn trên 30 ngày";
-      if (!items.has(category)) items.set(category, []);
-      items.get(category)!.push(w);
-    }
-    return Array.from(items);
-  }, [workers]);
+  const [year, month] = origin.split('-').map(Number);
+
+  const scopeLabel = scope === 'all' ? 'Toàn hệ thống' : scope;
+  const hasDesignGap = typeof designCapacity === 'number' && designCapacity > 0 && designCapacity !== capacity;
+
   return (
-    <div className="grid md:grid-cols-2 gap-3 text-sm">
-      <section className="rounded-xl border border-bdr p-4 bg-surf space-y-2">
-        <h3 className="font-bold">Hạn tạm trú · {workers.length} hồ sơ</h3>
-        <p>
-          Phân loại theo trạng thái và ngày hết hạn đã nhập. Chọn nhóm để mở hồ
-          sơ.
-        </p>
-        {groups.map(([label, list]) => (
-          <details key={label}>
-            <summary className="cursor-pointer py-1">
-              {label} · <b>{list.length}</b>
-            </summary>
-            <div className="max-h-40 overflow-y-auto">
-              {list.map((w) => (
-                <Link
-                  prefetch={false}
-                  className="block underline py-1"
-                  key={w.id}
-                  href={"/worker-management?view=" + encodeURIComponent(w.id)}
-                >
-                  {w.day} / {w.phongSo} · {w.hoVaTen}
-                </Link>
-              ))}
-            </div>
-          </details>
-        ))}
-      </section>
-      <section className="rounded-xl border border-bdr p-4 bg-surf space-y-3">
-        <h3 className="font-bold">
-          Dự báo theo kế hoạch · {capacity} chỗ vận hành
-        </h3>
-        <div className="grid grid-cols-3 gap-2">
-          {[incoming, leaving, held].map((v, i) => (
-            <label key={i}>
-              {["Sắp vào", "Sắp ra", "Giữ / khóa"][i]}
-              <input
-                type="number"
-                min="0"
-                className="mt-1 w-full rounded-lg p-2 border border-bdr bg-act"
-                value={v}
-                onChange={(e) => [a, b, c][i](Number(e.target.value))}
-              />
-            </label>
-          ))}
-        </div>
-        <p role="status" className="font-bold">
-          {result
-            ? "Dự kiến " +
-              result.expected +
-              " người · " +
-              (result.balance < 0 ? "Thiếu " : "Còn ") +
-              Math.abs(result.balance) +
-              " chỗ"
-            : "Kiểm tra số người ra và số chỗ giữ."}
-        </p>
-        <p>
-          Nhập số chỗ trống đang bị giữ hoặc khóa. Cần đối soát giường trước khi
-          tiếp nhận.
-        </p>
-        <details className="border-y border-bdr py-2">
-          <summary className="cursor-pointer font-bold">
-            Kế hoạch 6 tháng tới
-          </summary>
-          <p className="my-2">
-            Tính tiếp từ số dự kiến bên trên, giữ nguyên số chỗ khóa. Kịch bản
-            chỉ tồn tại khi mở trang.
-          </p>
-          <div className="grid grid-cols-4 gap-2 items-center">
-            <b>Tháng</b>
-            <b>Vào</b>
-            <b>Ra</b>
-            <b>Còn chỗ</b>
+    <section className="rounded-2xl surface-elevated p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <CraftIconBadge icon={CalendarRange} tone="blue" size="md" />
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-tx tracking-tight">
+              Dự Báo Sức Chứa & Kế Hoạch 6 Tháng
+            </h3>
+            <p className="text-xs text-mu mt-0.5 font-tabular">
+              {scopeLabel} · {workers.length.toLocaleString('vi-VN')} đang ở ·{' '}
+              <strong className="text-tx">{capacity.toLocaleString('vi-VN')}</strong> chỗ vận hành
+              {hasDesignGap ? ` (thiết kế ${designCapacity!.toLocaleString('vi-VN')})` : ''}
+            </p>
           </div>
+        </div>
+        <Link
+          href="/worker-management?hub=tam_tru"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-lnk hover:underline whitespace-nowrap shrink-0"
+        >
+          <span>Quản lý tạm trú</span>
+          <ExternalLink size={12} />
+        </Link>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2.5">
+        {(
+          [
+            { label: 'Sắp vào', value: incoming, onChange: setIncoming },
+            { label: 'Sắp ra', value: leaving, onChange: setLeaving },
+            { label: 'Giữ / khóa', value: held, onChange: setHeld },
+          ] as const
+        ).map(field => (
+          <label key={field.label} className="block min-w-0 text-xs font-semibold text-mu">
+            {field.label}
+            <input
+              type="number"
+              min={0}
+              value={field.value || ''}
+              placeholder="0"
+              onChange={e => field.onChange(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+              className="mt-1 w-full rounded-lg border border-bdr bg-page px-2.5 py-2 text-sm font-mono font-tabular text-tx focus:outline-none focus:border-pri2"
+            />
+          </label>
+        ))}
+      </div>
+
+      <div
+        role="status"
+        className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold flex flex-wrap items-center justify-between gap-2 ${
+          !result
+            ? 'tint-wn border-wn/40 text-wn'
+            : result.balance < 0
+              ? 'tint-dgr border-dgr/40 text-dgr'
+              : 'bg-okbg/60 border-ok/30 text-ok'
+        }`}
+      >
+        {result ? (
+          <>
+            <span>
+              Dự kiến <strong className="font-mono font-tabular">{result.expected.toLocaleString('vi-VN')}</strong> người
+            </span>
+            <span className="font-mono font-tabular">
+              {result.balance < 0
+                ? `Thiếu ${Math.abs(result.balance).toLocaleString('vi-VN')} chỗ`
+                : `Còn trống ${result.balance.toLocaleString('vi-VN')} chỗ`}
+            </span>
+          </>
+        ) : (
+          <span>Kiểm tra lại số người ra và số chỗ giữ / khóa.</span>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-bdr bg-page/55 p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-bold text-tx">Kịch bản 6 tháng tới</p>
+          <span className="text-[11px] text-mu">Giả định tạm tính, không lưu CSDL</span>
+        </div>
+        <div className="grid grid-cols-4 gap-2 text-[11px] font-bold text-mu px-1">
+          <span>Tháng</span>
+          <span>Dự kiến vào</span>
+          <span>Dự kiến ra</span>
+          <span className="text-right">Còn chỗ</span>
+        </div>
+        <div className="space-y-1.5">
           {months.map((row, i) => {
-            const period = new Date(year, month + i, 1).toLocaleDateString(
-              "vi-VN",
-              { month: "2-digit", year: "numeric" },
-            );
+            const period = new Date(year, month + i, 1).toLocaleDateString('vi-VN', {
+              month: '2-digit',
+              year: 'numeric',
+            });
             const point = plan[i];
             return (
-              <div key={i} className="grid grid-cols-4 gap-2 py-1 items-center">
-                <span>{period}</span>
-                {(["incoming", "outgoing"] as const).map((k) => (
-                  <input
-                    className="w-full p-2 bg-act rounded-lg"
-                    key={k}
-                    aria-label={period + (k === "incoming" ? " vào" : " ra")}
-                    min="0"
-                    type="number"
-                    value={row[k]}
-                    onChange={(e) =>
-                      setMonths(
-                        months.map((m, j) =>
-                          j === i ? { ...m, [k]: Number(e.target.value) } : m,
-                        ),
+              <div key={period} className="grid grid-cols-4 gap-2 items-center text-xs">
+                <span className="font-mono font-tabular text-tx px-1">{period}</span>
+                <input
+                  type="number"
+                  min={0}
+                  aria-label={`${period} vào`}
+                  value={row.incoming || ''}
+                  placeholder="0"
+                  onChange={e =>
+                    setMonths(prev =>
+                      prev.map((m, j) =>
+                        j === i ? { ...m, incoming: Math.max(0, Math.floor(Number(e.target.value) || 0)) } : m
                       )
-                    }
-                  />
-                ))}
-                <strong
-                  className={
-                    !point || point.balance < 0 ? "text-dgr" : "text-ok"
+                    )
                   }
+                  className="w-full rounded-lg border border-bdr bg-surf px-2 py-1.5 text-xs font-mono font-tabular text-tx focus:outline-none focus:border-pri2"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  aria-label={`${period} ra`}
+                  value={row.outgoing || ''}
+                  placeholder="0"
+                  onChange={e =>
+                    setMonths(prev =>
+                      prev.map((m, j) =>
+                        j === i ? { ...m, outgoing: Math.max(0, Math.floor(Number(e.target.value) || 0)) } : m
+                      )
+                    )
+                  }
+                  className="w-full rounded-lg border border-bdr bg-surf px-2 py-1.5 text-xs font-mono font-tabular text-tx focus:outline-none focus:border-pri2"
+                />
+                <strong
+                  className={`text-right font-mono font-tabular ${
+                    !point || point.balance < 0 ? 'text-dgr' : 'text-ok'
+                  }`}
                 >
                   {point
                     ? point.balance < 0
-                      ? "Thiếu " + Math.abs(point.balance)
+                      ? `Thiếu ${Math.abs(point.balance)}`
                       : point.balance
-                    : "Kiểm tra"}
+                    : '—'}
                 </strong>
               </div>
             );
           })}
-        </details>
-        <details>
-          <summary className="cursor-pointer">
-            Kiểm tra danh mục · {rooms.duplicates.length} vị trí trùng ·{" "}
-            {rooms.excluded.length} dòng ngoài danh mục
-          </summary>
-          {[
-            ...rooms.duplicates,
-            ...rooms.excluded.map((f) =>
-              [f.ktx, f.day, f.phong_khu_vuc].join(" · "),
-            ),
-          ].map((r, i) => (
-            <p key={i}>{r}</p>
-          ))}
-        </details>
-      </section>
-    </div>
+        </div>
+      </div>
+    </section>
   );
 }

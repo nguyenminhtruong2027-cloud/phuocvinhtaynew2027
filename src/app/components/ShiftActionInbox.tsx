@@ -753,69 +753,81 @@ export default function ShiftActionInbox({
         </div>
 
         <div className="divide-y divide-bdr">
-          {items.map((item) => {
-            const Icon = item.icon;
-            const isExpanded = expandedId === item.id && item.expandable && item.count > 0;
-            const countColor =
-              item.severity === 'danger'
-                ? 'text-dgr'
-                : item.severity === 'warning'
-                ? 'text-wn'
-                : item.severity === 'info'
-                ? 'text-lnk'
-                : 'text-mu';
-            const iconColor =
-              item.severity === 'danger'
-                ? 'text-dgr'
-                : item.severity === 'warning'
-                ? 'text-wn'
-                : item.severity === 'info'
-                ? 'text-lnk'
-                : 'text-ok';
+          {items.filter((it) => it.count > 0).length === 0 ? (
+            <div className="px-4 py-6 text-center space-y-1">
+              <CheckCircle2 className="w-6 h-6 text-ok mx-auto" />
+              <p className="text-xs font-semibold text-tx">Không còn việc tồn đọng</p>
+              <p className="text-[11px] text-mu">
+                Tạm trú, điểm danh, bảo trì, giường và hồ sơ QR đều đang ổn định.
+              </p>
+            </div>
+          ) : (
+            items
+              .filter((it) => it.count > 0)
+              .map((item) => {
+                const Icon = item.icon;
+                const isExpanded = expandedId === item.id && item.expandable && item.count > 0;
+                const countColor =
+                  item.severity === 'danger'
+                    ? 'text-dgr'
+                    : item.severity === 'warning'
+                    ? 'text-wn'
+                    : item.severity === 'info'
+                    ? 'text-lnk'
+                    : 'text-mu';
+                const iconColor =
+                  item.severity === 'danger'
+                    ? 'text-dgr'
+                    : item.severity === 'warning'
+                    ? 'text-wn'
+                    : item.severity === 'info'
+                    ? 'text-lnk'
+                    : 'text-ok';
 
-            return (
-              <div key={item.id}>
-                <button
-                  type="button"
-                  aria-expanded={item.expandable && item.count > 0 ? isExpanded : undefined}
-                  onClick={() => handleRowClick(item)}
-                  className={`group w-full text-left px-4 py-2.5 min-h-[48px] hover:bg-act/60 transition-colors flex items-center justify-between gap-3 cursor-pointer ${
-                    isExpanded ? 'bg-act/40' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
-                    <div className="min-w-0 flex-1">
-                      <p className={`text-xs font-semibold truncate ${item.count > 0 ? 'text-tx' : 'text-mu'}`}>
-                        {item.label}
-                      </p>
-                      <p className="text-[11px] text-mu truncate">{item.detail}</p>
-                    </div>
+                return (
+                  <div key={item.id}>
+                    <button
+                      type="button"
+                      aria-expanded={item.expandable && item.count > 0 ? isExpanded : undefined}
+                      onClick={() => handleRowClick(item)}
+                      className={`group w-full text-left px-4 py-2.5 min-h-[48px] hover:bg-act/60 transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                        isExpanded ? 'bg-act/40' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold truncate text-tx">
+                            {item.label}
+                          </p>
+                          <p className="text-[11px] text-mu truncate">{item.detail}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <span className={`text-sm font-extrabold font-mono tabular-nums ${countColor}`}>
+                            {item.count.toLocaleString('vi-VN')}
+                          </span>
+                          <span className="text-[10px] font-medium text-mu ml-1">{item.unit}</span>
+                        </div>
+                        {item.expandable && item.count > 0 ? (
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-mu transition-transform duration-200 ${
+                              isExpanded ? 'rotate-180 text-lnk' : 'opacity-60 group-hover:opacity-100'
+                            }`}
+                          />
+                        ) : (
+                          <ArrowUpRight className="w-3.5 h-3.5 text-mu opacity-50 group-hover:opacity-100 group-hover:text-lnk group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+                        )}
+                      </div>
+                    </button>
+
+                    {isExpanded && renderInlineDrawer(item)}
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right">
-                      <span className={`text-sm font-extrabold font-mono tabular-nums ${countColor}`}>
-                        {item.count.toLocaleString('vi-VN')}
-                      </span>
-                      <span className="text-[10px] font-medium text-mu ml-1">{item.unit}</span>
-                    </div>
-                    {item.expandable && item.count > 0 ? (
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 text-mu transition-transform duration-200 ${
-                          isExpanded ? 'rotate-180 text-lnk' : 'opacity-60 group-hover:opacity-100'
-                        }`}
-                      />
-                    ) : (
-                      <ArrowUpRight className="w-3.5 h-3.5 text-mu opacity-50 group-hover:opacity-100 group-hover:text-lnk group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
-                    )}
-                  </div>
-                </button>
-
-                {isExpanded && renderInlineDrawer(item)}
-              </div>
-            );
-          })}
+                );
+              })
+          )}
         </div>
       </section>
     );

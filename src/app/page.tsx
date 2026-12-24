@@ -16,7 +16,7 @@ import {
   ChevronDown, Search, X, Download, UserPlus, AlertTriangle,
   TrendingUp, TrendingDown, GitBranch, HardHat,
   VenusAndMars, Building2, Layers, UserCheck, CheckCircle, ArrowRight, Activity,
-  Wrench, Printer, FileText, ClipboardCheck, ShieldAlert, MoreHorizontal,
+  Wrench, Printer, FileText, ClipboardCheck, ShieldAlert, MoreHorizontal, BarChart3,
 } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { AdaptiveActionMenu } from '@/components/ui/AdaptiveActionMenu';
@@ -94,7 +94,6 @@ const MaintenanceTrackerModal = dynamic(() => import('./components/MaintenanceTr
 const DailyBriefingModal = dynamic(() => import('./components/DailyBriefingModal'), { ssr: false });
 const BulkGenderAndPrintModal = dynamic(() => import('./components/BulkGenderAndPrintModal'), { ssr: false });
 const HallwayInspectorModal = dynamic(() => import('@/components/HallwayInspectorModal'), { ssr: false });
-const LegalCountdownCard = dynamic(() => import('./components/LegalCountdownCard'), { ssr: false });
 
 interface DashboardSupportCache {
   maintenanceBeds: MaintenanceBedItem[];
@@ -688,7 +687,7 @@ export default function OccupancyDashboardPage() {
   const [showBriefingModal, setShowBriefingModal] = useState(false);
   const [showHallwayInspector, setShowHallwayInspector] = useState(false);
   const [bulkModalMode, setBulkModalMode] = useState<'gender' | 'print' | null>(null);
-  const [reviewOpen,setReviewOpen]=useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [dashboardTab, setDashboardTab] = useState<'overview' | 'heatmap' | 'analytics' | 'risk'>('overview');
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
@@ -1744,14 +1743,22 @@ export default function OccupancyDashboardPage() {
     return rows;
   }, [ktxListForGrid, heatmapIndex, capacities, capacityMode]);
 
-  const dailyBriefingData = useMemo<DailyBriefingInput>(() => {
-    const activeScopedWorkers = filteredWorkers.filter(isActiveResident);
-    const unregisteredTamTru = activeScopedWorkers.filter(w => w.tamTruStatus !== 'registered').length;
-    const overdueTamTru = activeScopedWorkers.filter(w => {
-      if (w.tamTruStatus === 'registered') return false;
+  const tamTruSummary = useMemo(() => {
+    let unregistered = 0;
+    let overdue = 0;
+    for (const w of filteredWorkers) {
+      if (!isActiveResident(w)) continue;
+      if (w.tamTruStatus === 'registered') continue;
+      unregistered++;
       const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
-      return d !== null && d > policy.tamTruOverdueDays;
-    }).length;
+      if (d !== null && d > policy.tamTruOverdueDays) overdue++;
+    }
+    return { unregistered, overdue };
+  }, [filteredWorkers, policy.tamTruOverdueDays]);
+
+  const dailyBriefingData = useMemo<DailyBriefingInput>(() => {
+    const unregisteredTamTru = tamTruSummary.unregistered;
+    const overdueTamTru = tamTruSummary.overdue;
 
     const buildingStats: DailyBriefingInput['buildingStats'] = [];
     for (const ktx of ktxListForGrid) {
@@ -1853,6 +1860,7 @@ export default function OccupancyDashboardPage() {
     overdueSlaTicketsCount,
     pendingQrSummary,
     policy.tamTruOverdueDays,
+    tamTruSummary,
   ]);
 
   // Hỗ trợ mở nhanh Kiểm phòng hành lang từ nút '+' Thao tác nhanh trên điện thoại (/?action=inspect)
@@ -1874,16 +1882,6 @@ export default function OccupancyDashboardPage() {
       <div className="min-h-screen bg-transparent text-tx transition-colors duration-200">
         <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 max-w-screen-2xl mx-auto space-y-4 w-full overflow-x-clip">
 
-          {isAdmin && <div className="space-y-2">
-            <div className="pvt-scope flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surf border border-bdr px-4 py-3 text-sm">
-              <div><strong>{selectedKTX==='all'?'Toàn hệ thống':selectedKTX}</strong> · {systemMetrics.readyCapacity.toLocaleString('vi-VN')} chỗ vận hành · {systemMetrics.designCapacity.toLocaleString('vi-VN')} theo thiết kế</div>
-              <button className="text-sm font-bold text-pri2" type="button" aria-expanded={reviewOpen} onClick={()=>setReviewOpen(v=>!v)}>
-              {reviewOpen?'Thu gọn':'Mở'} đối soát, hạn tạm trú và dự báo
-            </button></div>
-            {reviewOpen&&!loading&&!opsLoading&&<OperationsDesk key={selectedKTX} scope={selectedKTX} workers={filteredWorkers} facilities={facilitiesList||[]} capacity={systemMetrics.readyCapacity}/>}
-            {reviewOpen && (loading||opsLoading?<p>Đang xác minh dữ liệu…</p>:
-              <IntakeReview key={selectedKTX} scope={selectedKTX} workers={filteredWorkers} facilities={(facilitiesList||[]).filter(f=>(f.room_type||'accommodation')==='accommodation'&&f.is_visible!==false)} labels={roomGenderMap} tickets={opsActiveTickets} warning={syncWarning}/>)}
-          </div>}
           {/* ── 1. Executive Command Header ── */}
           <div className="pvt-titlebar pb-2.5 border-b border-bdr space-y-2">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3 w-full">
@@ -1895,8 +1893,8 @@ export default function OccupancyDashboardPage() {
                     <h1 className="text-base sm:text-[18px] font-extrabold text-tx tracking-tight truncate leading-tight">
                       Trung Tâm Điều Hành KTX
                     </h1>
-                    <p className="text-[11.5px] text-mu font-medium truncate mt-0.5 font-tabular">
-                      {selectedKTX === 'all' ? `${totalKTXAll} khu KTX` : selectedKTX} · {kpiWorkers.toLocaleString('vi-VN')} CN · {kpiRooms}P
+                    <p className="text-[11.5px] text-mu font-medium truncate mt-0.5">
+                      Theo dõi quân số, công suất và việc ưu tiên
                     </p>
                   </div>
                 </div>
@@ -2059,14 +2057,23 @@ export default function OccupancyDashboardPage() {
                         <Download size={14} className="text-lnk shrink-0" />
                         <span>Xuất báo cáo Excel</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => { setShowToolsMenu(false); router.push('/worker-management'); }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act transition-colors text-left cursor-pointer"
-                      >
-                        <FileSpreadsheet size={14} className="text-ok shrink-0" />
-                        <span>Quản lý &amp; Import công nhân</span>
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsMenu(false);
+                            setDashboardTab('analytics');
+                            setReviewOpen(true);
+                            setTimeout(() => {
+                              document.getElementById('planning-tools')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }, 120);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act transition-colors text-left cursor-pointer"
+                        >
+                          <BarChart3 size={14} className="text-pri2 shrink-0" />
+                          <span>Dự báo &amp; mô phỏng tiếp nhận</span>
+                        </button>
+                      )}
                       {!showReadinessCard && (
                         <button
                           type="button"
@@ -2114,13 +2121,18 @@ export default function OccupancyDashboardPage() {
                   <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate font-tabular">
                     Nam <strong className="text-tx font-semibold">{genderStats.male.toLocaleString('vi-VN')}</strong> · Nữ{' '}
                     <strong className="text-tx font-semibold">{genderStats.female.toLocaleString('vi-VN')}</strong>
+                    {missingData > 0 && (
+                      <span className="text-wn font-semibold"> · {missingData} chưa xếp</span>
+                    )}
                   </p>
                 </div>
                 <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] text-mu gap-1">
                   <span className="truncate">
                     {selectedKTX !== 'all' ? `${selectedKTX} · ${kpiBuildings} dãy` : `${totalKTXAll} KTX · ${kpiBuildings} dãy`}
                   </span>
-                  <span className="font-mono tabular-nums text-tx font-semibold shrink-0">{kpiRooms}P</span>
+                  <span className="font-mono tabular-nums text-tx font-semibold shrink-0">
+                    {kpiUninstalledRooms > 0 ? `${kpiReadyRooms}/${kpiRooms}P sẵn` : `${kpiRooms}P`}
+                  </span>
                 </div>
               </div>
             </StaggerItem>
@@ -2184,8 +2196,18 @@ export default function OccupancyDashboardPage() {
                 </div>
 
                 <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] text-mu gap-1.5 font-tabular">
-                  <span className="truncate">
+                  <span
+                    className="truncate"
+                    title={`Vận hành: ${kpiReadyCapacity.toLocaleString('vi-VN')} chỗ · Thiết kế: ${kpiDesignCapacity.toLocaleString('vi-VN')} chỗ`}
+                  >
                     {kpiWithRoom.toLocaleString('vi-VN')}/{kpiCapacity.toLocaleString('vi-VN')} chỗ
+                    {kpiDesignCapacity !== kpiReadyCapacity && (
+                      <span className="opacity-80">
+                        {capacityMode === 'actual'
+                          ? ` · TK ${kpiDesignCapacity.toLocaleString('vi-VN')}`
+                          : ` · VH ${kpiReadyCapacity.toLocaleString('vi-VN')}`}
+                      </span>
+                    )}
                   </span>
                   {kpiUninstalledRooms > 0 ? (
                     <button
@@ -2195,14 +2217,16 @@ export default function OccupancyDashboardPage() {
                         setDashboardTab('heatmap');
                       }}
                       className="text-wn font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      title={`${kpiUninstalledRooms} phòng chưa lắp giường (dự kiến thêm ${kpiPendingCapacity.toLocaleString('vi-VN')} chỗ)`}
                     >
-                      {kpiUninstalledRooms}P 0G
+                      {kpiUninstalledRooms}P chưa lắp G
                     </button>
                   ) : kpiUnderEquippedRooms > 0 ? (
                     <button
                       type="button"
                       onClick={() => router.push('/facilities?filter=nonstandard')}
                       className="text-dgr font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      title={`${kpiUnderEquippedRooms} phòng lắp dưới định mức`}
                     >
                       {kpiUnderEquippedRooms}P thiếu G
                     </button>
@@ -2235,15 +2259,20 @@ export default function OccupancyDashboardPage() {
                       <TrendingDown size={14} />-{todayStats.left}
                     </span>
                   </div>
-                  <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate">
-                    Vào mới · Rời KTX trong ngày
+                  <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate font-tabular">
+                    Vào mới · Rời KTX hôm nay
+                    {todayStats.entered !== todayStats.left && (
+                      <strong className={todayStats.entered > todayStats.left ? 'text-ok' : 'text-wn'}>
+                        {' '}· Ròng {todayStats.entered > todayStats.left ? '+' : ''}{todayStats.entered - todayStats.left}
+                      </strong>
+                    )}
                   </p>
                 </div>
                 <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] text-mu gap-1 font-tabular">
                   <span className="truncate">
                     {kpiUninstalledRooms > 0
-                      ? `${kpiReadyEmptyRooms} phòng trống sẵn`
-                      : `${systemMetrics.emptyRooms} phòng trống (0 CN)`}
+                      ? `${kpiReadyEmptyRooms}/${kpiReadyRooms}P trống sẵn`
+                      : `${systemMetrics.emptyRooms}/${kpiRooms}P trống (0 CN)`}
                   </span>
                   <span className="text-lnk font-semibold shrink-0">Báo cáo →</span>
                 </div>
@@ -2254,8 +2283,13 @@ export default function OccupancyDashboardPage() {
             <StaggerItem>
               {(() => {
                 const pendingQrTotal = (pendingQrSummary?.registrations || 0) + (pendingQrSummary?.checkouts || 0);
-                const urgentTotal = totalMaintenanceCount + overloadedRooms + pendingQrTotal;
-                const isDanger = urgentTicketsCount > 0 || overdueSlaTicketsCount > 0 || overloadedRooms > 0;
+                const urgentTotal = totalMaintenanceCount + overloadedRooms + pendingQrTotal + tamTruSummary.overdue;
+                const isDanger =
+                  urgentTicketsCount > 0 ||
+                  overdueSlaTicketsCount > 0 ||
+                  overloadedRooms > 0 ||
+                  tamTruSummary.overdue > 0;
+                const hasTamTruAlert = tamTruSummary.overdue > 0 || tamTruSummary.unregistered > 0;
                 return (
                   <button
                     type="button"
@@ -2264,6 +2298,10 @@ export default function OccupancyDashboardPage() {
                         ? setShowMaintenanceModal(true)
                         : overloadedRooms > 0
                         ? (setShowOverloadedModal(true), setRoomFilterMode('overloaded'), setDashboardTab('heatmap'))
+                        : pendingQrTotal > 0
+                        ? router.push('/qr-portal')
+                        : hasTamTruAlert
+                        ? router.push('/worker-management?hub=tam_tru')
                         : router.push('/qr-portal')
                     }
                     className={`w-full text-left pvt-metric surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer ${
@@ -2290,13 +2328,38 @@ export default function OccupancyDashboardPage() {
                       </div>
                       <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate font-tabular">
                         {totalMaintenanceCount} CSVC · {overloadedRooms} quá tải · {pendingQrTotal} QR
+                        {tamTruSummary.overdue > 0 ? ` · ${tamTruSummary.overdue} TT quá hạn` : ''}
                       </p>
                     </div>
                     <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] gap-1">
-                      <span className={`font-semibold truncate ${isDanger ? 'text-dgr' : urgentTotal > 0 ? 'text-wn' : 'text-ok'}`}>
-                        {syncWarning ? 'Chưa xác minh đủ' : isDanger ? 'Có mục khẩn / quá tải' : urgentTotal > 0 ? 'Đang chờ tiếp nhận' : 'Vận hành ổn định'}
+                      <span
+                        className={`font-semibold truncate font-tabular ${
+                          isDanger
+                            ? 'text-dgr'
+                            : urgentTotal > 0
+                              ? 'text-wn'
+                              : tamTruSummary.unregistered > 0
+                                ? 'text-wn'
+                                : 'text-ok'
+                        }`}
+                      >
+                        {syncWarning
+                          ? 'Chưa xác minh đủ'
+                          : tamTruSummary.overdue > 0
+                            ? `Tạm trú: ${tamTruSummary.overdue} quá hạn`
+                            : isDanger
+                              ? 'Có mục khẩn / quá tải'
+                              : urgentTotal > 0
+                                ? 'Đang chờ tiếp nhận'
+                                : tamTruSummary.unregistered > 0
+                                  ? `Tạm trú: ${tamTruSummary.unregistered} chưa ĐK`
+                                  : 'Vận hành ổn định'}
                       </span>
-                      <span className="text-lnk font-semibold shrink-0">Mở →</span>
+                      <span className="text-lnk font-semibold shrink-0">
+                        {hasTamTruAlert && totalMaintenanceCount === 0 && overloadedRooms === 0 && pendingQrTotal === 0
+                          ? 'Tạm trú →'
+                          : 'Mở →'}
+                      </span>
                     </div>
                   </button>
                 );
@@ -2395,10 +2458,6 @@ export default function OccupancyDashboardPage() {
               roomGenderMap={roomGenderMap}
               onSelectRoom={handleRoomClick}
             />
-          )}
-
-          {!loading && !isEmpty && (
-            <LegalCountdownCard workers={workers} selectedKtx={selectedKTX} />
           )}
 
           <div className="w-full">
@@ -2617,6 +2676,57 @@ export default function OccupancyDashboardPage() {
               onSelectRoom={handleRoomClick}
             />
           </div>
+
+          {/* ── 8. Lập kế hoạch & Mô phỏng tiếp nhận (relocated from top banner, Admin only) ── */}
+          {isAdmin && (
+            <section id="planning-tools" className="rounded-2xl surface-elevated p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-tx tracking-tight">
+                    Lập Kế Hoạch &amp; Mô Phỏng Tiếp Nhận
+                  </h2>
+                  <p className="text-xs text-mu mt-0.5 font-tabular">
+                    {selectedKTX === 'all' ? 'Toàn hệ thống' : selectedKTX} ·{' '}
+                    {systemMetrics.readyCapacity.toLocaleString('vi-VN')} chỗ vận hành ·{' '}
+                    {systemMetrics.designCapacity.toLocaleString('vi-VN')} theo thiết kế
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={reviewOpen}
+                  onClick={() => setReviewOpen(v => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-bdr2 bg-page hover:bg-act text-xs font-bold text-pri2 cursor-pointer transition-colors"
+                >
+                  <span>{reviewOpen ? 'Thu gọn công cụ' : 'Mở công cụ dự báo & mô phỏng'}</span>
+                </button>
+              </div>
+
+              {reviewOpen && (
+                loading || opsLoading ? (
+                  <p className="text-xs text-mu py-2">Đang xác minh dữ liệu…</p>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                    <OperationsDesk
+                      key={`forecast-${selectedKTX}`}
+                      scope={selectedKTX}
+                      workers={filteredWorkers}
+                      capacity={systemMetrics.readyCapacity}
+                      designCapacity={systemMetrics.designCapacity}
+                    />
+                    <IntakeReview
+                      key={`sim-${selectedKTX}`}
+                      scope={selectedKTX}
+                      workers={filteredWorkers}
+                      facilities={(facilitiesList || []).filter(
+                        f => (f.room_type || 'accommodation') === 'accommodation' && f.is_visible !== false
+                      )}
+                      labels={roomGenderMap}
+                    />
+                  </div>
+                )
+              )}
+            </section>
+          )}
           </>
           )}
 
