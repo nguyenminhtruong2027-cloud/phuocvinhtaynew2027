@@ -15,13 +15,13 @@ export default function BulkActionBar({ selectedCount, onDelete, onBulkTamTru, o
   if (selectedCount <= 0) return null;
 
   return (
-    <div className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1rem)] sm:w-[calc(100%-1.5rem)] max-w-4xl pointer-events-auto">
+    <div className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1rem)] sm:w-[calc(100%-1.5rem)] max-w-4xl pointer-events-auto">
       <div
         className="slide-up flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-2.5 bg-surf border border-bdr3 rounded-2xl px-3 sm:px-4 py-2.5 shadow-2xl"
         style={{ boxShadow: 'inset 0 1px 0 var(--specular), 0 18px 40px -10px var(--sh)' }}
       >
         {/* Selection Counter Badge + Mobile Close */}
-        <div className="flex items-center justify-between gap-2 sm:pr-1">
+        <div className="flex items-center justify-between gap-2 sm:pr-1 sm:w-full lg:w-auto">
           <div className="flex items-center gap-2">
             <span className="w-7 h-7 rounded-lg craft-icon-blue flex items-center justify-center shrink-0">
               <Layers size={14} strokeWidth={2.2} />
@@ -33,7 +33,7 @@ export default function BulkActionBar({ selectedCount, onDelete, onBulkTamTru, o
           <button
             type="button"
             onClick={onClear}
-            className="sm:hidden flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-act border border-bdr2 text-mu hover:text-tx text-xs font-semibold cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-act border border-bdr2 text-mu hover:text-tx text-xs font-semibold cursor-pointer"
             title="Bỏ chọn tất cả"
           >
             <X size={13} />
@@ -98,15 +98,7 @@ export default function BulkActionBar({ selectedCount, onDelete, onBulkTamTru, o
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onClear}
-            className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-act hover:bg-act/70 border border-bdr2 text-mu hover:text-tx text-xs font-semibold transition-colors cursor-pointer shrink-0"
-            title="Bỏ chọn tất cả"
-          >
-            <X size={13} />
-            <span>Bỏ chọn</span>
-          </button>
+
         </div>
       </div>
     </div>

@@ -38,7 +38,7 @@ const metrics = unit('systemMetrics', {
 });
 const blockScope = unit('blockScope');
 const bedSync = unit('bedSync', {
-  '@/lib/facilityCapacity': { normalizeRoomLabel: cap.normalizeRoomLabel },
+  '@/lib/facilityCapacity': cap,
   '@/lib/roomGender': roomGender,
 });
 
@@ -178,4 +178,13 @@ test('reconcileBedsWithWorkers releases checked-out stale beds, keeps maintenanc
   assert.equal(beds[2].status, 'occupied');
   assert.equal(beds[2].worker_id, 'w-new');
   assert.equal(beds[3].status, 'maintenance');
+});
+
+test('room and bed lookups share normalized hub and block keys', () => {
+  assert.equal(bedSync.normalizeKtxCompact, cap.normalizeKtxCompact);
+  assert.equal(bedSync.normalizeDayKey, cap.normalizeDayKey);
+  assert.equal(bedSync.buildCanonicalBedKey('KTX-1','Dãy 03','14','G.01'),
+    bedSync.buildCanonicalBedKey('KTX 1','3','14','1'));
+  assert.notEqual(bedSync.buildCanonicalBedKey('KTX 1','3','14','1'),
+    bedSync.buildCanonicalBedKey('KTX 2','3','14','1'));
 });

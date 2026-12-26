@@ -207,7 +207,7 @@ test('Dự báo không tính chỗ khóa, từ chối số ra không hợp lệ'
 });
 
 
-const bedsOffline=unit('bedSync',{'@/lib/facilityCapacity':{normalizeRoomLabel:String}});
+const bedsOffline=unit('bedSync',{'@/lib/facilityCapacity':unit('facilityCapacity')});
 const sampleRoom={ktx:'TEST',day:'A',phong_khu_vuc:'1',giuong:0};
 test('Không báo đồng bộ thành công khi không đọc được giường', async()=>{
  const db={from(){return this},select(){return this},eq(){return this},error:{message:'offline'}};

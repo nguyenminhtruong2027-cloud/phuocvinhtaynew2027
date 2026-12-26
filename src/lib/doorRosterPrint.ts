@@ -1,7 +1,7 @@
 'use client';
 
 import QRCode from 'qrcode';
-import { getVNDateString } from '@/lib/vnDate';
+import { getVNDateString, formatDateVNDisplay } from '@/lib/vnDate';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 
 export interface DoorRosterBedItem {
@@ -38,11 +38,7 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function formatDateVNDisplay(isoDate: string): string {
-  const parts = isoDate.split('-');
-  if (parts.length !== 3) return isoDate;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
+
 
 /**
  * Generates an A4 Door Roster Sheet ("BẢNG DANH SÁCH PHÒNG Ở KÝ TÚC XÁ")

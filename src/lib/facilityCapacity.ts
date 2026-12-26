@@ -263,11 +263,11 @@ export interface FacilityItem {
   [key: string]: any;
 }
 
-function normalizeKtxKeyCompact(raw?: string | null): string {
+export function normalizeKtxCompact(raw?: string | null): string {
   return String(raw || '').normalize('NFC').replace(/[\s\-_.]+/g, '').toLowerCase();
 }
 
-function normalizeDayKeyLocal(raw?: string | null): string {
+export function normalizeDayKey(raw?: string | null): string {
   let cleaned = String(raw || '').normalize('NFC').trim();
   let prev = '';
   while (cleaned !== prev) {
@@ -281,7 +281,7 @@ function normalizeDayKeyLocal(raw?: string | null): string {
 }
 
 function buildNormalizedRoomLookupKey(ktx: string, day: string, phong: string): string {
-  return `${normalizeKtxKeyCompact(ktx)}||${normalizeDayKeyLocal(day)}||${normalizeRoomLabel(phong)}`;
+  return `${normalizeKtxCompact(ktx)}||${normalizeDayKey(day)}||${normalizeRoomLabel(phong)}`;
 }
 
 function findRoomCapacityValue(
