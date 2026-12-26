@@ -166,6 +166,14 @@ export default function MaintenanceCenterClient() {
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [dayFilter, setDayFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
+  const linkedTicket = searchParams.get('ticket');
+  useEffect(() => {
+    if (!linkedTicket) return;
+    setSearch(linkedTicket);
+    setStatusFilter('all');
+    setDayFilter('all');
+    setCategoryFilter('all');
+  }, [linkedTicket]);
 
   // Busy states & selection
   const [busyTicketId, setBusyTicketId] = useState<string | null>(null);

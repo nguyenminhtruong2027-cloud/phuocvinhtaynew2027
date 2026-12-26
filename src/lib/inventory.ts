@@ -61,3 +61,30 @@ export function inventory<T extends Unit>(rows: readonly T[]) {
     excluded,
   };
 }
+
+export interface ArrivalRoom {
+  key: string;
+  ready: number;
+  occupied: number;
+  gender: 'male' | 'female' | 'auto';
+  units: string[];
+}
+
+// Only verified, operational rooms are passed here. No reservations or writes.
+export function planArrival(rooms: ArrivalRoom[], size: number, gender: 'male' | 'female', unit: string) {
+  if (!Number.isSafeInteger(size) || size < 1) return null;
+  const wanted = unit.trim().normalize('NFC').toLowerCase();
+  const rank = (r: ArrivalRoom) => wanted && r.units.some(u => u.trim().normalize('NFC').toLowerCase() === wanted)
+    ? 2 : r.occupied ? 1 : 0;
+  const candidates = rooms.filter(r => r.ready > 0 && (r.gender === gender || r.gender === 'auto'))
+    .sort((a,b) => rank(b)-rank(a) || b.ready-a.ready || a.key.localeCompare(b.key,'vi',{numeric:true}));
+  let remaining = size;
+  const allocations = [];
+  for (const room of candidates) {
+    if (!remaining) break;
+    const places = Math.min(remaining,room.ready);
+    allocations.push({key:room.key,places});
+    remaining -= places;
+  }
+  return {allocations,remaining};
+}

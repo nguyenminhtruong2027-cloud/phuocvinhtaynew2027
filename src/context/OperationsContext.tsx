@@ -21,11 +21,12 @@ import {
   type FacilityItem,
   type RoomCapacityMap,
 } from '@/lib/facilityCapacity';
-import { fetchShiftHandovers, type ShiftHandoverLog } from '@/lib/shiftHandover';
+
+import { fetchPendingHandovers, type ShiftHandoverLog } from '@/lib/shiftHandover';
 import {
-  calcRemainingRetentionDays,
+
   DEPARTED_WORKERS_UPDATED_EVENT,
-  loadDepartedLite,
+  fetchAllDepartedWorkers, syncV3,
   type DepartedWorkerLite,
 } from '@/lib/departedWorkers';
 import {
@@ -103,6 +104,9 @@ interface OperationsContextValue {
   pendingMaintenanceCount: number;
   pendingHandoverCount: number;
   departedCount: number;
+  reviewDepartureCount: number;
+  inDepartureScope: (r: DepartedWorkerLite) => boolean;
+  refreshDepartures: () => Promise<void>;
   overdueDefenseCount: number;
   scopedWorkerCount: number;
   scopedUnbeddedCount: number;
@@ -157,7 +161,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const hubView = useHubFilter(currentUser?.id, currentUser?.role === 'super_admin', shouldRun);
   const { visible } = hubView;
   const liveWorkers = useMemo(() => deferredWorkers.filter(w => visible(w.ktx)), [deferredWorkers, visible]);
-  const [syncWarning,setSyncWarning] = useState('');
+  const [syncIssues, setSyncIssues] = useState<Record<string, boolean>>({});
+  const reportSync = useCallback((source: string, failed: boolean) => {
+    setSyncIssues(prev => prev[source] === failed ? prev : { ...prev, [source]: failed });
+  }, []);
+  const failedSources = Object.keys(syncIssues).filter(key => syncIssues[key]);
+  const syncWarning = failedSources.length
+    ? 'Chưa xác minh được ' + failedSources.join(', ') + '. Số liệu có thể thiếu hoặc đã cũ.'
+    : '';
   const [verifiedAt,setVerifiedAt] = useState('');
   const [loading, setLoading] = useState(false);
   const [policy, setPolicy] = useState<OperationalPolicy>(() => loadOperationalPolicy());
@@ -166,7 +177,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const [rawActiveTickets, setRawActiveTickets] = useState<MaintenanceTicket[]>([]);
   const [rawPendingQrs, setRawPendingQrs] = useState<PendingQrRow[]>([]);
   const [rawPendingHandovers, setRawPendingHandovers] = useState<ShiftHandoverLog[]>([]);
-  const [rawActiveDeparted, setRawActiveDeparted] = useState<DepartedWorkerLite[]>([]);
+  const [rawActiveDeparted, setRawActiveDeparted] = useState<(DepartedWorkerLite & {needsReview:boolean})[]>([]);
   const [rawAllDisciplines, setRawAllDisciplines] = useState<DisciplineRecord[]>([]);
   const [rawOverdueDisciplines, setRawOverdueDisciplines] = useState<DisciplineRecord[]>([]);
   const [integrityModalOpen, setIntegrityModalOpen] = useState(false);
@@ -274,27 +285,18 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
             data: null,
             error: null,
           })
-        : readPages<PendingQrRow>(
-            (from, to) =>
-              supabase
-                .from('worker_registrations')
-                .select('id, ktx, day, ghi_chu')
-                .eq('status', 'pending')
-                .order('id', { ascending: true })
-                .range(from, to),
-            { pageSize: 1000, maxPages: 30 }
-          )
-            .then(rows => ({ data: rows, error: null }))
-            .catch((err: unknown) => ({
-              data: null,
-              error: { message: err instanceof Error ? err.message : 'Lỗi tải phiếu QR' },
-            }));
+        : readPages<PendingQrRow>((from, to) => supabase
+            .from('worker_registrations')
+            .select('id, ktx, day, ghi_chu', { count: 'exact' })
+            .eq('status', 'pending').order('id').range(from, to),
+            100000, row => row.id)
+            .then(data => ({ data, error: null }))
+            .catch(() => ({ data: null, error: {message:"Lỗi tải phiếu QR"} }));
 
       const [ticketRes, qrRes] = await Promise.all([ticketPromise, qrPromise]);
-
-      const failed = [ticketRes.tableMissing && 'bảo trì',qrRes.error && 'phiếu QR'].filter(Boolean);
-      setSyncWarning(failed.length ? 'Chưa xác minh được ' + failed.join(' và ') + '. Số liệu có thể thiếu hoặc đã cũ.' : '');
-      if (!failed.length) setVerifiedAt(new Date().toLocaleTimeString('vi-VN'));
+      reportSync('bảo trì', !!ticketRes.tableMissing);
+      reportSync('phiếu QR', !!qrRes.error);
+      if (!ticketRes.tableMissing && !qrRes.error) setVerifiedAt(new Date().toLocaleTimeString('vi-VN'));
       // Enforce block scope for non-admin staff & technicians
       const accessibleTickets = ticketRes.tickets.filter(t => {
         if (isAdmin) return true;
@@ -318,7 +320,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
               duration: 7000,
               action: {
                 label: 'Xem ngay',
-                onClick: () => router.push('/facilities?tab=maintenance'),
+                onClick: () => router.push('/facilities?tab=maintenance&ticket=' + encodeURIComponent(latest.ticket_code)),
               },
             }
           );
@@ -340,13 +342,13 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     } finally {
       setLoading(false);
     }
-  }, [shouldRun, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, supabase, router]);
+  }, [shouldRun, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, supabase, router, reportSync]);
 
   const loadHandovers = useCallback(async () => {
     if (!shouldRun) return;
     try {
-      const res = await fetchShiftHandovers(30);
-      const pending = res.data.filter(l => l.status === 'pending_ack');
+      const pending = await fetchPendingHandovers();
+      reportSync('giao ca', false);
       if (isAdmin) {
         setRawPendingHandovers(pending);
       } else {
@@ -363,41 +365,38 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         setRawPendingHandovers(scoped);
       }
     } catch {
-      // non-blocking
+      reportSync('giao ca', true);
     }
-  }, [shouldRun, isAdmin, currentUser?.assignedBlocks]);
+  }, [shouldRun, isAdmin, currentUser?.assignedBlocks, reportSync]);
 
   const loadFacilities = useCallback(async (force = false) => {
     if (!shouldRun) return;
     try {
-      const facs = await fetchFacilitiesList(force);
+      const facs = await fetchFacilitiesList(force, true);
+      reportSync('phòng', false);
       setFacilitiesList(facs);
     } catch {
-      // non-blocking
+      reportSync('phòng', true);
     }
-  }, [shouldRun]);
+  }, [shouldRun, reportSync]);
 
+  const departureRequest = useRef(0);
   const loadDeparted = useCallback(async () => {
+    const request = ++departureRequest.current;
     if (!shouldRun || isTechnician) {
       setRawActiveDeparted([]);
       return;
     }
     try {
-      const departedList = await loadDepartedLite();
-      const activeDeparted = departedList.filter(r => {
-        if (r.restoredAt || calcRemainingRetentionDays(r.departedAt || r.departedDate) <= 0) {
-          return false;
-        }
-        if (!isAdmin && r.day) {
-          return canWriteBlock(r.day, r.ktx || '');
-        }
-        return true;
-      });
-      setRawActiveDeparted(activeDeparted);
+      const rows = await fetchAllDepartedWorkers(workers, 'count');
+      if (request !== departureRequest.current) return;
+      setRawActiveDeparted(rows.map(({id,ktx,day,departedAt,departedDate,source,reviewed}) =>
+        ({id,ktx,day,departedAt,departedDate,needsReview:source === 'stay_history' && !reviewed})));
+      reportSync('điều chuyển', false);
     } catch {
-      // non-blocking
+      if (request === departureRequest.current) reportSync('điều chuyển', true);
     }
-  }, [shouldRun, isTechnician, isAdmin, canWriteBlock]);
+  }, [shouldRun, isTechnician, workers, reportSync]);
 
   const loadDisciplines = useCallback(async () => {
     if (!shouldRun || isTechnician) {
@@ -410,6 +409,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         data: [] as DisciplineRecord[],
         tableMissing: true,
       }));
+      reportSync('kỷ luật', discRes.tableMissing);
       if (!discRes.tableMissing) {
         const accessibleDisc = discRes.data.filter(rec => {
           if (!isAdmin && rec.day && !canWriteBlock(rec.day, rec.ktx || '')) {
@@ -423,14 +423,11 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
           return Boolean(info?.isOverdue);
         });
         setRawOverdueDisciplines(overdue);
-      } else {
-        setRawAllDisciplines([]);
-        setRawOverdueDisciplines([]);
       }
     } catch {
-      // non-blocking
+      reportSync('kỷ luật', true);
     }
-  }, [shouldRun, isTechnician, isAdmin, canWriteBlock, policy.defenseDeadlineDays]);
+  }, [shouldRun, isTechnician, isAdmin, canWriteBlock, policy.defenseDeadlineDays, reportSync]);
 
   const refreshInflightRef = useRef<Promise<void> | null>(null);
   const lastRefreshAtRef = useRef<number>(0);
@@ -473,12 +470,21 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     loadFacilities,
   };
 
+  const lastWorkers = useRef(workers);
+  useEffect(() => {
+    if (lastWorkers.current === workers) return;
+    lastWorkers.current = workers;
+    const timer = setTimeout(() => void loadersRef.current.loadDeparted(), 400);
+    return () => clearTimeout(timer);
+  }, [workers]);
+
   // Reset on logout/public + visibility-aware realtime subscriptions
   useEffect(() => {
     if (!shouldRun) {
+      departureRequest.current++;
       setFacilitiesList([]);
       setVerifiedAt('');
-      setSyncWarning('');
+      setSyncIssues({});
       setRawActiveTickets([]);
       setRawPendingQrs([]);
       setRawPendingHandovers([]);
@@ -550,8 +556,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       facilitiesTimer = setTimeout(() => void loadersRef.current.loadFacilities(true), 700);
     };
 
+    let hiddenAt = 0;
     const handleVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); return; }
+      if (hiddenAt && Date.now() - hiddenAt > 60_000 && !isTechnician) {
+        dirtyWhileHidden.departed = false;
+        window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
+      }
+      hiddenAt = 0;
       if (dirtyWhileHidden.ticketsQr) {
         dirtyWhileHidden.ticketsQr = false;
         void loadersRef.current.loadTicketsAndQr();
@@ -585,7 +597,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       : subscribeTablesChanges(['worker_disciplines'], scheduleDisc);
     const unsubDeparted = isTechnician
       ? () => {}
-      : subscribeTablesChanges(['departed_workers'], scheduleDeparted);
+      : subscribeTablesChanges(syncV3 ? ['departed_workers','ktx_sync_revision'] : ['departed_workers'], scheduleDeparted);
 
     const onHandoverLocal = () => scheduleHandovers();
     const onDepartedLocal = () => scheduleDeparted();
@@ -666,12 +678,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   );
   const pendingHandoverCount = pendingHandovers.length;
 
+  const inDepartureScope = useCallback((r: DepartedWorkerLite) =>
+    visible(r.ktx) && matchesKtxScope(r.ktx, selectedKtxScope) &&
+    (isAdmin || !r.day || canWriteBlock(r.day, r.ktx)),
+    [visible, selectedKtxScope, isAdmin, canWriteBlock]);
+  const reviewDepartureCount = useMemo(() => rawActiveDeparted.filter(r => r.needsReview && inDepartureScope(r)).length, [rawActiveDeparted, inDepartureScope]);
   const departedCount = useMemo(
-    () =>
-      rawActiveDeparted.filter(
-        d => visible(d.ktx) && matchesKtxScope(d.ktx, selectedKtxScope)
-      ).length,
-    [rawActiveDeparted, selectedKtxScope, visible]
+    () => rawActiveDeparted.filter(inDepartureScope).length,
+    [rawActiveDeparted, inDepartureScope]
   );
 
   const overdueDisciplines = useMemo(
@@ -726,7 +740,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       pendingQrCount: pendingRegCount + pendingCheckoutCount,
       pendingMaintenanceCount: activeTickets.length,
       pendingHandoverCount,
-      departedCount,
+      inDepartureScope, refreshDepartures: loadDeparted,
+      departedCount, reviewDepartureCount,
       overdueDefenseCount,
       scopedWorkerCount: scopedTruth.activeWorkers.length,
       scopedUnbeddedCount: scopedTruth.unbeddedWorkers.length,
@@ -761,7 +776,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       pendingRegCount,
       pendingCheckoutCount,
       pendingHandoverCount,
-      departedCount,
+      inDepartureScope, loadDeparted,
+      departedCount, reviewDepartureCount,
       overdueDefenseCount,
       scopedTruth,
       pendingHandovers,
@@ -800,7 +816,7 @@ const FALLBACK_OPS: OperationsContextValue = {
   pendingQrCount: 0,
   pendingMaintenanceCount: 0,
   pendingHandoverCount: 0,
-  departedCount: 0,
+  departedCount: 0, reviewDepartureCount: 0, inDepartureScope: () => false, refreshDepartures: async () => {},
   overdueDefenseCount: 0,
   scopedWorkerCount: 0,
   scopedUnbeddedCount: 0,

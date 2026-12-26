@@ -50,3 +50,20 @@ export function uniqueCodes(rows: { maNV?: string | null }[]) {
   duplicates.forEach((key) => seen.delete(key));
   return seen;
 }
+
+// Avoid sending a burst of requests for every backup table at once.
+export async function mapLimited<T, R>(
+  items: readonly T[], task: (item: T) => Promise<R>, limit = 4,
+): Promise<R[]> {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Invalid concurrency');
+  const results = new Array<R>(items.length);
+  let next = 0;
+  async function run() {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await task(items[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return results;
+}

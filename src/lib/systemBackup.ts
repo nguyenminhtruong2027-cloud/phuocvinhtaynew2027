@@ -1,6 +1,6 @@
 'use client';
 
-import { readPages } from './verifiedPages';
+import { mapLimited, readPages } from './verifiedPages';
 import { createClient } from '@/lib/supabase/client';
 import { exportMultiSheetExcel, ExcelSheetInput } from '@/lib/exportExcel';
 import { invalidateDomainCaches } from '@/lib/clientCache';
@@ -165,8 +165,7 @@ export async function fetchFullSystemBackupSnapshot(
   const isScopedSingleKtx = Boolean(normalizedScope && normalizedScope.toLowerCase() !== 'all');
   const scopeLower = normalizedScope.toLowerCase();
 
-  const results = await Promise.all(
-    BACKUP_TABLES.map(async (cfg) => {
+  const results = await mapLimited(BACKUP_TABLES, async (cfg) => {
       const res = await fetchPagedTable(cfg.key, cfg.maxRows ?? 5000, cfg.orderBy, cfg.pk);
       if (isScopedSingleKtx && cfg.ktxColumn && res.rows.length > 0) {
         const col = cfg.ktxColumn;
@@ -176,8 +175,7 @@ export async function fetchFullSystemBackupSnapshot(
         return { cfg, res: { ...res, rows: filteredRows } };
       }
       return { cfg, res };
-    })
-  );
+  });
 
   const tables: Record<string, Record<string, unknown>[]> = {};
   const summaries: BackupTableSummary[] = [];
@@ -442,8 +440,7 @@ async function fetchLivePrimaryKeys(
 export async function diffBackupAgainstLive(
   snapshot: FullSystemBackupSnapshot
 ): Promise<TableDiffResult[]> {
-  const diffs = await Promise.all(
-    RESTORABLE_TABLES.map(async (meta): Promise<TableDiffResult> => {
+  const diffs = await mapLimited(RESTORABLE_TABLES, async (meta): Promise<TableDiffResult> => {
       const allRows = snapshot.tables[meta.key] || [];
       const live = await fetchLivePrimaryKeys(meta.key, meta.pk);
       if (!live.ok) {
@@ -483,8 +480,7 @@ export async function diffBackupAgainstLive(
         allRows,
         available: true,
       };
-    })
-  );
+  });
 
   return diffs;
 }

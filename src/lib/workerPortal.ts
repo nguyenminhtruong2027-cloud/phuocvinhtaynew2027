@@ -61,8 +61,15 @@ export interface TamTruSummary {
 export function loadSavedPortalCode(): string {
   if (typeof window === 'undefined') return '';
   try {
-    return (window.localStorage.getItem(PORTAL_SAVED_CODE_KEY) || '').trim();
+    const raw = window.localStorage.getItem(PORTAL_SAVED_CODE_KEY);
+    if (!raw) return '';
+    const saved = JSON.parse(raw);
+    if (typeof saved?.employee === 'string' && saved.expires > Date.now() &&
+        !/^\d{9}$|^\d{12}$/.test(saved.employee)) return saved.employee;
+    clearSavedPortalCode();
+    return '';
   } catch {
+    clearSavedPortalCode();
     return '';
   }
 }
@@ -71,8 +78,10 @@ export function savePortalCode(code: string): void {
   if (typeof window === 'undefined') return;
   try {
     const cleaned = code.trim();
-    if (cleaned) {
-      window.localStorage.setItem(PORTAL_SAVED_CODE_KEY, cleaned);
+    if (cleaned && !/^\d{9}$|^\d{12}$/.test(cleaned)) {
+      window.localStorage.setItem(PORTAL_SAVED_CODE_KEY, JSON.stringify({
+        employee: cleaned, expires: Date.now() + 24 * 60 * 60 * 1000,
+      }));
     } else {
       window.localStorage.removeItem(PORTAL_SAVED_CODE_KEY);
     }

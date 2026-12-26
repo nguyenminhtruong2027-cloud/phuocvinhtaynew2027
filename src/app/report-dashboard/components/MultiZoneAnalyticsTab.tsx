@@ -36,7 +36,7 @@ import { getAccessibleKtxNames, normKtxText } from '@/lib/blockScope';
 import { getKtxAccentToken, useKtxZones } from '@/lib/ktxZones';
 import { fetchRoomLocks, loadLocalRoomLocks, type RoomLockMap } from '@/lib/roomLocks';
 import {
-  buildMultiZoneAnalytics,
+  buildMultiZoneAnalytics, occupancyPrintCells,
   exportMultiZoneAnalyticsExcel,
   formatDailyPulseForZalo,
   type ZoneSummaryRow,
@@ -173,9 +173,39 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
     }
   };
 
+  const exportRows = focusedDetail ? [focusedDetail.summary] : zoneRows;
+  const exportTotals = focusedDetail ? {...focusedDetail.summary,zoneCount:1} : totals;
+  const printSummary = () => {
+    const view = window.open('', '_blank');
+    if(!view) { toast.error('Cho phép mở cửa sổ in để tiếp tục.'); return; }
+    view.opener = null;
+    const doc=view.document;
+    doc.title='Báo cáo lưu trú KTX';
+    const style=doc.createElement('style');
+    style.textContent='@page{size:A4 landscape;margin:15mm}body{font:14px Arial;color:#11332f}table{width:100%;border-collapse:collapse}td,th{border:1px solid #b8cfcb;padding:9px;text-align:right}td:first-child,th:first-child{text-align:left}th,tfoot{background:#eef6f4;font-weight:bold}tr{break-inside:avoid}';
+    doc.head.append(style);
+    const title=doc.createElement('h1');
+    title.textContent=focusedDetail ? focusedDetail.summary.ktxName : 'Tổng hợp các khu được phép xem';
+    const stamp=doc.createElement('p');
+    stamp.textContent='Báo cáo lưu trú · '+new Date().toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'});
+    const table=doc.createElement('table');
+    const header=table.createTHead().insertRow();
+    for(const name of ['Khu','Phòng ở','Sức chứa','Đang ở','Trống','Lấp đầy','Đã tạm trú','Quá hạn']){
+      const th=doc.createElement('th'); th.textContent=name; header.append(th);
+    }
+    const body=table.createTBody();
+    const add=(line:HTMLTableRowElement,name:string,r:typeof totals | typeof zoneRows[number])=>{
+      for(const value of occupancyPrintCells(name,r))
+        line.insertCell().textContent=String(value);
+    };
+    exportRows.forEach(r=>add(body.insertRow(),r.ktxName,r));
+    if(exportRows.length>1) add(table.createTFoot().insertRow(),'Tổng',exportTotals);
+    doc.body.append(title,stamp,table);
+    view.focus();view.print();
+  };
   const handleExportExcel = () => {
-    const ok = exportMultiZoneAnalyticsExcel(totals, zoneRows, detailsByKey);
-    if (ok) toast.success('Đã xuất file Excel thống kê Toàn khu & Từng khu.');
+    const ok = exportMultiZoneAnalyticsExcel(exportTotals, exportRows, detailsByKey);
+    if (ok) toast.success('Đã xuất Excel theo phạm vi đang xem.');
     else toast.error('Không thể xuất file Excel. Vui lòng thử lại.');
   };
 
@@ -219,9 +249,11 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={!exportRows.length} className="rounded-xl bg-act border border-bdr2 text-xs font-semibold px-3 py-2" onClick={printSummary}>In A4</button>
           <button
             type="button"
+            disabled={!exportRows.length}
             onClick={handleCopyZalo}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-act border border-bdr2 text-xs font-semibold text-tx hover:bg-canvas transition-colors cursor-pointer"
           >
@@ -230,11 +262,11 @@ export default function MultiZoneAnalyticsTab({ initialZoneParam }: { initialZon
           </button>
           <button
             type="button"
-            onClick={handleExportExcel}
+            disabled={!exportRows.length} onClick={handleExportExcel}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-pri text-primary-foreground text-xs font-bold hover:opacity-95 transition-opacity cursor-pointer"
           >
             <FileSpreadsheet size={14} />
-            <span>Xuất Excel đa khu</span>
+            <span>{focusedDetail ? 'Excel khu này' : 'Xuất Excel đa khu'}</span>
           </button>
         </div>
       </div>

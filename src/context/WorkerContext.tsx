@@ -17,7 +17,7 @@ import {
   syncBedForWorkerSave,
 } from '@/lib/bedSync';
 import { useAuth } from '@/context/AuthContext';
-import { isCoreRealtimeConnected, onRealtimeReconnect, subscribeTableChanges } from '@/lib/realtimeHub';
+import { onRealtimeReconnect, subscribeTableChanges } from '@/lib/realtimeHub';
 import { isMissingColumnError } from '@/lib/cccdHelpers';
 import {
   CACHE_KEYS,
@@ -28,6 +28,8 @@ import {
   setCachedData,
 } from '@/lib/clientCache';
 import { setKnownWorkersForStructure } from '@/lib/ktxStructure';
+import { syncV3, invalidateDepartedCache, DEPARTED_WORKERS_UPDATED_EVENT, type DepartureReason } from '@/lib/departedWorkers';
+type ExitInfo = {reason: DepartureReason; departedDate:string; note?:string; versions:Map<string,string|undefined>};
 import { deleteWorkersAtomic, saveWorkerAtomic } from '@/lib/databaseUpgrade';
 import {
   embedAddress2025InNote,
@@ -230,7 +232,7 @@ interface WorkerContextValue {
   addWorker: (worker: Worker) => Promise<void>;
   updateWorker: (worker: Worker) => Promise<void>;
   deleteWorker: (id: string) => Promise<void>;
-  deleteWorkers: (ids: string[]) => Promise<void>;
+  deleteWorkers: (ids: string[], exit?: ExitInfo) => Promise<void>;
   deleteAllWorkers: () => Promise<void>;
   importWorkers: (rows: Worker[]) => Promise<void>;
   updateTamTruStatus: (id: string, status: 'registered' | 'unregistered') => Promise<void>;
@@ -815,6 +817,16 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       flushTimer = setTimeout(flushRealtimeQueue, delayMs);
     };
 
+    let revisionTimer: ReturnType<typeof setTimeout>;
+    const stopRevision = syncV3 ? subscribeTableChanges('ktx_sync_revision', () => {
+      clearTimeout(revisionTimer);
+      invalidateDepartedCache();
+      if(document.visibilityState === 'hidden'){ deferredOverflowWhileHidden=true; return; }
+      revisionTimer=setTimeout(async()=>{
+        window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
+        if(!await fetchWorkersDelta()) await fetchWorkers(true);
+      },500);
+    }) : undefined;
     const unsubscribeWorkers = subscribeTableChanges('workers', (payload) => {
       if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
         const w = dbRowToWorker((payload.new || {}) as Record<string, unknown>);
@@ -834,8 +846,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
-      // When Realtime is connected, live patches already arrive immediately; only delta-sync after 5+ min away or hidden overflow
-      const staleThresholdMs = isCoreRealtimeConnected() ? 5 * 60_000 : 60_000;
+      // A connected channel does not guarantee workers is published.
+      const staleThresholdMs = 60_000;
       if (deferredOverflowWhileHidden || Date.now() - lastFetchedAtRef.current > staleThresholdMs) {
         deferredOverflowWhileHidden = false;
         pendingUpserts.clear();
@@ -906,6 +918,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('ktx_workers_deleted', handleExternalDeleted);
       unsubscribeCrossTab();
       unsubscribeReconnect();
+      clearTimeout(revisionTimer); stopRevision?.();
       unsubscribeWorkers();
     };
   }, [shouldLoadWorkers, fetchWorkers, fetchWorkersDelta, isRecentlyDeleted, markWorkersDeleted, persistWorkersSnapshot, trackMaxUpdatedAt]);
@@ -1230,13 +1243,30 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     invalidateWorkersDownstream();
   }, [supabase, markWorkersDeleted, persistWorkersSnapshot, invalidateWorkersDownstream]);
 
-  const deleteWorkers=useCallback(async(ids:string[])=>{
+  const deleteWorkers=useCallback(async(ids:string[],exit?:ExitInfo)=>{
     if(!ids.length)return
     const selected=new Set(ids)
     const targets=workersRef.current.filter(w=>selected.has(w.id))
     if(!selected.size||selected.size!==ids.length||targets.length!==ids.length||
        targets.some(w=>!isAdmin&&!canWriteBlock(w.day,w.ktx)))throw new Error('Danh sách hoặc quyền đã thay đổi. Vui lòng chọn lại.')
     const actor=currentUser?.name||currentUser?.email||'Admin'
+    if (exit) {
+      if (!syncV3 || targets.some(w=>!exit.versions.get(w.id) || exit.versions.get(w.id)!==w.updatedAt))
+        throw new Error('Cần tải lại phiên bản hồ sơ trước khi chuyển ra.');
+      const {data,error}=await supabase.rpc('ktx_depart_atomic',{
+        p_rows:targets.map(w=>({id:w.id,stamp:w.updatedAt})),
+        p_day:exit.departedDate,p_reason:exit.reason,p_note:exit.note || ''
+      });
+      if(error || data?.ok !== true || data.deleted_count!==ids.length) {
+        await fetchWorkers(true).catch(()=>{});
+        throw new Error(error?.message || 'Hãy kiểm tra lại trạng thái chuyển ra.');
+      }
+      invalidateDepartedCache();
+      preserveDeletedWorkerEntries(targets);
+      markWorkersDeleted(ids);
+      window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
+      return;
+    }
     const result=await deleteWorkersAtomic(ids,actor)
     if(!result.ok){
       if(!result.rpcMissing)await fetchWorkers(true).catch(()=>{})
@@ -1244,7 +1274,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     }
     preserveDeletedWorkerEntries(targets)
     markWorkersDeleted(ids)
-  },[isAdmin,canWriteBlock,currentUser,fetchWorkers,markWorkersDeleted])
+  },[isAdmin,canWriteBlock,currentUser,fetchWorkers,markWorkersDeleted,supabase])
   const deleteWorker=useCallback((id:string)=>deleteWorkers([id]),[deleteWorkers])
   const deleteAllWorkers=useCallback(async()=>{
     if(!isAdmin)throw new Error('Chỉ quản trị viên được thực hiện.')

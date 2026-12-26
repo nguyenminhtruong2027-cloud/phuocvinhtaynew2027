@@ -401,6 +401,9 @@ export default function WorkerPortalPage() {
   const [showScanner, setShowScanner] = useState(false);
   const [showQrZoom, setShowQrZoom] = useState(false);
 
+  const remember = useRef(false);
+  const [remembered, setRemembered] = useState(false);
+  const lookupVersion = useRef(0);
   const runLookup = useCallback(async (rawCode: string, opts?: { isRefresh?: boolean; silentNotFound?: boolean }) => {
     const clean = rawCode.trim();
     if (clean.length < 2) {
@@ -409,11 +412,13 @@ export default function WorkerPortalPage() {
     }
 
     setLookupError('');
+    const version = ++lookupVersion.current;
     if (opts?.isRefresh) setRefreshing(true);
     else setLoading(true);
 
     try {
       const result = await fetchWorkerPortalProfile(clean);
+      if (version !== lookupVersion.current) return;
       if (!result.found) {
         if (!opts?.silentNotFound) {
           setLookupError(
@@ -427,15 +432,21 @@ export default function WorkerPortalPage() {
       }
 
       const rememberedKey = result.resident?.ma_nv || clean;
-      savePortalCode(rememberedKey);
+      if (!opts?.isRefresh && !opts?.silentNotFound) {
+        savePortalCode(remember.current ? result.resident?.ma_nv || '' : '');
+      }
+      setRemembered(loadSavedPortalCode() === rememberedKey);
       setActiveCode(rememberedKey);
       setCodeInput(rememberedKey);
       setProfile(result);
     } catch {
+      if (version !== lookupVersion.current) return;
       setLookupError('Không thể kết nối máy chủ lúc này. Vui lòng thử lại sau ít giây.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (version === lookupVersion.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -459,6 +470,10 @@ export default function WorkerPortalPage() {
       }
       if (qDay) setPosterDay(qDay);
 
+      if (qCode) {
+        params.delete('code');
+        window.history.replaceState(window.history.state, '', window.location.pathname + (params.size ? '?' + params : ''));
+      }
       const initialCode = qCode || loadSavedPortalCode();
       if (initialCode) {
         setCodeInput(initialCode);
@@ -474,13 +489,39 @@ export default function WorkerPortalPage() {
     void runLookup(codeInput);
   };
 
-  const handleSwitchWorker = () => {
+  const handleSwitchWorker = useCallback(() => {
+    lookupVersion.current++;
+    remember.current = false;
+    setRemembered(false);
+    setShowQrZoom(false);
+    setShowScanner(false);
+    setLoading(false);
+    setRefreshing(false);
     clearSavedPortalCode();
     setProfile(null);
     setActiveCode('');
     setCodeInput('');
     setLookupError('');
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!profile && !codeInput) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!remembered || !activeCode || loadSavedPortalCode() !== activeCode) handleSwitchWorker();
+        else reset();
+      }, 120000);
+    };
+    reset();
+    const events = ['pointerdown', 'keydown', 'scroll'];
+    events.forEach(event => window.addEventListener(event, reset));
+    return () => {
+      clearTimeout(timer);
+      events.forEach(event => window.removeEventListener(event, reset));
+    };
+  }, [profile, codeInput, handleSwitchWorker, remembered, activeCode]);
 
   const handleCccdDetected = useCallback(
     (cccd: string) => {
@@ -634,7 +675,7 @@ export default function WorkerPortalPage() {
                   Tra cứu hồ sơ lưu trú của bạn
                 </h2>
                 <p className="text-sm text-mu leading-relaxed">
-                  Nhập số CCCD hoặc Mã nhân viên một lần duy nhất. Điện thoại sẽ tự ghi nhớ để lần sau bạn mở thẳng Thẻ Cư Trú và bấm Điểm danh, Báo hỏng, Check-out chỉ với 1 chạm.
+                  Nhập số CCCD hoặc mã nhân viên. Trên máy dùng chung, phiên tra cứu tự đóng sau 2 phút không thao tác.
                 </p>
               </div>
 
@@ -665,6 +706,10 @@ export default function WorkerPortalPage() {
                   </div>
                 </div>
 
+                <label className="flex items-center gap-2 text-sm text-tx">
+                  <input type="checkbox" onChange={e => { remember.current = e.target.checked; }} />
+                  Ghi nhớ mã nhân viên 24 giờ trên máy cá nhân
+                </label>
                 {lookupError && (
                   <div className="p-3.5 rounded-xl bg-dgrbg border border-dgr/30 flex items-start gap-2.5 text-xs text-dgr leading-relaxed">
                     <AlertTriangle size={16} className="shrink-0 mt-0.5" />
@@ -1150,7 +1195,7 @@ export default function WorkerPortalPage() {
 
               {/* Device switch footer note */}
               <div className="px-1 flex items-center justify-between gap-2 text-xs text-mu">
-                <span>Đã lưu nhớ trên điện thoại này</span>
+                <span>{remembered ? 'Đã ghi nhớ mã nhân viên' : 'Phiên dùng chung · Tự đóng sau 2 phút'}</span>
                 <button
                   type="button"
                   onClick={handleSwitchWorker}

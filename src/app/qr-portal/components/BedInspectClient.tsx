@@ -161,7 +161,8 @@ export default function BedInspectClient() {
   const [quickSearch, setQuickSearch] = useState('');
   const [pasteQrCode, setPasteQrCode] = useState('');
   const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin')
-  const [handoverId,setHandoverId]=useState('')
+  const [immediateReleaseId,setImmediateReleaseId]=useState('')
+  useEffect(() => setImmediateReleaseId(''), [bed?.id]);
   const [scanId,setScanId]=useState('')
   const [showCameraScanner, setShowCameraScanner] = useState(false);
 
@@ -756,9 +757,9 @@ export default function BedInspectClient() {
       const targetMaNv=worker.maNV
       if(!(await confirmDialog({title:'Xác nhận trả giường',message:'Trả giường và xóa hồ sơ đang ở của '+targetName+' ('+targetMaNv+') tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+'? Nếu cần lưu hồ sơ nghỉ việc, hãy dùng Điều chuyển · Nghỉ việc.',confirmLabel:'Trả giường',tone:'danger'})))return
       const actor=currentUser?.name||currentUser?.email||'Admin'
-      const handover=handoverId===bed.id
+      const handover=immediateReleaseId!==bed.id
       const verifiedDeletedIds=await confirmedCheckout(supabase,bed,worker,handover)
-      setHandoverId('')
+      setImmediateReleaseId('')
       window.dispatchEvent(new Event('stay_refresh'))
       setScanId('')
       preserveDeletedWorkerEntries([worker])
@@ -787,7 +788,7 @@ export default function BedInspectClient() {
     } finally {
       setBusy(false);
     }
-  }, [bed, canWriteBed, worker, supabase, currentUser, addLog, loadBedData, loadDirectoryBeds,scanId,handoverId]);
+  }, [bed, canWriteBed, worker, supabase, currentUser, addLog, loadBedData, loadDirectoryBeds,scanId,immediateReleaseId]);
 
   const requestCheckout = useCallback(async () => {
     if (!bed) return;
@@ -1441,7 +1442,7 @@ export default function BedInspectClient() {
                           <span>Báo hỏng / Bảo trì</span>
                         </button>
                         <div className="pt-2 border-t border-bdr space-y-2">
-                          <HandoverOption active={bed.id===handoverId} change={on=>setHandoverId(on?bed.id:'')}/>
+                          <HandoverOption active={bed.id!==immediateReleaseId} change={on=>setImmediateReleaseId(on?'':bed.id)}/>
                           <button
                             type="button"
                             disabled={busy}

@@ -1,4 +1,5 @@
 'use client';
+import { matchesKtxScope } from '@/lib/operationalTruth';
 
 import {movementScope, liveHubOrAll} from '@/lib/hubPolicy';
 import {useHubFilter} from '@/lib/useHubView';
@@ -152,7 +153,7 @@ export default function ReportDashboard() {
  const workers=useMemo(()=>sourceWorkers.filter(w=>visible(w.ktx)),[sourceWorkers,visible]);
   const { selectedKtxScope, policy } = useOperations();
   const overdueDays = policy.tamTruOverdueDays;
-  const [activeTab, setActiveTab] = useState<ActiveTab>('toan-khu');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('tong-quan');
   const [initialZoneParam, setInitialZoneParam] = useState<string | null>(null);
 
   // ── Tổng quan filters ──
@@ -285,7 +286,7 @@ export default function ReportDashboard() {
   const [tamTruModalOpen, setTamTruModalOpen] = useState(false);
   const [supportRows, setSupportRows] = useState<{ beds: {ktx: string | null}[], qr: {ktx: string | null, ghi_chu: string | null}[] }>({beds: [], qr: []});
   const supportCounts = useMemo(() => {
-    const matches = (r: {ktx: string | null}) => visible(r.ktx) && (!r.ktx || filters.ktx === 'all' || r.ktx.trim() === filters.ktx);
+    const matches = (r: {ktx: string | null}) => visible(r.ktx) && (!r.ktx || matchesKtxScope(r.ktx, filters.ktx));
     const pending = supportRows.qr.filter(matches);
     const pendingCheckouts = pending.filter(r => r.ghi_chu?.startsWith('[CHECKOUT]')).length;
     return { maintenanceBeds: supportRows.beds.filter(matches).length, pendingCheckouts, pendingRegistrations: pending.length - pendingCheckouts };
@@ -377,7 +378,7 @@ export default function ReportDashboard() {
   const flBuildings = useMemo(() => {
     const base = !flFilter.ktx
       ? allBuildings
-      : getUniqueBuildings(workers.filter(w => (w.ktx ?? '').trim() === flFilter.ktx.trim()));
+      : getUniqueBuildings(workers.filter(w => matchesKtxScope(w.ktx,flFilter.ktx)));
     const merged = new Set([...base, ...flAvailableDays]);
     return Array.from(merged).filter(Boolean);
   }, [workers, flFilter.ktx, allBuildings, flAvailableDays]);
@@ -1240,13 +1241,17 @@ export default function ReportDashboard() {
           value={activeTab}
           onChange={handleTabChange}
           tabs={[
-            { id: 'toan-khu', label: 'Toàn khu & Từng khu', icon: Building2 },
-            { id: 'tong-quan', label: 'Phân tích lọc sâu', icon: BarChart2 },
+            { id: 'toan-khu', label: 'So sánh đa khu', icon: Building2 },
+            { id: 'tong-quan', label: 'Theo khu đã chọn', icon: BarChart2 },
             { id: 'bien-dong', label: 'Biến động vào / ra', icon: ArrowRightLeft },
           ]}
         />
 
         {/* ══════════════════════════════════════════════════════════════════════ */}
+        <p className="text-xs text-mu" role="status">
+          {activeTab === 'toan-khu' ? 'Excel, A4 và Zalo dùng khu đang xem chi tiết hoặc tất cả khu trong bảng so sánh.' :
+            'Phạm vi báo cáo · ' + ((activeTab === 'bien-dong' ? (flFilter.ktx || 'all') : filters.ktx) === 'all' ? 'Tất cả khu được phép xem' : (activeTab === 'bien-dong' ? (flFilter.ktx || 'all') : filters.ktx))}
+        </p>
         {/* TAB 0: TOÀN KHU & TỪNG KHU                                            */}
         {/* ══════════════════════════════════════════════════════════════════════ */}
         {activeTab === 'toan-khu' && (

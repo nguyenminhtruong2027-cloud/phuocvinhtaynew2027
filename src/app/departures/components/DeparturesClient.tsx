@@ -1,7 +1,9 @@
 'use client';
+import { createClient } from '@/lib/supabase/client';
+import { syncV3 } from '@/lib/departedWorkers';
 
 import { returnIssue,type ReturnMode } from '@/lib/returnPlan';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   Check,
@@ -36,13 +38,22 @@ import {
   type DepartureReason,
 } from '@/lib/departedWorkers';
 
-type ReasonFilter = 'all' | DepartureReason;
+type ReasonFilter = 'all' | 'deleted' | 'review' | DepartureReason;
+function category(r: DepartedWorkerRecord) {
+  if (r.source === 'deletion_log') return 'deleted' as const;
+  return r.source === 'stay_history' && !r.reviewed ? 'review' as const : r.reason;
+}
+function displayReason(r: DepartedWorkerRecord) {
+  return r.source !== 'departed_store' && !r.reviewed
+    ? { label: r.source === 'deletion_log' ? 'Cần đối chiếu · Đã xóa' : 'Cần đối chiếu · Lịch sử', tone: 'neutral' }
+    : DEPARTURE_REASON_META[r.reason];
+}
 
 export default function DeparturesClient() {
   const { workers: activeWorkers, addWorker, refreshWorkers } = useWorkers();
-  const { currentUser, isAdmin, canWriteBlock } = useAuth();
+  const { currentUser, isAdmin } = useAuth();
   const { addLog } = useAudit();
-  const { selectedKtxScope } = useOperations();
+  const { inDepartureScope, refreshDepartures } = useOperations();
 
   const [records, setRecords] = useState<DepartedWorkerRecord[]>([]);
   const [blacklist, setBlacklist] = useState<BlacklistRecord[]>([]);
@@ -52,6 +63,9 @@ export default function DeparturesClient() {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [reasonFilter, setReasonFilter] = useState<ReasonFilter>('all');
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('reason') === 'review') setReasonFilter('review');
+  }, []);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
@@ -68,22 +82,28 @@ export default function DeparturesClient() {
     matches: Array<{ record: DepartedWorkerRecord; reason: string }>;
   } | null>(null);
 
+  const requestId = useRef(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const loadData = useCallback(
     async (silent = false) => {
+      const request = ++requestId.current;
       if (silent) setRefreshing(true);
       else setLoading(true);
       try {
         const [depList, blRes] = await Promise.all([
-          fetchAllDepartedWorkers(activeWorkers),
+          fetchAllDepartedWorkers(activeWorkers, silent ? 'refresh' : 'full'),
           fetchBlacklist().catch(() => ({ data: [] as BlacklistRecord[] })),
         ]);
+        if (request !== requestId.current) return;
+        setLoadFailed(false);
         setRecords(depList);
         setBlacklist(blRes.data || []);
       } catch (err) {
+        if (request !== requestId.current) return;
+        setLoadFailed(true);
         toast.error(`Không thể tải danh sách chuyển ra: ${err instanceof Error ? err.message : 'Lỗi kết nối'}`);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (request === requestId.current) { setLoading(false); setRefreshing(false); }
       }
     },
     [activeWorkers]
@@ -94,45 +114,47 @@ export default function DeparturesClient() {
   }, [loadData]);
 
   useEffect(() => {
-    const onUpdated = () => void loadData(true);
+    let timer: ReturnType<typeof setTimeout>;
+    const onUpdated = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void loadData(true), 300);
+    };
     window.addEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
-    return () => window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated);
+    return () => { clearTimeout(timer); window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onUpdated); };
   }, [loadData]);
 
-  const scopedRecords = useMemo(() => {
-    return records.filter(r => {
-      if (
-        selectedKtxScope !== 'all' &&
-        (r.ktx || '').trim().toLowerCase() !== selectedKtxScope.trim().toLowerCase()
-      ) {
-        return false;
-      }
-      if (isAdmin) return true;
-      return !r.day || canWriteBlock(r.day, r.ktx);
-    });
-  }, [records, selectedKtxScope, isAdmin, canWriteBlock]);
-
+  const [reviewSaving,setReviewSaving] = useState(false);
+  const reviewAction = (record: DepartedWorkerRecord) => {
+    const stayId=record.stayHistoryIds?.[0];
+    if (!syncV3 || !isAdmin || !stayId || category(record)!=='review') return null;
+    return <select aria-label="Xác nhận lý do rời KTX" value="" disabled={reviewSaving}
+      className="mt-1 block max-w-full bg-surf text-xs rounded border border-bdr p-1"
+      onClick={e=>e.stopPropagation()} onChange={async e=>{
+        const reason=e.target.value as DepartureReason;
+        if (!reason || !window.confirm('Xác nhận '+DEPARTURE_REASON_META[reason].label+' cho '+record.hoVaTen+' ngày '+record.departedDate+'? Thao tác này ghi vào lịch sử.')) return;
+        setReviewSaving(true);
+        try {
+          const {error}=await createClient().from('ktx_departure_review').insert({stay_id:stayId,reason});
+          if(error)throw error;
+          toast.success('Đã ghi nhận lý do.');
+        } catch { toast.error('Không thể ghi nhận. Hãy kiểm tra quyền và tình trạng hồ sơ.'); }
+        finally {setReviewSaving(false);void loadData(true);void refreshDepartures();}
+      }}>
+      <option value="">Xác nhận lý do…</option>
+      {Object.entries(DEPARTURE_REASON_META).map(([key,m])=><option key={key} value={key}>{m.label}</option>)}
+    </select>;
+  };
+  const scopedRecords = useMemo(() => records.filter(inDepartureScope), [records, inDepartureScope]);
   const stats = useMemo(() => {
-    let dieuChuyen = 0;
-    let nghiViec = 0;
-    let raNgoaiO = 0;
-    for (const r of scopedRecords) {
-      if (r.reason === 'dieu_chuyen') dieuChuyen++;
-      else if (r.reason === 'ra_ngoai_o') raNgoaiO++;
-      else nghiViec++;
-    }
-    return {
-      total: scopedRecords.length,
-      dieuChuyen,
-      nghiViec,
-      raNgoaiO,
-    };
+    const counts = { total: 0, deleted: 0, dieu_chuyen: 0, nghi_viec: 0, ra_ngoai_o: 0, khac: 0, review: 0 };
+    for (const r of scopedRecords) { counts[category(r)]++; if (category(r) !== 'deleted') counts.total++; }
+    return counts;
   }, [scopedRecords]);
 
   const filteredRecords = useMemo(() => {
     const kw = removeAccents(deferredSearch.trim()).toLowerCase();
     return scopedRecords.filter(r => {
-      if (reasonFilter !== 'all' && r.reason !== reasonFilter) return false;
+      if (reasonFilter === 'all' ? category(r) === 'deleted' : category(r) !== reasonFilter) return false;
       const d = (r.departedDate || '').slice(0, 10);
       if (dateFrom && d && d < dateFrom) return false;
       if (dateTo && d && d > dateTo) return false;
@@ -199,7 +221,7 @@ export default function DeparturesClient() {
             workerPayload.ghiChu=[rec.note,returnMode==='new'?'[Tiếp nhận lại '+entryDate+']':'[Sửa thao tác rời KTX '+getVNDateString()+']'].filter(Boolean).join(' ');
             await addWorker(workerPayload);
             restoredRecordIds.push(rec.id);
-            const reasonLabel = DEPARTURE_REASON_META[rec.reason]?.label || 'Rời KTX';
+            const reasonLabel = displayReason(rec).label || 'Rời KTX';
             addLog(
               `${actorName} (${currentUser?.email || 'system'})`,
               'CREATE',
@@ -274,7 +296,7 @@ export default function DeparturesClient() {
       'Đơn vị': r.donVi || '—',
       CCCD: r.cccd || '—',
       'Số điện thoại': r.soDienThoai || '—',
-      'Lý do': DEPARTURE_REASON_META[r.reason]?.label || 'Nghỉ việc',
+      'Lý do': displayReason(r).label,
       'Ngày chuyển ra': formatDateDDMMYYYY(r.departedDate),
       'Còn lưu': `${calcRemainingRetentionDays(r.departedAt || r.departedDate)} ngày`,
       'Ghi chú': r.note || '',
@@ -308,13 +330,13 @@ export default function DeparturesClient() {
               Điều chuyển · Nghỉ việc
             </h1>
             <p className="text-xs sm:text-sm text-mu mt-0.5">
-              Danh sách theo dõi công nhân đã điều chuyển, nghỉ việc hoặc chuyển ra ngoài ở (lưu {DEPARTURE_RETENTION_DAYS} ngày để khôi phục nhanh). Khôi phục dùng lại hồ sơ cũ. Nếu công nhân quay lại, kiểm tra ngày vào và vị trí mới trước khi tiếp nhận.
+              Hồ sơ trong {DEPARTURE_RETENTION_DAYS} ngày. Lịch sử chưa rõ lý do được tách riêng. Hồ sơ chỉ có nhật ký xóa không tính vào tổng rời KTX.
             </p>
           </div>
         </div>
         <button
           type="button"
-          onClick={() => void loadData(true)}
+          onClick={() => { void refreshWorkers(); void refreshDepartures(); void loadData(true); }}
           disabled={refreshing}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surf hover:bg-act border border-bdr2 text-xs font-semibold text-tx transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
         >
@@ -323,13 +345,16 @@ export default function DeparturesClient() {
         </button>
       </div>
 
-      {/* 4 KPI Stat Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {loadFailed && <p role="alert" className="text-dgr">Chưa xác minh được dữ liệu. Bấm Làm mới để thử lại.</p>}
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         {[
-          { key: 'all' as ReasonFilter, label: 'Tổng đã chuyển ra', value: stats.total, accent: 'text-tx' },
-          { key: 'dieu_chuyen' as ReasonFilter, label: 'Điều chuyển', value: stats.dieuChuyen, accent: 'text-lnk' },
-          { key: 'nghi_viec' as ReasonFilter, label: 'Nghỉ việc', value: stats.nghiViec, accent: 'text-wn' },
-          { key: 'ra_ngoai_o' as ReasonFilter, label: 'Chuyển ra ngoài ở', value: stats.raNgoaiO, accent: 'text-mu' },
+          { key: 'all' as ReasonFilter, label: 'Hồ sơ rời KTX', value: stats.total, accent: 'text-tx' },
+          { key: 'dieu_chuyen' as ReasonFilter, label: 'Điều chuyển', value: stats.dieu_chuyen, accent: 'text-lnk' },
+          { key: 'nghi_viec' as ReasonFilter, label: 'Nghỉ việc', value: stats.nghi_viec, accent: 'text-wn' },
+          { key: 'ra_ngoai_o' as ReasonFilter, label: 'Chuyển ra ngoài ở', value: stats.ra_ngoai_o, accent: 'text-mu' },
+          { key: 'review' as ReasonFilter, label: 'Cần đối chiếu', value: stats.review, accent: 'text-wn' },
+          { key: 'deleted' as ReasonFilter, label: 'Chỉ có nhật ký xóa', value: stats.deleted, accent: 'text-mu' },
+          ...(stats.khac ? [{ key: 'khac' as ReasonFilter, label: 'Khác', value: stats.khac, accent: 'text-mu' }] : []),
         ].map(card => {
           const active = reasonFilter === card.key;
           return (
@@ -345,7 +370,7 @@ export default function DeparturesClient() {
             >
               <p className="text-xs font-semibold text-mu">{card.label}</p>
               <p className={`text-2xl sm:text-3xl font-extrabold mt-1 font-mono font-tabular ${card.accent}`}>
-                {card.value.toLocaleString('vi-VN')}
+                {loading || loadFailed ? "—" : card.value.toLocaleString("vi-VN")}
               </p>
             </button>
           );
@@ -395,6 +420,9 @@ export default function DeparturesClient() {
               className="px-3 py-2 rounded-xl bg-bg border border-bdr2 text-xs sm:text-sm text-tx focus:outline-none focus:border-pri"
             >
               <option value="all">Tất cả lý do</option>
+              <option value="deleted">Chỉ có nhật ký xóa</option>
+              <option value="review">Cần đối chiếu</option>
+              <option value="khac">Khác</option>
               <option value="nghi_viec">Nghỉ việc</option>
               <option value="dieu_chuyen">Điều chuyển</option>
               <option value="ra_ngoai_o">Chuyển ra ngoài ở</option>
@@ -422,7 +450,7 @@ export default function DeparturesClient() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={selectedTargets.length === 0 || bulkRestoring}
+                disabled={loadFailed || loading || refreshing || selectedTargets.length === 0 || bulkRestoring}
                 onClick={() => startReview(selectedTargets)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:pointer-events-none text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -435,7 +463,7 @@ export default function DeparturesClient() {
               <button
                 type="button"
                 onClick={handleExportExcel}
-                disabled={filteredRecords.length === 0}
+                disabled={loadFailed || loading || filteredRecords.length === 0}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-bg hover:bg-act border border-bdr2 disabled:opacity-45 text-xs font-semibold text-tx transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download size={14} className="text-ic" />
@@ -448,7 +476,7 @@ export default function DeparturesClient() {
                 {filteredRecords.length.toLocaleString('vi-VN')}
               </span>
               {' / '}
-              {scopedRecords.length.toLocaleString('vi-VN')} người
+              {(reasonFilter === 'deleted' ? stats.deleted : stats.total).toLocaleString('vi-VN')} người
               <span className="mx-1.5" aria-hidden="true">·</span>
               đã chọn{' '}
               <span className="font-semibold text-tx">{selectedTargets.length}</span>
@@ -457,7 +485,7 @@ export default function DeparturesClient() {
         </div>
 
         {/* Data Table */}
-        {loading ? (
+        {loadFailed ? null : loading ? (
           <div className="p-12 flex flex-col items-center justify-center gap-2.5 text-mu">
             <Loader2 size={24} className="animate-spin text-pri2" />
             <p className="text-xs font-medium">Đang tải danh sách chuyển ra...</p>
@@ -491,7 +519,7 @@ export default function DeparturesClient() {
                 const checked = selectedIds.has(rec.id);
                 const isRestoring = restoringIds.has(rec.id);
                 const remainDays = calcRemainingRetentionDays(rec.departedAt || rec.departedDate);
-                const meta = DEPARTURE_REASON_META[rec.reason] || DEPARTURE_REASON_META.nghi_viec;
+                const meta = displayReason(rec);
                 const reasonColor =
                   meta.tone === 'info'
                     ? 'text-lnk'
@@ -527,7 +555,7 @@ export default function DeparturesClient() {
                         </div>
                       </div>
                       <span className={`text-xs font-bold shrink-0 ${reasonColor}`}>
-                        {meta.label}
+                        {meta.label}{reviewAction(rec)}
                       </span>
                     </div>
 
@@ -605,7 +633,7 @@ export default function DeparturesClient() {
                     const checked = selectedIds.has(rec.id);
                     const isRestoring = restoringIds.has(rec.id);
                     const remainDays = calcRemainingRetentionDays(rec.departedAt || rec.departedDate);
-                    const meta = DEPARTURE_REASON_META[rec.reason] || DEPARTURE_REASON_META.nghi_viec;
+                    const meta = displayReason(rec);
                     const reasonColor =
                       meta.tone === 'info'
                         ? 'text-lnk'
@@ -656,7 +684,7 @@ export default function DeparturesClient() {
                           {rec.cccd || '—'}
                         </td>
                         <td className={`py-2.5 px-3 font-semibold whitespace-nowrap ${reasonColor}`}>
-                          {meta.label}
+                          {meta.label}{reviewAction(rec)}
                         </td>
                         <td className="py-2.5 px-3 font-mono font-tabular text-tx whitespace-nowrap">
                           {formatDateDDMMYYYY(rec.departedDate)}

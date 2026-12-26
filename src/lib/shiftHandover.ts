@@ -1,4 +1,5 @@
 'use client';
+import { readPages } from './verifiedPages';
 
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
@@ -209,6 +210,18 @@ function ensureHandoversRealtimeInvalidation(): void {
   window.addEventListener('ktx_shift_handover_updated', () => {
     _handoversCache = null;
   });
+}
+
+// The queue must include older unacknowledged shifts, even outside the history window.
+export async function fetchPendingHandovers(): Promise<ShiftHandoverLog[]> {
+  const db = createClient();
+  const rows = await readPages<Record<string, unknown>>((from, to) =>
+    db.from('shift_handover_logs')
+      .select(SHIFT_HANDOVER_COLS, { count: 'exact' })
+      .eq('status', 'pending_ack')
+      .order('shift_date').order('created_at').order('id')
+      .range(from, to), 100000, row => String(row.id ?? ''));
+  return rows.map(normalizeDbRow);
 }
 
 export async function fetchShiftHandovers(limit = 60, forceRefresh = false): Promise<{

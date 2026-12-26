@@ -506,6 +506,10 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
   return { zoneRows, totals, detailsByKey };
 }
 
+export function occupancyPrintCells(name:string,r:ConsolidatedZoneTotals | ZoneSummaryRow) {
+  return [name,r.accommodationRooms,r.totalCapacity,r.activeWorkers,r.vacantBeds,r.occupancyPct+'%',r.tamTruRegistered,r.tamTruOverdue];
+}
+
 export function formatDailyPulseForZalo(
   totals: ConsolidatedZoneTotals,
   zoneRows: ZoneSummaryRow[],
@@ -562,7 +566,7 @@ export function exportMultiZoneAnalyticsExcel(
 ): boolean {
   const sheets: ExcelSheetInput[] = [
     {
-      name: 'Tong_hop_toan_he',
+      name: zoneRows.length === 1 ? 'Tong_hop_khu' : 'Tong_hop_toan_he',
       data: [
         {
           'Chỉ tiêu': 'Số khu KTX đang vận hành',
@@ -610,7 +614,7 @@ export function exportMultiZoneAnalyticsExcel(
         })),
         {
           'Mã khu': 'TỔNG',
-          'Tên khu KTX': 'TOÀN HỆ THỐNG',
+          'Tên khu KTX': zoneRows.length === 1 ? zoneRows[0].ktxName : 'TOÀN HỆ THỐNG',
           'Số dãy': totals.blockCount,
           'Phòng ở': totals.accommodationRooms,
           'Phòng khóa': totals.lockedRooms,
@@ -632,8 +636,8 @@ export function exportMultiZoneAnalyticsExcel(
     },
   ];
 
-  // Add per-zone block & room detail sheets (capped safely for Excel sheet limits)
-  zoneRows.slice(0, 12).forEach(z => {
+  // Include every visible zone, even when there are more than twelve.
+  zoneRows.forEach(z => {
     const detail = detailsByKey.get(z.ktxKey);
     if (!detail) return;
     sheets.push({
@@ -655,5 +659,5 @@ export function exportMultiZoneAnalyticsExcel(
   });
 
   const dateTag = new Date().toISOString().slice(0, 10);
-  return exportMultiSheetExcel(sheets, `ThongKe_ToanKhu_Va_TungKhu_${dateTag}.xlsx`);
+  return exportMultiSheetExcel(sheets, `ThongKe_${zoneRows.length===1 ? zoneRows[0].code : "DaKhu"}_${dateTag}.xlsx`);
 }

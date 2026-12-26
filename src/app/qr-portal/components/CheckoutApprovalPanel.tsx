@@ -80,7 +80,7 @@ const STATUS_CONFIG = {
     icon: <Clock size={12} />,
   },
   approved: {
-    label: 'Đã giải phóng',
+    label: 'Đã duyệt trả phòng',
     badgeCls: 'bg-okbg text-ok border border-bdr2',
     icon: <CheckCircle2 size={12} />,
   },
@@ -280,7 +280,7 @@ function CheckoutDetailModal({
                 className="flex-1 py-2 px-3 bg-ok2 hover:opacity-90 text-ok2-fg rounded text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer text-center"
               >
                 {isProcessing ? <Loader2 size={13} className="animate-spin inline mr-1" /> : <CheckCircle2 size={13} className="inline mr-1" />}
-                Duyệt dọn ra & Giải phóng phòng
+                Duyệt dọn ra và giữ giường
               </button>
             </div>
           )}
@@ -500,7 +500,7 @@ export default function CheckoutApprovalPanel({
     opts?: { silent?: boolean }
   ): Promise<boolean> => {
     const silent = Boolean(opts?.silent);
-    if(!silent && !(await confirmDialog({title:'Duyệt check-out',message:'Đã kiểm tra đúng người, chìa khóa, tài sản và tình trạng giường? Duyệt sẽ gỡ hồ sơ đang ở và giải phóng chỗ. Nếu cần sửa hoặc vệ sinh, hãy xử lý khóa chỗ trước.',confirmLabel:'Duyệt trả giường',tone:'danger'})))return false;
+    if(!silent && !(await confirmDialog({title:'Duyệt check-out',message:'Đã kiểm tra đúng người, chìa khóa, tài sản và tình trạng giường? Duyệt sẽ gỡ hồ sơ đang ở và giữ giường chờ bàn giao. Chỉ mở lại sau khi kiểm tra.',confirmLabel:'Duyệt trả giường',tone:'danger'})))return false;
     processingIdRef.current = req.id;
     setProcessingId(req.id);
     if (!silent) {
@@ -712,7 +712,7 @@ export default function CheckoutApprovalPanel({
         rawCodeList.some(code=>![live.ma_nv,live.cccd].some(v=>normalizeCodeForMatch(v)===normalizeCodeForMatch(code))))
         throw new Error('Thông tin lưu trú không khớp với đơn. Hãy kiểm tra lại trước khi duyệt.');
       const {data:rpcData,error:rpcErr}=await supabase.rpc('pvt_stay_action',{
-        a:'checkout',j:{registration:req.id,worker:matched.id,version:live.updated_at,handover:false}
+        a:'checkout',j:{registration:req.id,worker:matched.id,version:live.updated_at,handover:true}
       });
       const row=Array.isArray(rpcData)?rpcData[0]:rpcData;
       const actuallyDeletedIds:string[]=Array.isArray(row?.deleted_worker_ids)?row.deleted_worker_ids.map(String):[];
@@ -754,7 +754,7 @@ export default function CheckoutApprovalPanel({
       void refreshWorkers().catch(()=>{});
 
       if (!silent) {
-        setActionSuccessMsg('Đã duyệt trả phòng. Vui lòng kiểm tra tình trạng giường trước khi bố trí người mới.');
+        setActionSuccessMsg('Đã duyệt trả phòng. Giường đang chờ bàn giao trong Phòng & Giường.');
         toast.success(`Đã duyệt check-out cho ${req.ho_va_ten}`);
         if (successTimeoutRef.current) clearTimeout(successTimeoutRef.current);
         successTimeoutRef.current = setTimeout(() => setActionSuccessMsg(null), 8000);
@@ -902,7 +902,7 @@ export default function CheckoutApprovalPanel({
 
   const handleBatchApprove = async () => {
     if (selectedPendingCheckouts.length === 0 || batchApproving) return;
-    if(!(await confirmDialog({title:'Duyệt hàng loạt check-out',message:'Xác nhận đã kiểm tra danh tính, tài sản, chìa khóa và giường cho '+selectedPendingCheckouts.length+' đơn? Thao tác sẽ gỡ hồ sơ đang ở.',confirmLabel:'Duyệt '+selectedPendingCheckouts.length+' đơn',tone:'danger'})))return;
+    if(!(await confirmDialog({title:'Duyệt hàng loạt check-out',message:'Xác nhận đã kiểm tra danh tính, tài sản, chìa khóa và giường cho '+selectedPendingCheckouts.length+' đơn? Thao tác sẽ gỡ hồ sơ đang ở và giữ giường chờ bàn giao.',confirmLabel:'Duyệt '+selectedPendingCheckouts.length+' đơn',tone:'danger'})))return;
     setBatchApproving(true);
     setActionSuccessMsg(null);
     setActionErrorMsg(null);
@@ -931,8 +931,8 @@ export default function CheckoutApprovalPanel({
     setBatchApproving(false);
 
     if (okCount > 0 && failedNames.length === 0) {
-      toast.success(`Đã duyệt check-out hàng loạt ${okCount} công nhân và giải phóng chỗ ở thành công.`);
-      setActionSuccessMsg(`✓ Đã duyệt check-out hàng loạt ${okCount} yêu cầu và giải phóng toàn bộ giường tương ứng.`);
+      toast.success(`Đã duyệt check-out hàng loạt ${okCount} công nhân và chuyển giường sang chờ bàn giao.`);
+      setActionSuccessMsg(`✓ Đã duyệt check-out hàng loạt ${okCount} yêu cầu và giữ các giường tương ứng chờ bàn giao.`);
     } else if (okCount > 0 && failedNames.length > 0) {
       toast.warning(
         `Đã duyệt ${okCount} yêu cầu, bỏ qua ${failedNames.length} yêu cầu gặp lỗi (${failedNames.slice(0, 2).join(', ')}).`
@@ -1245,7 +1245,7 @@ export default function CheckoutApprovalPanel({
         </button>
         {guideExpanded && (
           <div className="px-3.5 pb-3 pt-0.5 text-tx/90 leading-relaxed border-t border-wn/20">
-            Khi bấm <strong>&ldquo;Duyệt dọn ra&rdquo;</strong>, hệ thống tự động cập nhật trạng thái đơn thành <strong>Đã duyệt</strong>, đồng thời <strong>xóa hẳn công nhân khỏi danh sách lưu trú</strong> trên Supabase để giải phóng giường và phòng trống ngay lập tức trên Bảng điều khiển và Sơ đồ phòng.
+            Khi bấm <strong>&ldquo;Duyệt dọn ra&rdquo;</strong>, hệ thống tự động cập nhật trạng thái đơn thành <strong>Đã duyệt</strong>, đồng thời <strong>xóa hẳn công nhân khỏi danh sách lưu trú</strong> trên Supabase và giữ giường chờ bàn giao. Kiểm tra giường trong Phòng &amp; Giường trước khi mở lại.
           </div>
         )}
       </div>
@@ -1279,7 +1279,7 @@ export default function CheckoutApprovalPanel({
           },
           {
             key: 'approved',
-            label: 'Đã duyệt giải phóng',
+            label: 'Đã duyệt trả phòng',
             count: approvedCount,
             activeColor: 'bg-okbg  text-ok',
             numColor: 'text-ok',

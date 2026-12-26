@@ -52,7 +52,7 @@ export default function UnifiedActionInboxDrawer() {
     pendingRegCount,
     pendingCheckoutCount,
     pendingHandovers,
-    overdueDisciplines,
+    overdueDisciplines, reviewDepartureCount,
     scopedTruth,
     policy,
     refreshOperations,
@@ -158,7 +158,7 @@ export default function UnifiedActionInboxDrawer() {
   const reviewCount =
     (isTechnician
       ? 0
-      : (scopedTruth.unbeddedWorkers.length > 0 ? 1 : 0) +
+      : (reviewDepartureCount > 0 ? 1 : 0) + (scopedTruth.unbeddedWorkers.length > 0 ? 1 : 0) +
         (scopedTruth.overdueTamTruWorkers.length > 0 ? 1 : 0)) +
     (normalTickets.length > 0 ? 1 : 0);
 
@@ -669,6 +669,13 @@ export default function UnifiedActionInboxDrawer() {
                       </button>
                     )}
 
+                    {!isTechnician && reviewDepartureCount > 0 && (
+                      <button type="button" onClick={() => go('/departures?reason=review')}
+                        className="w-full rounded-xl border border-bdr bg-surf hover:bg-act p-3 flex items-center justify-between text-left text-xs font-bold text-tx">
+                        {reviewDepartureCount} hồ sơ rời KTX cần đối chiếu lý do
+                        <ArrowRight size={14} />
+                      </button>
+                    )}
                     {!isTechnician && scopedTruth.overdueTamTruWorkers.length > 0 && (
                       <button
                         type="button"

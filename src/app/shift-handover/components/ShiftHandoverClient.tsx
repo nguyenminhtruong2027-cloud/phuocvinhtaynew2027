@@ -2,6 +2,7 @@
 
 import {useHubFilter} from '@/lib/useHubView';
 import dynamic from 'next/dynamic';
+import { readPages } from '@/lib/verifiedPages';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ClipboardCheck,
@@ -50,6 +51,7 @@ import {
   getShiftLabel,
   buildDefaultHandoverChecklist,
   fetchShiftHandovers,
+  fetchPendingHandovers,
   createShiftHandover,
   acknowledgeShiftHandover,
   deleteShiftHandover,
@@ -128,7 +130,7 @@ export default function ShiftHandoverClient() {
   const { currentUser, isAdmin, isTechnician } = useAuth();
   const { workers } = useWorkers();
   const { addLog } = useAudit();
-  const { selectedKtxScope } = useOperations();
+  const { selectedKtxScope, reviewDepartureCount } = useOperations();
 
   const currentShiftInfo = useMemo(() => detectCurrentShiftVN(), []);
   const todayVN = useMemo(() => getTodayDateVietnam(), []);
@@ -151,6 +153,7 @@ export default function ShiftHandoverClient() {
   // Data state
   const [logs, setLogs] = useState<ShiftHandoverLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(true);
+  const [queueStale, setQueueStale] = useState(false);
   const [isTableMissing, setIsTableMissing] = useState(false);
 
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
@@ -163,7 +166,9 @@ export default function ShiftHandoverClient() {
     activeVisitorsCount: number;
     todayVisitorsTotal: number;
   }>({ todayCurfewCount: 0, activeVisitorsCount: 0, todayVisitorsTotal: 0 });
-  const [loadingSnapshot, setLoadingSnapshot] = useState(false);
+  const [loadingSnapshot, setLoadingSnapshot] = useState(true);
+  const [snapshotIssue, setSnapshotIssue] = useState('');
+  const snapshotVersion = React.useRef(0);
 
   // View state
   const [panelMode, setPanelMode] = useState<'compose' | 'detail'>('compose');
@@ -240,12 +245,18 @@ export default function ShiftHandoverClient() {
   const loadHandoverLogs = useCallback(async () => {
     setLoadingLogs(true);
     try {
-      const res = await fetchShiftHandovers(80);
-      setLogs(res.data);
+      const [res, pending] = await Promise.all([
+        fetchShiftHandovers(80, true),
+        fetchPendingHandovers().catch(() => null),
+      ]);
+      setQueueStale(pending === null);
+      const history = res.data.filter(row => row.status !== 'pending_ack');
+      const rows = pending ? [...pending, ...history] : res.data;
+      setLogs(rows);
       setIsTableMissing(res.isTableMissing);
       setSelectedId(prev => {
-        if (prev && res.data.some(x => x.id === prev)) return prev;
-        return res.data[0]?.id ?? null;
+        if (prev && rows.some(x => x.id === prev)) return prev;
+        return rows[0]?.id ?? null;
       });
     } finally {
       setLoadingLogs(false);
@@ -253,14 +264,18 @@ export default function ShiftHandoverClient() {
   }, []);
 
   const loadLiveSources = useCallback(async () => {
+    const version = ++snapshotVersion.current;
     setLoadingSnapshot(true);
+    setTodayFluctuation(null);
     const supabase = createClient();
     const scopeKtx = ktxScope === 'Tất cả KTX' ? '' : ktxScope;
     try {
       const [facList, maintRes, qrRes, profilesList, fluctRes] = await Promise.allSettled([
-        fetchFacilitiesList(false),
+        fetchFacilitiesList(false, true),
         fetchMaintenanceTickets({ activeOnly: true }),
-        supabase.from('worker_registrations').select('id, ktx, ghi_chu').eq('status', 'pending'),
+        readPages<PendingQrRow>((from, to) => supabase.from('worker_registrations')
+          .select('id, ktx, ghi_chu', {count:'exact'}).eq('status', 'pending')
+          .order('id').range(from, to), 100000, row => row.id),
         fetchProfilesCached(false),
         fetchWorkerFluctuationReport({
           dateFrom: todayVN,
@@ -271,14 +286,22 @@ export default function ShiftHandoverClient() {
         }),
       ]);
 
+      if (version !== snapshotVersion.current) return;
+      const failed = [
+        facList.status === 'rejected' && 'phòng',
+        (maintRes.status === 'rejected' || maintRes.value.tableMissing) && 'bảo trì',
+        qrRes.status === 'rejected' && 'phiếu QR',
+        (fluctRes.status === 'rejected' || !fluctRes.value?.today) && 'biến động',
+      ].filter(Boolean);
+      setSnapshotIssue(failed.join(', '));
       if (facList.status === 'fulfilled' && Array.isArray(facList.value)) {
         setFacilities(facList.value);
       }
       if (maintRes.status === 'fulfilled' && !maintRes.value.tableMissing) {
         setActiveTickets(maintRes.value.tickets);
       }
-      if (qrRes.status === 'fulfilled' && !qrRes.value.error && Array.isArray(qrRes.value.data)) {
-        setPendingQrRows(qrRes.value.data as PendingQrRow[]);
+      if (qrRes.status === 'fulfilled') {
+        setPendingQrRows(qrRes.value);
       }
       if (profilesList.status === 'fulfilled' && Array.isArray(profilesList.value)) {
         setStaffOptions(
@@ -298,7 +321,7 @@ export default function ShiftHandoverClient() {
         });
       }
     } finally {
-      setLoadingSnapshot(false);
+      if (version === snapshotVersion.current) setLoadingSnapshot(false);
     }
   }, [ktxScope, todayVN]);
 
@@ -398,7 +421,8 @@ export default function ShiftHandoverClient() {
   }, [hubVisible, ktxScope, workers, facilities, pendingQrRows, activeTickets, todayVN, todayFluctuation]);
 
   const pendingAckLogs = useMemo(
-    () => logs.filter(l => l.status === 'pending_ack'),
+    () => logs.filter(l => l.status === 'pending_ack')
+      .sort((a, b) => a.shift_date.localeCompare(b.shift_date) || a.created_at.localeCompare(b.created_at)),
     [logs]
   );
 
@@ -476,7 +500,7 @@ export default function ShiftHandoverClient() {
 
   const handleCreateHandover = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || loadingSnapshot || snapshotIssue) return;
     if(taskText.trim()||taskOwner.trim()||taskDue){
       showToast('wn','Hãy thêm đầu việc vào bàn giao hoặc xóa phần đang nhập trước khi gửi.');
       return;
@@ -605,13 +629,13 @@ export default function ShiftHandoverClient() {
 
         <div className="rounded-xl bg-page/70 border border-bdr px-3 py-2.5">
           <div className="flex items-center justify-between text-[11px] text-mu">
-            <span>Giường còn trống</span>
+            <span>Công suất còn dư</span>
             <BedDouble size={13} className="text-ok" />
           </div>
           <p className="mt-1 text-base font-bold text-ok font-tabular">
             {m.vacantBeds.toLocaleString('vi-VN')}
           </p>
-          <p className="text-[11px] text-mu">Sẵn sàng đón đoàn</p>
+          <p className="text-[11px] text-mu">Chưa trừ chỗ khóa, giữ và chờ bàn giao</p>
         </div>
 
         <div className="rounded-xl bg-page/70 border border-bdr px-3 py-2.5">
@@ -777,7 +801,7 @@ export default function ShiftHandoverClient() {
                 Có {pendingAckLogs.length} biên bản giao ca đang chờ ca sau ký nhận
               </span>
               <span className="text-mu ml-1.5">
-                (Gần nhất: {pendingAckLogs[0].shift_date} ·{' '}
+                (Chờ lâu nhất: {pendingAckLogs[0].shift_date} ·{' '}
                 {pendingAckLogs[0].shift_type === 'day' ? 'Ca ngày' : 'Ca đêm'} — người giao{' '}
                 {pendingAckLogs[0].handover_by_name})
               </span>
@@ -798,6 +822,14 @@ export default function ShiftHandoverClient() {
       )}
 
       {/* Optional Supabase Migration Hint */}
+      {snapshotIssue && <p role="alert" className="rounded-xl border border-amber-500 p-3 text-sm">
+        Chưa thể chốt biên bản. Cần xác minh lại số liệu {snapshotIssue}.
+        <button className="ml-2 underline" disabled={loadingSnapshot} onClick={loadLiveSources}>Tải lại</button>
+      </p>}
+      {queueStale && <p role="alert" className="rounded-xl border border-amber-500 p-3 text-sm">
+        Chưa xác minh được danh sách chờ ký. Sổ đang hiển thị có thể thiếu biên bản.
+        <button className="ml-2 underline" onClick={loadHandoverLogs}>Thử lại</button>
+      </p>}
       {isTableMissing && (
         <div className="flex items-start gap-2.5 px-4 py-2.5 rounded-xl bg-surf border border-bdr2 text-xs text-mu">
           <Database size={15} className="text-lnk shrink-0 mt-0.5" />
@@ -1082,6 +1114,12 @@ export default function ShiftHandoverClient() {
                           <span>+ Chèn chưa giường</span>
                         </button>
                       )}
+                      {reviewDepartureCount > 0 && ktxScope === (selectedKtxScope === 'all' ? 'Tất cả KTX' : selectedKtxScope) && (
+                        <button type="button" className="rounded-md bg-act border border-bdr2 px-2 py-1 text-xs text-tx"
+                          onClick={() => appendPendingTaskSnippet('Đối chiếu lý do rời KTX cho ' + reviewDepartureCount + ' hồ sơ trong mục Điều chuyển.')}>
+                          + Đối chiếu rời KTX ({reviewDepartureCount})
+                        </button>
+                      )}
                       {liveSnapshot.missingTamTruCount > 0 && (
                         <button
                           type="button"
@@ -1180,7 +1218,7 @@ export default function ShiftHandoverClient() {
               <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || loadingSnapshot || !!snapshotIssue}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-pri hover:bg-pri2 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <ClipboardCheck size={16} />

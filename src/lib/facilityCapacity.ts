@@ -1,3 +1,4 @@
+import { readPages } from './verifiedPages';
 import { createClient } from '@/lib/supabase/client';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
 
@@ -412,60 +413,30 @@ const FACILITIES_SELECT_COLS_LEGACY =
 let _supportsNativeBunkCol = true;
 
 /** Fetch all physical facilities from the database catalog (paginated, cached & deduplicated) */
-export async function fetchFacilitiesList(forceRefresh = false): Promise<FacilityItem[]> {
+export async function fetchFacilitiesList(forceRefresh = false, requireVerified = false): Promise<FacilityItem[]> {
   bindFacilityCacheInvalidation();
   const now = Date.now();
   if (!forceRefresh && _cachedFacilities && now - _cachedFacilitiesAt < FACILITIES_CACHE_TTL_MS) {
     return _cachedFacilities;
   }
   if (!forceRefresh && _inflightFacilities) {
-    return _inflightFacilities;
+    return requireVerified ? _inflightFacilities : _inflightFacilities.catch(() => _cachedFacilities ?? []);
   }
 
   _inflightFacilities = (async () => {
     const supabase = createClient();
-    const PAGE_SIZE = 1000;
-    const allRows: any[] = [];
     try {
-      let from = 0;
-      for (let page = 0; page < 30; page++) {
-        const selectCols: string = _supportsNativeBunkCol
-          ? FACILITIES_SELECT_COLS
-          : FACILITIES_SELECT_COLS_LEGACY;
-        const primaryRes = await supabase
-          .from('facilities')
-          .select(selectCols)
-          .order('day', { ascending: true })
-          .order('phong_khu_vuc', { ascending: true })
-          .order('id', { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
-
-        let data: Record<string, unknown>[] | null = (primaryRes.data as Record<string, unknown>[] | null) ?? null;
-        let error = primaryRes.error;
-
-        if (error && _supportsNativeBunkCol && isMissingBunkColumnError(error)) {
+      const allRows = await readPages<Record<string, any>>(async (from, to) => {
+        const query = (columns: string) => supabase.from('facilities')
+          .select(columns, { count: 'exact' })
+          .order('day').order('phong_khu_vuc').order('id').range(from, to);
+        const result = await query(_supportsNativeBunkCol ? FACILITIES_SELECT_COLS : FACILITIES_SELECT_COLS_LEGACY);
+        if (result.error && _supportsNativeBunkCol && isMissingBunkColumnError(result.error)) {
           _supportsNativeBunkCol = false;
-          const legacyCols: string = FACILITIES_SELECT_COLS_LEGACY;
-          const fallback = await supabase
-            .from('facilities')
-            .select(legacyCols)
-            .order('day', { ascending: true })
-            .order('phong_khu_vuc', { ascending: true })
-            .order('id', { ascending: true })
-            .range(from, from + PAGE_SIZE - 1);
-          data = (fallback.data as Record<string, unknown>[] | null) ?? null;
-          error = fallback.error;
+          return query(FACILITIES_SELECT_COLS_LEGACY);
         }
-
-        if (error) {
-          console.warn('[facilityCapacity] fetchFacilitiesList error:', error.message);
-          break;
-        }
-        const chunk = data || [];
-        allRows.push(...chunk);
-        if (chunk.length < PAGE_SIZE) break;
-        from += PAGE_SIZE;
-      }
+        return result;
+      }, 100000, row => String(row.id ?? ''));
 
       const needsLegacyOverrides =
         !_supportsNativeBunkCol ||
@@ -496,13 +467,13 @@ export async function fetchFacilitiesList(forceRefresh = false): Promise<Facilit
       return result;
     } catch (err) {
       console.warn('[facilityCapacity] fetchFacilitiesList error:', err);
-      return _cachedFacilities ?? [];
+      throw err;
     } finally {
       _inflightFacilities = null;
     }
   })();
 
-  return _inflightFacilities;
+  return requireVerified ? _inflightFacilities : _inflightFacilities.catch(() => _cachedFacilities ?? []);
 }
 
 /** Fetch per-room bed capacity from the cached `facilities` catalog. Only accommodation & visible rooms. */

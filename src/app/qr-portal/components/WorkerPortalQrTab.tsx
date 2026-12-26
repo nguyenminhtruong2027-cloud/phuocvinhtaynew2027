@@ -94,6 +94,7 @@ export default function WorkerPortalQrTab() {
     );
   }
 
+  const localOnly = !origin || /^(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(new URL(origin).hostname);
   const handleDownload = async () => {
     const suffix = [selectedKtx, selectedDay].filter(Boolean).join('_').replace(/\s+/g, '_');
     const filename = suffix ? `qr-cong-cong-nhan-${suffix}.png` : 'qr-cong-cong-nhan-ktx.png';
@@ -222,6 +223,7 @@ export default function WorkerPortalQrTab() {
             </div>
           </div>
 
+          {localOnly && <p className="text-xs text-wn" role="status">Mã tự phục vụ chỉ dùng trên máy này. In và chia sẻ từ website chính thức.</p>}
           {/* QR Code Showcase + URL */}
           <div className="flex flex-col sm:flex-row items-center gap-5 p-4 rounded-2xl bg-page border border-bdr">
             <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shrink-0 shadow-sm">
@@ -252,7 +254,7 @@ export default function WorkerPortalQrTab() {
                 </code>
                 <button
                   type="button"
-                  onClick={handleCopyLink}
+                  disabled={localOnly} style={{opacity:localOnly ? 0.5 : 1}} onClick={handleCopyLink}
                   className="min-h-[34px] px-2.5 rounded-lg bg-act hover:bg-bdr text-tx text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
                 >
                   {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
@@ -284,7 +286,7 @@ export default function WorkerPortalQrTab() {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={handleDownload}
+                disabled={localOnly} style={{opacity:localOnly ? 0.5 : 1}} onClick={handleDownload}
                 className="min-h-[42px] px-4 rounded-xl bg-page hover:bg-act border border-bdr2 text-tx text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
               >
                 <Download size={15} className="text-pri2" />
@@ -293,7 +295,7 @@ export default function WorkerPortalQrTab() {
 
               <button
                 type="button"
-                onClick={() => void handlePrint(paperSize)}
+                disabled={localOnly} style={{opacity:localOnly ? 0.5 : 1}} onClick={() => void handlePrint(paperSize)}
                 className="min-h-[42px] px-4 rounded-xl bg-pri hover:bg-pri2 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
               >
                 <Printer size={15} />

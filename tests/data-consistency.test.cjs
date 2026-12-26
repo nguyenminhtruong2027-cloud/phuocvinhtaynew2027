@@ -17,6 +17,7 @@ function unit(name, deps = {}) {
 }
 
 const cap = unit('facilityCapacity', {
+  './verifiedPages': unit('verifiedPages'),
   '@/lib/supabase/client': { createClient: () => ({}) },
   '@/lib/systemSettings': {},
 });

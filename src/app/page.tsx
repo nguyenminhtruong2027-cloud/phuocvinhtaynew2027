@@ -1924,7 +1924,7 @@ export default function OccupancyDashboardPage() {
 
   return (
     <AppLayout>
-      {syncWarning && <p role="alert" className="rounded-xl border border-amber-500/50 p-3 text-sm font-semibold">{syncWarning} {verifiedAt && 'Lần xác minh gần nhất: '+verifiedAt}</p>}
+      {syncWarning && <p role="alert" className="rounded-xl border border-amber-500/50 p-3 text-sm font-semibold">{syncWarning} {verifiedAt && 'Bảo trì và QR xác minh gần nhất: '+verifiedAt}</p>}
       <div className="min-h-screen bg-transparent text-tx transition-colors duration-200">
         <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 max-w-screen-2xl mx-auto space-y-4 w-full overflow-x-clip">
 

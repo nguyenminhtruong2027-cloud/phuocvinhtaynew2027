@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { healthScore } from '@/lib/healthScore';
 import Link from 'next/link';
 import {
   Database,
@@ -344,13 +345,13 @@ export default function DbHealthClient() {
         !auditRes.migrationMissing &&
         !telRes.migrationMissing &&
         hasReport &&
-        !checks?.retention_cleanup_ready;
+        checks?.retention_cleanup_ready === false;
       const isP4Missing =
         !auditRes.migrationMissing &&
         !isP2Missing &&
         !isP3Missing &&
         hasReport &&
-        !checks?.phase4_canonical_triggers_ready;
+        checks?.phase4_canonical_triggers_ready === false;
 
       setMigrationMissing(auditRes.migrationMissing);
       setPhase2Missing(isP2Missing);
@@ -617,7 +618,7 @@ export default function DbHealthClient() {
   const healthMetrics = useMemo(() => {
     if (!report) {
       return {
-        score: 0,
+        score: null, deductions: [], unknown: 0,
         secPassed: 0,
         secTotal: SECURITY_CHECK_META.length,
         idxReady: 0,
@@ -630,14 +631,14 @@ export default function DbHealthClient() {
       };
     }
 
-    const secPassed = SECURITY_CHECK_META.filter(m => Boolean(report.security_checks[m.key])).length;
+    const secPassed = SECURITY_CHECK_META.filter(m => report.security_checks[m.key] === true).length;
     const secTotal = SECURITY_CHECK_META.length;
 
     const existingTables = report.tables.filter(t => t.exists);
     const rlsTables = existingTables.filter(t => t.rls_enabled).length;
 
     const idxReady = report.indexes.filter(i => i.exists).length;
-    const idxTotal = report.indexes.length || 1;
+    const idxTotal = report.indexes.length;
 
     const dupCount = report.integrity.duplicate_cccd.length + report.integrity.duplicate_ma_nv.length;
     const bedDrift = report.integrity.orphan_beds + report.integrity.unlinked_workers;
@@ -650,17 +651,14 @@ export default function DbHealthClient() {
       (report.integrity.garbage_beds ?? 0);
     const integrityIssues = dupCount + bedDrift + housekeepingPending + formattingIssues;
 
-    let score = 100;
-    score -= Math.round(((secTotal - secPassed) / secTotal) * 35);
-    score -= Math.min(20, report.open_rls_warnings.length * 10);
-    score -= Math.min(15, (existingTables.length - rlsTables) * 5);
-    score -= Math.round(((idxTotal - idxReady) / idxTotal) * 10);
-    if (bedDrift > 0) score -= Math.min(10, 4 + Math.ceil(bedDrift / 5));
-    if (dupCount > 0) score -= Math.min(10, dupCount * 3);
-    if (formattingIssues > 0) score -= Math.min(5, Math.ceil(formattingIssues / 10));
-
+    const unknown = SECURITY_CHECK_META.filter(m => typeof report.security_checks[m.key] !== 'boolean').length;
     return {
-      score: Math.max(0, Math.min(100, score)),
+      ...healthScore({
+        secPassed, secTotal, unknown, warnings: report.open_rls_warnings.length,
+        unprotected: existingTables.length - rlsTables, idxReady, idxTotal,
+        bedDrift, dupCount, formattingIssues,
+      }),
+      unknown,
       secPassed,
       secTotal,
       idxReady,
@@ -731,7 +729,7 @@ export default function DbHealthClient() {
   }
 
   const scoreTone =
-    healthMetrics.score >= 90 ? 'teal' : healthMetrics.score >= 70 ? 'amber' : 'rose';
+    healthMetrics.score === null ? 'amber' : healthMetrics.score >= 90 ? 'teal' : healthMetrics.score >= 70 ? 'amber' : 'rose';
 
   const maxTableBytes = Math.max(
     1,
@@ -750,7 +748,7 @@ export default function DbHealthClient() {
                 Trung Tâm Sức Khỏe Cơ Sở Dữ Liệu
               </h1>
               {!migrationMissing && report && (
-                <StatusTag tone={scoreTone}>Điểm sức khỏe: {healthMetrics.score}/100</StatusTag>
+                <StatusTag tone={scoreTone}>{healthMetrics.score === null ? 'Chưa đủ dữ liệu' : `Điểm sức khỏe: ${healthMetrics.score}/100`}</StatusTag>
               )}
             </div>
             <p className="text-xs sm:text-sm text-mu mt-0.5">
@@ -889,12 +887,12 @@ export default function DbHealthClient() {
             <Sparkles size={15} className="text-lnk" />
           </div>
           <div className="text-2xl font-extrabold font-tabular text-tx">
-            {migrationMissing ? '—' : `${healthMetrics.score}%`}
+            {migrationMissing || healthMetrics.score === null ? '—' : `${healthMetrics.score}%`}
           </div>
           <p className="text-[11px] text-mu">
             {report?.audited_at
               ? `Quét lúc ${new Date(report.audited_at).toLocaleTimeString('vi-VN')}`
-              : 'Chưa chạy bản nâng cấp SQL'}
+              : 'Chưa có kết quả quét'}
           </p>
         </div>
 
@@ -952,6 +950,22 @@ export default function DbHealthClient() {
           void handleRetentionCleanup(true);
         }}
       />
+
+      {report && !migrationMissing && healthMetrics.score !== 100 && (
+        <section className="rounded-2xl border border-bdr bg-surf p-4 space-y-2 text-sm text-tx">
+          <h2 className="font-bold">{healthMetrics.score === null ? 'Cần xác minh thêm' : 'Chi tiết điểm bị trừ'}</h2>
+          {healthMetrics.score === null ? (
+            <p>{healthMetrics.unknown > 0 && `Còn ${healthMetrics.unknown} tiêu chí bảo mật chưa xác minh. `}
+              {!healthMetrics.idxTotal && 'Chưa nhận được danh sách chỉ mục. '}
+              Hãy quét lại và đối chiếu phiên bản báo cáo trước khi chạy SQL.</p>
+          ) : healthMetrics.deductions.map(d => (
+            <div key={d.label} className="flex justify-between gap-3">
+              <span>{d.label} ({d.count})</span>
+              <strong className="shrink-0 text-wn">{d.points ? `−${d.points} điểm` : '0 điểm sau làm tròn'}</strong>
+            </div>
+          ))}
+        </section>
+      )}
 
       {/* Segmented Tabs */}
       <div className="flex items-center gap-1.5 p-1 bg-surf border border-bdr rounded-2xl w-full sm:w-fit overflow-x-auto">
@@ -1017,7 +1031,7 @@ export default function DbHealthClient() {
             ) : (
               <div className="space-y-2.5">
                 {SECURITY_CHECK_META.map(item => {
-                  const passed = Boolean(report.security_checks[item.key]);
+                  const passed = report.security_checks[item.key] === true;
                   return (
                     <div
                       key={item.key}
@@ -1046,7 +1060,7 @@ export default function DbHealthClient() {
                         </div>
                       </div>
                       <StatusTag tone={passed ? 'teal' : 'amber'}>
-                        {passed ? 'Đã khóa' : 'Cần nâng cấp'}
+                        {passed ? 'Đạt' : report.security_checks[item.key] === false ? 'Chưa đạt' : 'Chưa xác minh'}
                       </StatusTag>
                     </div>
                   );

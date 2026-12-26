@@ -64,7 +64,7 @@ import { getTamTruLoaiLabel, getDateExpiryStatus, normalizeToDDMMYYYY } from '@/
 import type { TamTruBatchUpdatePayload } from './TamTruBatchUpdateModal';
 import type { DepartureConfirmPayload } from './DeleteConfirmModal';
 import { bulkUpdateTamTruAtomic } from '@/lib/databaseUpgrade';
-import { DEPARTURE_REASON_META, recordDepartedWorkers } from '@/lib/departedWorkers';
+import { DEPARTURE_REASON_META, recordDepartedWorkers, syncV3 } from '@/lib/departedWorkers';
 import { analyzeVietnameseAddress } from '@/lib/vnAddress2025';
 
 const WorkerFormModal = dynamic(() => import('./WorkerFormModal'), { ssr: false });
@@ -3022,13 +3022,13 @@ export function WorkerManagementClient() {
     return true;
   }, [workers, currentUser, writeAuditLog, checkRoomCapacity, addWorker, updateWorker, isAdmin, canWriteBlock]);
 
-  const handleDelete = useCallback(async (targets: Worker | Worker[], payload?: DepartureConfirmPayload) => {
+  const handleDelete = useCallback(async (targets: Worker | Worker[], payload: DepartureConfirmPayload) => {
     const arr = Array.isArray(targets) ? targets : [targets];
     const ids = arr.map(t => t.id);
     const userEmail = currentUser?.email ?? 'unknown';
     const userName = currentUser?.name ?? userEmail;
-    const reason = payload?.reason ?? 'nghi_viec';
-    const reasonLabel = DEPARTURE_REASON_META[reason]?.label ?? 'Nghỉ việc';
+    const reason = payload.reason;
+    const reasonLabel = DEPARTURE_REASON_META[reason]?.label ?? 'Khác';
     const archiveForRestore = payload?.archiveForRestore ?? true;
     try {
       const selectedIds=new Set(ids)
@@ -3036,7 +3036,7 @@ export function WorkerManagementClient() {
       const live=new Map(workers.map(w=>[w.id,w]))
       if(arr.some(w=>!live.has(w.id)||live.get(w.id)?.updatedAt!==w.updatedAt))throw new Error('Hồ sơ đã thay đổi. Hãy chọn lại.')
       if((arr.length>1||!archiveForRestore)&&!(await confirmDialog({title:archiveForRestore?'Xác nhận chuyển ra':'Xác nhận xóa hồ sơ',message:(archiveForRestore?'Chuyển ra: ':'Xóa hẳn: ')+arr.length+' hồ sơ · '+arr.filter(w=>w.giuong).length+' có giường · '+arr.filter(w=>w.tamTruStatus==='registered').length+' đã đăng ký tạm trú. Tiếp tục?',confirmLabel:archiveForRestore?'Chuyển ra':'Xóa hẳn',tone:'danger'})))return
-      if (archiveForRestore) {
+      if (archiveForRestore && !syncV3) {
         await recordDepartedWorkers(arr, {
           reason,
           note: payload?.note,
@@ -3044,7 +3044,7 @@ export function WorkerManagementClient() {
           actor: userName,
         });
       }
-      await deleteWorkers(ids);
+      await deleteWorkers(ids,archiveForRestore && syncV3 ? {...payload,versions:new Map(arr.map(w=>[w.id,w.updatedAt]))} : undefined);
       setSelectedIds(new Set());
       setDeleteTarget(null);
       arr.forEach(w => {

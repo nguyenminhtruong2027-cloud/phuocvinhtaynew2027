@@ -1,4 +1,5 @@
 'use client';
+import { readPages } from '@/lib/verifiedPages';
 import NextImage from 'next/image';
 import {useAuth as useHubAuth} from '@/context/AuthContext';
 import {useHubFilter} from '@/lib/useHubView';
@@ -1328,6 +1329,7 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
   }, [prefillKtx, prefillDay]);
 
   const url = baseOrigin ? `${baseOrigin}${registerPath}` : registerPath;
+  const localOnly = !baseOrigin || /^(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(new URL(baseOrigin).hostname);
   const scopeLabel = !prefillKtx
     ? 'Toàn hệ thống KTX'
     : !prefillDay
@@ -1391,6 +1393,7 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
           <div className="flex gap-1.5 w-full">
             <button
               type="button"
+              disabled={localOnly} style={{opacity:localOnly ? 0.5 : 1}}
               onClick={handleDownload}
               className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 bg-side border border-bdr hover:bg-act text-tx rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors"
             >
@@ -1398,6 +1401,7 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
             </button>
             <button
               type="button"
+              disabled={localOnly} style={{opacity:localOnly ? 0.5 : 1}}
               onClick={() => handlePrint(paperSize)}
               className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 bg-pri hover:opacity-90 text-white rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-opacity"
               title={`In Poster niêm yết khổ ${paperSize}`}
@@ -1425,6 +1429,7 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
           <div>
             <p className="text-xs font-semibold text-wn">Mã tiếp nhận công nhân mới</p>
             <h3 className="font-bold text-base text-tx mt-0.5">Mã QR Đăng Ký Cư Trú Trực Tuyến</h3>
+          {localOnly && <p role="status" className="mt-2 text-xs font-semibold text-wn">QR thử trên máy này. Mở website chính thức để in, tải mã hoặc sao chép link cho điện thoại.</p>}
             <p className="text-xs text-mu mt-1 leading-relaxed">
               Niêm yết poster tại cổng bảo vệ hoặc chọn sẵn KTX / Dãy bên dưới để in mã riêng cho từng dãy — công nhân quét là tự động điền sẵn vị trí.
             </p>
@@ -1486,6 +1491,7 @@ function QRCodeDisplay({ baseOrigin }: { baseOrigin: string }) {
               <span className="font-semibold text-mu">Đường dẫn đăng ký ({scopeLabel})</span>
               <button
                 type="button"
+                disabled={localOnly} style={{opacity:localOnly ? 0.5 : 1}}
                 onClick={handleCopy}
                 className="inline-flex items-center gap-1 text-wn hover:underline font-semibold cursor-pointer whitespace-nowrap"
               >
@@ -1612,7 +1618,10 @@ export default function QRPortalClient({
     return buildWorkerHierarchyFromWorkers(activeRefs, facilities);
   }, [workers, facilities]);
 
+  const requestNumber = React.useRef(0);
+  const [registrationError,setRegistrationError] = useState(false);
   const fetchRegistrations = useCallback(async (silent = false) => {
+    const request = ++requestNumber.current;
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
@@ -1623,32 +1632,25 @@ export default function QRPortalClient({
       const REG_COLS_FULL = `${REG_COLS_EXT}, ho_khau_moi, dia_chi_status`;
 
       const fetchRegs = async () => {
-        const fullRes = await supabase
-          .from('worker_registrations')
-          .select(REG_COLS_FULL)
-          .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
-          .order('created_at', { ascending: false });
-        if (!fullRes.error || !isMissingColumnError(fullRes.error)) return fullRes;
-
-        const extRes = await supabase
-          .from('worker_registrations')
-          .select(REG_COLS_EXT)
-          .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
-          .order('created_at', { ascending: false });
-        if (!extRes.error || !isMissingColumnError(extRes.error)) return extRes;
-
-        return supabase
-          .from('worker_registrations')
-          .select(REG_COLS_CORE)
-          .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
-          .order('created_at', { ascending: false });
+        for (const fields of [REG_COLS_FULL,REG_COLS_EXT,REG_COLS_CORE]) {
+          try {
+            return await readPages<WorkerRegistration>((from,to) => supabase
+              .from('worker_registrations').select(fields as string,{count:'exact'})
+              .or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%')
+              .order('created_at',{ascending:false}).order('id').range(from,to)
+              .overrideTypes<WorkerRegistration[],{merge:false}>(),100000,r=>r.id);
+          } catch (err) {
+            if (!isMissingColumnError(err as {code?:string;message?:string}) || fields === REG_COLS_CORE) throw err;
+          }
+        }
+        throw new Error('Không đọc được hồ sơ QR');
       };
-
-      const [{ data, error }, tombstones] = await Promise.all([
+      const [data, tombstones] = await Promise.all([
         fetchRegs(),
         fetchAuthoritativeDeletedRegistrationTombstones(supabase, 48),
       ]);
-      if (!error) {
+      if (request === requestNumber.current) {
+        setRegistrationError(false);
         const hydrated = ((data || []) as unknown as WorkerRegistration[])
           .filter(r => !isRegistrationTombstoned(r.id, r.created_at, tombstones))
           .map(r => {
@@ -1664,10 +1666,10 @@ export default function QRPortalClient({
         setRegistrations(deduped);
       }
     } catch (e: any) {
+      if (request === requestNumber.current) setRegistrationError(true);
       console.error('Fetch registrations error:', e.message);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (request === requestNumber.current) { setLoading(false); setRefreshing(false); }
     }
   }, [supabase]);
 
@@ -2710,11 +2712,11 @@ export default function QRPortalClient({
           <button
             type="button"
             onClick={handleExportExcel}
-            disabled={filtered.length === 0}
+            disabled={registrationError || loading || filtered.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-bdr bg-surf text-tx rounded-lg text-xs font-semibold hover:bg-act transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
             <FileSpreadsheet size={13} className="text-ok" />
-            <span>Xuất Excel ({filtered.length})</span>
+            <span>Xuất Excel ({loading || registrationError ? '—' : filtered.length})</span>
           </button>
           <button
             type="button"
@@ -2746,6 +2748,7 @@ export default function QRPortalClient({
       )}
 
       {/* QR Code Section */}
+      {registrationError && <p role="alert" className="text-dgr">Không xác minh được hồ sơ QR. Hãy bấm Làm mới trước khi xử lý.</p>}
       <QRCodeDisplay baseOrigin={registerOrigin} />
 
       {/* DẢI SỐ LIỆU TỔNG QUAN LIỀN KHỐI (Requirement: Segmented stats strip, NO separate floating cards) */}
@@ -2784,7 +2787,7 @@ export default function QRPortalClient({
               }`}
             >
               <div className={`text-2xl font-bold font-mono ${s.numColor}`}>
-                {s.count}
+                {loading || registrationError ? '—' : s.count}
               </div>
               <div className="text-xs font-semibold mt-0.5 uppercase tracking-wider text-mu">
                 {s.label}
@@ -2818,7 +2821,7 @@ export default function QRPortalClient({
                         : 'bg-surf text-mu hover:bg-act'
                     }`}
                   >
-                    {t.label}
+                    {loading || registrationError ? t.label.replace(/\(\d+\)/g,'(—)') : t.label}
                   </button>
                 );
               })}
@@ -3004,7 +3007,7 @@ export default function QRPortalClient({
 
       {/* BẢNG DANH SÁCH */}
       <div className="bg-surf border border-bdr rounded-xl overflow-hidden">
-        {loading ? (
+        {registrationError ? <p className="p-5 text-dgr">Chưa tải đủ dữ liệu.</p> : loading ? (
           <div className="flex items-center justify-center py-16 text-ic text-xs">
             <Loader2 size={18} className="animate-spin mr-2 text-wn" />
             <span>Đang tải danh sách hồ sơ...</span>

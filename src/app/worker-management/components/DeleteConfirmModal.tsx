@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { Worker } from '@/data/workers';
 import { AlertTriangle, ArrowRightLeft, Briefcase, Home, Trash2, X } from 'lucide-react';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
-import { DEPARTURE_RETENTION_DAYS, type DepartureReason } from '@/lib/departedWorkers';
+import { departureIssue, DEPARTURE_RETENTION_DAYS, type DepartureReason } from '@/lib/departedWorkers';
 import { getVNDateString } from '@/lib/vnDate';
 
 export interface DepartureConfirmPayload {
@@ -15,7 +15,7 @@ export interface DepartureConfirmPayload {
 
 interface Props {
   target: Worker | Worker[];
-  onConfirm: (payload: DepartureConfirmPayload) => void;
+  onConfirm: (payload: DepartureConfirmPayload) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -35,10 +35,12 @@ export default function DeleteConfirmModal({ target, onConfirm, onClose }: Props
   const count = isBulk ? target.length : 1;
   const name = !isBulk ? (target as Worker).hoVaTen : '';
 
-  const [reason, setReason] = useState<DepartureReason>('nghi_viec');
+  const [reason, setReason] = useState<DepartureReason | null>(null);
   const [departedDate, setDepartedDate] = useState<string>(() => getVNDateString());
   const [note, setNote] = useState('');
   const [archiveForRestore, setArchiveForRestore] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const issue = departureIssue(archiveForRestore,reason,departedDate,note,getVNDateString());
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop-scrim fade-in" onClick={onClose}>
@@ -76,8 +78,7 @@ export default function DeleteConfirmModal({ target, onConfirm, onClose }: Props
             </button>
           </div>
 
-          {/* Reason selection */}
-          <div className="space-y-2">
+          {archiveForRestore && <div className="space-y-2">
             <p className="text-xs font-bold text-tx">Chọn lý do chuyển ra</p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {REASON_OPTIONS.map(opt => {
@@ -103,20 +104,22 @@ export default function DeleteConfirmModal({ target, onConfirm, onClose }: Props
                 );
               })}
             </div>
-          </div>
+          </div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-mu mb-1">Ngày chuyển ra</label>
               <input
                 type="date"
+                disabled={!archiveForRestore}
+                max={getVNDateString()}
                 value={departedDate}
                 onChange={e => setDepartedDate(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-surf border border-bdr2 text-xs text-tx font-tabular focus:outline-none focus:border-pri"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-mu mb-1">Ghi chú (tùy chọn)</label>
+              <label className="block text-xs font-semibold text-mu mb-1">{archiveForRestore ? 'Ghi chú (tùy chọn)' : 'Lý do xóa (bắt buộc)'}</label>
               <input
                 type="text"
                 value={note}
@@ -145,21 +148,22 @@ export default function DeleteConfirmModal({ target, onConfirm, onClose }: Props
             </div>
           </label>
 
+          {issue && <p role="status" className="text-xs text-wn">{issue}</p>}
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-bdr">
             <button type="button" onClick={onClose} className="btn-secondary text-xs sm:text-sm cursor-pointer">
               Hủy
             </button>
             <button
               type="button"
-              onClick={() =>
-                onConfirm({
-                  reason,
-                  note: note.trim(),
-                  departedDate: departedDate || getVNDateString(),
-                  archiveForRestore,
-                })
-              }
-              className={`text-xs sm:text-sm shadow-sm cursor-pointer ${
+              disabled={!!issue || saving}
+              onClick={async () => {
+                if (saving || issue) return;
+                setSaving(true);
+                try {
+                  await onConfirm({reason:archiveForRestore && reason ? reason : 'khac',note:note.trim(),departedDate,archiveForRestore});
+                } finally { setSaving(false); }
+              }}
+              className={`text-xs sm:text-sm shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                 archiveForRestore ? 'btn-primary' : 'btn-danger'
               }`}
             >

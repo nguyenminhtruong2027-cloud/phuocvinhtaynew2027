@@ -1,3 +1,4 @@
+import { readPages } from './verifiedPages';
 import { Worker, removeAccents } from '@/data/workers';
 import { createClient } from '@/lib/supabase/client';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
@@ -9,7 +10,16 @@ import {
   type AddressStandardizationStatus,
 } from '@/lib/vnAddress2025';
 
+export const syncV3 = process.env.NEXT_PUBLIC_KTX_SYNC_V3 === 'enabled';
 export type DepartureReason = 'nghi_viec' | 'dieu_chuyen' | 'ra_ngoai_o' | 'khac';
+
+export function departureIssue(archive: boolean, reason: DepartureReason | null, date: string, note: string, today: string) {
+  if (!archive) return note.trim() ? '' : 'Ghi rõ lý do xóa để có thể đối chiếu sau này.';
+  if (!reason) return 'Chọn lý do rời KTX trước khi xác nhận.';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0,10) !== date || date > today) return 'Chọn ngày rời KTX hợp lệ, không sau hôm nay.';
+  return '';
+}
 
 export const DEPARTURE_RETENTION_DAYS = 60;
 const SETTINGS_KEY = 'departed_workers_v1';
@@ -63,6 +73,7 @@ export interface DepartedWorkerRecord {
   departedAt: string; // ISO
   departedBy?: string;
   restoredAt?: string;
+  reviewed?: boolean;
   source: 'departed_store' | 'stay_history' | 'deletion_log';
   stayHistoryIds?: string[];
   deletionLogIds?: string[];
@@ -125,13 +136,10 @@ function readLocalStore(): DepartedWorkerRecord[] {
 
 const DEPARTED_FULL_COLS =
   'id, worker_id, ho_va_ten, ma_nv, ktx, day, phong_so, giuong, don_vi, tieu_doan, gioi_tinh, ngay_sinh, cccd, so_dien_thoai, ho_khau_tinh, to_truong, sdt_to_truong, ngay_vao_ktx, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, que_quan, nghe_nghiep, reason, note, departed_date, departed_at, departed_by, restored_at';
-const DEPARTED_LITE_COLS = 'id, worker_id, ktx, day, departed_date, departed_at, restored_at';
 
 const DEPARTED_CACHE_TTL_MS = 2 * 60_000;
 let _departedFullCache: { data: DepartedWorkerRecord[]; at: number } | null = null;
 let _departedFullInflight: Promise<DepartedWorkerRecord[]> | null = null;
-let _departedLiteCache: { data: DepartedWorkerLite[]; at: number } | null = null;
-let _departedLiteInflight: Promise<DepartedWorkerLite[]> | null = null;
 let _departedRealtimeBound = false;
 
 export interface DepartedWorkerLite {
@@ -146,7 +154,6 @@ export interface DepartedWorkerLite {
 
 export function invalidateDepartedCache(): void {
   _departedFullCache = null;
-  _departedLiteCache = null;
 }
 
 function ensureDepartedRealtimeInvalidation(): void {
@@ -361,83 +368,6 @@ export async function loadDepartedStore(forceRefresh = false): Promise<DepartedW
   return _departedFullInflight;
 }
 
-/**
- * Lightweight departed-worker slice for OperationsContext counters & scope filtering.
- * Avoids pulling 30+ PII columns across all internal routes.
- */
-export async function loadDepartedLite(forceRefresh = false): Promise<DepartedWorkerLite[]> {
-  ensureDepartedRealtimeInvalidation();
-  const now = Date.now();
-  if (!forceRefresh && _departedLiteCache && now - _departedLiteCache.at < DEPARTED_CACHE_TTL_MS) {
-    return _departedLiteCache.data;
-  }
-  if (!forceRefresh && _departedLiteInflight) {
-    return _departedLiteInflight;
-  }
-
-  _departedLiteInflight = (async () => {
-    if (_departedTableMissing !== true) {
-      try {
-        const supabase = createClient();
-        const PAGE_SIZE = 1000;
-        const collected: Record<string, unknown>[] = [];
-        let queryError: { code?: string; message?: string } | null = null;
-        for (let from = 0; from < MAX_STORED_RECORDS; from += PAGE_SIZE) {
-          const to = Math.min(from + PAGE_SIZE - 1, MAX_STORED_RECORDS - 1);
-          const { data, error } = await supabase
-            .from('departed_workers')
-            .select(DEPARTED_LITE_COLS)
-            .is('restored_at', null)
-            .order('departed_at', { ascending: false })
-            .order('id', { ascending: true })
-            .range(from, to);
-          if (error) {
-            queryError = error;
-            break;
-          }
-          const batch = (data || []) as unknown as Record<string, unknown>[];
-          collected.push(...batch);
-          if (batch.length < to - from + 1) break;
-        }
-
-        if (!queryError) {
-          _departedTableMissing = false;
-          const lite = collected.map((row) => ({
-            id: String(row.id || ''),
-            workerId: row.worker_id ? String(row.worker_id) : undefined,
-            ktx: String(row.ktx || ''),
-            day: String(row.day || ''),
-            departedDate: String(row.departed_date || ''),
-            departedAt: String(row.departed_at || ''),
-            restoredAt: row.restored_at ? String(row.restored_at) : undefined,
-          }));
-          _departedLiteCache = { data: lite, at: Date.now() };
-          return lite;
-        } else if (isMissingTableError(queryError)) {
-          _departedTableMissing = true;
-        }
-      } catch {
-        // fall through to full cache/fallback
-      }
-    }
-
-    const fallback = _departedFullCache?.data ?? readLocalStore();
-    return fallback.map((r) => ({
-      id: r.id,
-      workerId: r.workerId,
-      ktx: r.ktx,
-      day: r.day,
-      departedDate: r.departedDate,
-      departedAt: r.departedAt,
-      restoredAt: r.restoredAt,
-    }));
-  })().finally(() => {
-    _departedLiteInflight = null;
-  });
-
-  return _departedLiteInflight;
-}
-
 async function saveDepartedStoreFallback(records: DepartedWorkerRecord[]): Promise<void> {
   const trimmed = records.slice(0, MAX_STORED_RECORDS);
   writeLocalStore(trimmed);
@@ -590,7 +520,7 @@ export async function markDepartedWorkersRestored(recordIds: string[]): Promise<
   }
 }
 
-export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Promise<DepartedWorkerRecord[]> {
+export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = [], mode: "full" | "count" | "refresh" = "full"): Promise<DepartedWorkerRecord[]> {
   const activeCccd = new Set<string>();
   const activeNameCode = new Set<string>();
   for (const w of activeWorkers) {
@@ -612,90 +542,48 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Pro
   };
 
   const supabase = createClient();
-  const STAY_COLS =
+  const compact = mode === "count";
+  const STAY_COLS = compact ? "id,ho_va_ten,ma_nv,cccd,ktx,day,archived_at,ngay_ra_ktx" :
     'id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, tieu_doan, gioi_tinh, ngay_sinh, ho_khau_tinh, to_truong, sdt_to_truong, ktx, day, phong_so, ngay_vao_ktx, ngay_ra_ktx, ghi_chu, archived_at';
   const STAY_COLS_FALLBACK =
     'id, ho_va_ten, ma_nv, cccd, so_dien_thoai, don_vi, tieu_doan, gioi_tinh, ngay_sinh, ho_khau_tinh, to_truong, sdt_to_truong, ktx, day, phong_so, ngay_ra_ktx, archived_at';
-  const DEL_COLS =
-    'id, ho_va_ten, ma_nv, don_vi, ktx, day, phong_so, ngay_vao_ktx, deleted_at, hidden_from_reentry';
-  const DEL_COLS_FALLBACK =
-    'id, ho_va_ten, ma_nv, don_vi, ktx, day, phong_so, ngay_vao_ktx, deleted_at';
-
-  const fetchStay = async () => {
-    const PAGE_SIZE = 1000;
-    const collected: Record<string, unknown>[] = [];
-    let useFallbackCols = false;
-    for (let from = 0; from < 5000; from += PAGE_SIZE) {
-      const cols = useFallbackCols ? STAY_COLS_FALLBACK : STAY_COLS;
-      let res = await supabase
-        .from('worker_stay_history')
-        .select(cols)
-        .order('archived_at', { ascending: false })
-        .order('id', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (res.error && res.error.code === '42703' && !useFallbackCols) {
-        useFallbackCols = true;
-        res = await supabase
-          .from('worker_stay_history')
-          .select(STAY_COLS_FALLBACK)
-          .order('archived_at', { ascending: false })
-          .order('id', { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
-      }
-      if (res.error) return { data: collected.length > 0 ? collected : null };
-      const batch = (res.data || []) as unknown as Record<string, unknown>[];
-      collected.push(...batch);
-      if (batch.length < PAGE_SIZE) break;
-    }
-    return { data: collected };
-  };
-
-  const fetchDel = async () => {
-    const PAGE_SIZE = 1000;
-    const collected: Record<string, unknown>[] = [];
-    let useFallbackCols = false;
-    for (let from = 0; from < 5000; from += PAGE_SIZE) {
-      let res = useFallbackCols
-        ? await supabase
-            .from('worker_deletion_log')
-            .select(DEL_COLS_FALLBACK)
-            .order('deleted_at', { ascending: false })
-            .order('id', { ascending: true })
-            .range(from, from + PAGE_SIZE - 1)
-        : await supabase
-            .from('worker_deletion_log')
-            .select(DEL_COLS)
-            .or('hidden_from_reentry.is.null,hidden_from_reentry.eq.false')
-            .order('deleted_at', { ascending: false })
-            .order('id', { ascending: true })
-            .range(from, from + PAGE_SIZE - 1);
-      if (
-        res.error &&
-        !useFallbackCols &&
-        (res.error.code === '42703' || res.error.message?.includes('hidden_from_reentry'))
-      ) {
-        useFallbackCols = true;
-        res = await supabase
-          .from('worker_deletion_log')
-          .select(DEL_COLS_FALLBACK)
-          .order('deleted_at', { ascending: false })
-          .order('id', { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
-      }
-      if (res.error) return { data: collected.length > 0 ? collected : null };
-      const batch = (res.data || []) as unknown as Record<string, unknown>[];
-      collected.push(...batch);
-      if (batch.length < PAGE_SIZE) break;
-    }
-    return { data: collected };
-  };
-
-  const [stored, stayRes, delRes] = await Promise.all([
-    loadDepartedStore(),
-    fetchStay().catch(() => ({ data: null })),
-    fetchDel().catch(() => ({ data: null })),
+  const since = new Date(Date.now() - (DEPARTURE_RETENTION_DAYS + 1) * 86400000).toISOString();
+  type Row = Record<string, unknown>;
+  const keyOf = (row: Row) => String(row.id || '');
+  function history(table: string, columns: string, date: string, hideRemoved = false) {
+    return readPages<Row>((from, to) => {
+      let query = supabase.from(table).select(columns, { count: 'exact' }).gte(date, since);
+      if (hideRemoved) query = query.or('hidden_from_reentry.is.null,hidden_from_reentry.eq.false');
+      return query.order(date, {ascending:false}).order('id').range(from, to).overrideTypes<Row[], {merge:false}>();
+    }, 100000, keyOf);
+  }
+  const missingColumn = (err: {code?: string}) => ['42703','PGRST204'].includes(err.code || '');
+  const [stored, stayRows, delRows] = await Promise.all([
+    compact ? readPages<Row>((from,to) => supabase.from('departed_workers')
+      .select('id,worker_id,ho_va_ten,ma_nv,cccd,ktx,day,departed_date,departed_at,restored_at', {count:'exact'})
+      .is('restored_at',null).order('departed_at',{ascending:false}).order('id').range(from,to),
+      MAX_STORED_RECORDS,keyOf).then(rows => rows.map(rowToDepartedRecord))
+      .catch(err => { if (isMissingTableError(err)) return loadDepartedStore(); throw err; })
+      : loadDepartedStore(mode === 'refresh'),
+    history('worker_stay_history', STAY_COLS, 'archived_at').catch(err => {
+      if (!missingColumn(err)) throw err;
+      return history('worker_stay_history', STAY_COLS_FALLBACK, 'archived_at');
+    }),
+    compact ? [] : history('worker_deletion_log', 'id,ho_va_ten,ma_nv,ktx,day,deleted_at,hidden_from_reentry', 'deleted_at', true)
+      .catch(err => {
+        if (!missingColumn(err)) throw err;
+        return history('worker_deletion_log','id,ho_va_ten,ma_nv,ktx,day,deleted_at','deleted_at');
+      }),
   ]);
-
+  const reviews = new Map<string, DepartureReason>();
+  if (syncV3) {
+    const ids = stayRows.map(r=>String(r.id));
+    for(let start=0;start<ids.length;start+=80) {
+      const {data,error} = await supabase.from('ktx_departure_review').select('stay_id,reason').in('stay_id',ids.slice(start,start+80));
+      if(error) throw error;
+      for(const row of data || []) reviews.set(row.stay_id,row.reason);
+    }
+  }
   const byKey = new Map<string, DepartedWorkerRecord>();
   const nameCodeToKey = new Map<string, string>();
 
@@ -705,13 +593,12 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Pro
     if (isCurrentlyActive(rec.hoVaTen, rec.maNV, rec.cccd)) continue;
     if (calcRemainingRetentionDays(rec.departedAt || rec.departedDate) <= 0) continue;
     const key = buildIdentityKey(rec.hoVaTen, rec.maNV, rec.cccd);
-    byKey.set(key, rec);
+    if (!byKey.has(key)) byKey.set(key, { ...rec });
     const nc = `${removeAccents(rec.hoVaTen).toLowerCase()}|${(rec.maNV || '').toLowerCase()}`;
     nameCodeToKey.set(nc, key);
   }
 
   // 2. Merge historical rows from worker_stay_history
-  const stayRows = (stayRes?.data || []) as unknown as Record<string, unknown>[];
   for (const row of stayRows) {
     const name = String(row.ho_va_ten || '').trim();
     if (!name) continue;
@@ -754,7 +641,8 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Pro
       toTruong: String(row.to_truong || '').trim(),
       sdtToTruong: String(row.sdt_to_truong || '').trim(),
       ngayVaoKTX: String(row.ngay_vao_ktx || '').trim(),
-      reason: inferDepartureReason(note),
+      reason: reviews.get(rowId) || inferDepartureReason(note),
+      reviewed: reviews.has(rowId),
       note: note || undefined,
       departedDate,
       departedAt: String(row.archived_at || departedDate),
@@ -766,7 +654,6 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Pro
   }
 
   // 3. Merge rows from worker_deletion_log
-  const delRows = (delRes?.data || []) as unknown as Record<string, unknown>[];
   for (const row of delRows) {
     if (row.hidden_from_reentry === true) continue;
     const name = String(row.ho_va_ten || '').trim();
@@ -807,7 +694,7 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Pro
       toTruong: '',
       sdtToTruong: '',
       ngayVaoKTX: String(row.ngay_vao_ktx || '').trim(),
-      reason: 'nghi_viec',
+      reason: 'khac',
       departedDate,
       departedAt: rawDate || departedDate,
       source: 'deletion_log',

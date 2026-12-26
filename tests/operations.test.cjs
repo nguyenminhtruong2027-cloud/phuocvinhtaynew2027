@@ -284,3 +284,158 @@ test('Multi-Hub: đường dẫn cũ, tên thay thế và lịch sử', () => {
   assert.deepEqual(hub.movementScope('all'), {ktx:'', day:''});
   assert.deepEqual(hub.movementScope('B'), {ktx:'B', day:''});
 });
+
+test('Hàng chờ giữ biên bản cũ sau hơn 30 lần ký và đọc đủ trang ngắn', async () => {
+  const rows = Array.from({ length: 84 }, (_, i) => ({
+    id: String(i), status: i === 0 || i > 80 ? 'pending_ack' : 'acknowledged',
+    shift_date: '2026-01-01', checklist: [],
+  }));
+  let selection = rows;
+  const query = {
+    select() { return this; },
+    eq(key, value) { selection = selection.filter(row => row[key] === value); return this; },
+    order() { return this; },
+    range(from) { return { count: selection.length, data: selection.slice(from, from + 2), error: null }; },
+  };
+  const queue = unit('shiftHandover', {
+    './verifiedPages': pages,
+    '@/lib/supabase/client': { createClient: () => ({ from: () => query }) },
+  });
+  assert.deepEqual((await queue.fetchPendingHandovers()).map(row => row.id), ['0','81','82','83']);
+  query.range = () => ({ error: { message: 'mất mạng' }, count: null, data: null });
+  await assert.rejects(queue.fetchPendingHandovers(), /mất mạng/);
+});
+
+test('Đọc 31 bảng theo thứ tự với tối đa bốn yêu cầu đồng thời', async () => {
+  const keys = Array.from({ length: 31 }, (_, i) => i);
+  let inflight = 0, peak = 0;
+  const result = await pages.mapLimited(keys, async key => {
+    peak = Math.max(peak, ++inflight);
+    await new Promise(resolve => setImmediate(resolve));
+    inflight--;
+    return key;
+  });
+  assert.deepEqual(result, keys);
+  assert.equal(peak, 4);
+  await assert.rejects(pages.mapLimited(keys, async () => { throw Error('offline'); }), /offline/);
+});
+
+test('Cổng công nhân xóa mã cũ, không nhớ CCCD, mã cá nhân hết hạn và có thể hủy', () => {
+  const saved = new Map();
+  global.window = { localStorage: {
+    setItem: (k,v) => saved.set(k,v), getItem: k => saved.get(k), removeItem: k => saved.delete(k),
+  }};
+  try {
+    const portal = unit('workerPortal');
+    const key = portal.PORTAL_SAVED_CODE_KEY;
+    saved.set(key, 'NV-CU');
+    assert.equal(portal.loadSavedPortalCode(), '');
+    assert.equal(saved.size, 0);
+    portal.savePortalCode('000000000000');
+    assert.equal(saved.size, 0);
+    portal.savePortalCode('NV-TEST');
+    assert.equal(portal.loadSavedPortalCode(), 'NV-TEST');
+    saved.set(key, JSON.stringify({ employee: 'NV-TEST', expires: Date.now()-1 }));
+    assert.equal(portal.loadSavedPortalCode(), '');
+    portal.savePortalCode('NV-TEST');
+    portal.clearSavedPortalCode();
+    assert.equal(saved.size, 0);
+  } finally { delete global.window; }
+});
+
+test('Điểm sức khỏe giải thích đúng khoản trừ và không suy diễn khi thiếu kết quả', () => {
+  const { healthScore } = unit('healthScore');
+  const clean = { secPassed:23, secTotal:23, unknown:0, warnings:0, unprotected:0,
+    idxReady:15, idxTotal:15, bedDrift:0, dupCount:0, formattingIssues:0 };
+  assert.equal(healthScore(clean).score, 100);
+  const drift = healthScore({...clean,bedDrift:6});
+  assert.equal(drift.score,94);
+  assert.equal(drift.deductions[0].points,6);
+  assert.equal(healthScore({...clean,dupCount:2}).score,94);
+  assert.equal(healthScore({...clean,secPassed:22,unknown:1}).score,null);
+  assert.equal(healthScore({...clean,idxTotal:0,idxReady:0}).score,null);
+});
+
+test('Departures count and list agree across stay, active, duplicate and deletion records',async()=>{
+  const now = new Date().toISOString();
+  const rows = Array.from({length:13},(_,i)=>({id:String(i),ma_nv:'TEST'+i,ho_va_ten:'Worker '+i,ktx:'A',archived_at:now,departed_at:now,reason:'nghi_viec'}));
+  const data={ktx_departure_review:[],departed_workers:rows.slice(0,4),worker_stay_history:rows,
+    worker_deletion_log:[{...rows[0],deleted_at:now},{id:'99',ho_va_ten:'Only deleted',ma_nv:'DEL',deleted_at:now}]};
+  const from=table=>{
+    const result={data:data[table],count:data[table].length,error:null};
+    for(const fn of ['in','is','order','select','range','gte','or','overrideTypes'])result[fn]=()=>result;
+    return result;
+  };
+  const dep=unit('departedWorkers',{
+    './verifiedPages':unit('verifiedPages'),
+    '@/lib/supabase/client':{createClient:()=>({from})},
+    '@/data/workers':{removeAccents:s=>s},
+    '@/lib/vnDate':{getVNDateString:()=>now.slice(0,10)},
+    '@/lib/vnAddress2025':{extractAddress2025FromNote:s=>({cleanNote:s,meta:{}})}
+  });
+  const active=[{maNV:'TEST12',hoVaTen:'Worker 12'}];
+  const menu=await dep.fetchAllDepartedWorkers(active,'count');
+  const list=await dep.fetchAllDepartedWorkers(active);
+  assert.equal(menu.length,12);
+  if(dep.syncV3){
+    data.ktx_departure_review.push({stay_id:'5',reason:'dieu_chuyen'});
+    const reviewed=await dep.fetchAllDepartedWorkers(active,'count');
+    assert.equal(reviewed.length,12);
+    assert.equal(reviewed.filter(r=>r.source==='stay_history'&&!r.reviewed).length,7);
+    assert.equal(reviewed.find(r=>r.reviewed).reason,'dieu_chuyen');
+  }
+  assert.equal(list.filter(r=>r.source==='departed_store').length,4);
+  assert.equal(list.filter(r=>r.source==='stay_history').length,8);
+  assert.equal(list.filter(r=>r.source==='deletion_log').length,1);
+  assert.deepEqual(menu.map(r=>r.id),list.filter(r=>r.source!=='deletion_log').map(r=>r.id));
+});
+
+test('Departure confirmation requires an explicit reason, valid date and deletion note',()=>{
+  const {departureIssue}=unit('departedWorkers');
+  const today='2026-12-26';
+  assert.ok(departureIssue(true,null,today,'',today));
+  assert.ok(departureIssue(true,'dieu_chuyen','2026-02-30','',today));
+  assert.ok(departureIssue(true,'nghi_viec','2026-12-27','',today));
+  assert.ok(departureIssue(false,null,today,'  ',today));
+  assert.equal(departureIssue(false,null,today,'duplicate',today),'');
+  assert.equal(departureIssue(true,'dieu_chuyen',today,'',today),'');
+});
+
+test('Arrival planning respects room gender, unit, vacancies and shortage',()=>{
+ const {planArrival}=unit('inventory');
+ const r=(key,ready,occupied,gender,units=[])=>({key,ready,occupied,gender,units});
+ const input=[r('A',12,0,'auto'),r('B',3,1,'male'),r('C',1,2,'male',['X']),r('D',20,0,'female'),r('E',0,2,'auto')];
+ const plan=planArrival(input,18,'male',' x ');
+ assert.deepEqual(plan.allocations.map(a=>a.key),['C','B','A']);
+ assert.equal(plan.remaining,2);
+ assert.equal(planArrival(input,2,'female','').allocations[0].places,2);
+ assert.equal(planArrival(input,-1,'male',''),null);
+ assert.equal(input[0].key,'A');
+});
+
+test('One-zone and multi-zone A4, Zalo and XLSX use identical headcount, capacity and vacancies',()=>{
+  const XLSX=require('xlsx');
+  let workbook;
+  const excel=unit('exportExcel',{xlsx:XLSX});
+  const report=unit('zoneAnalytics',{'@/lib/exportExcel':{exportMultiSheetExcel(sheets){
+    const book=XLSX.utils.book_new();
+    for (const sheet of sheets) XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(sheet.data),sheet.name);
+    workbook=XLSX.read(XLSX.write(book,{type:'buffer',bookType:'xlsx'}),{type:'buffer'});
+    return true;
+  }}});
+  assert.equal(typeof excel.exportMultiSheetExcel,'function');
+  const a={ktxKey:'a',code:'A',ktxName:'Alpha',activeWorkers:16,totalCapacity:638,vacantBeds:622,occupancyPct:3,tamTruRegistered:13,tamTruOverdue:3};
+  const b={...a,ktxKey:'b',code:'B',ktxName:'Beta',activeWorkers:0,totalCapacity:1216,vacantBeds:1216};
+  for (const rows of [[a],[a,b]]) {
+    const total={...a,zoneCount:rows.length,totalCapacity:rows.length===1?638:1854,vacantBeds:rows.length===1?622:1838};
+    assert.deepEqual(report.occupancyPrintCells('KTX',total).slice(2,5),[total.totalCapacity,16,total.vacantBeds]);
+    const msg=report.formatDailyPulseForZalo(total,rows,rows.length===1?a:null);
+    assert.ok(msg.includes('16/'+total.totalCapacity));
+    assert.ok(msg.includes('Trống '+total.vacantBeds));
+    assert.equal(msg.includes('Beta'),rows.length===2);
+    report.exportMultiZoneAnalyticsExcel(total,rows,new Map(rows.map(r=>[r.ktxKey,{rooms:[]}])));
+    assert.equal(workbook.SheetNames.length,rows.length+2);
+    const last=XLSX.utils.sheet_to_json(workbook.Sheets.So_sanh_tung_khu).at(-1);
+    assert.deepEqual([last['Sức chứa'],last['Đang ở'],last['Giường trống']],[total.totalCapacity,16,total.vacantBeds]);
+  }
+});

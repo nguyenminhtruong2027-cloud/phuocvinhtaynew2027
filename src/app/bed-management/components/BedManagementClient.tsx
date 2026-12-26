@@ -1,4 +1,6 @@
 'use client';
+import { inventory, planArrival, type ArrivalRoom } from '@/lib/inventory';
+import { matchesKtxScope } from '@/lib/operationalTruth';
 
 import {liveHubOrAll} from '@/lib/hubPolicy';
 import {confirmedCheckout} from '@/lib/confirmedCheckout'
@@ -355,8 +357,9 @@ export default function BedManagementClient() {
 
   const [assignTarget, setAssignTarget] = useState<BedRow | null>(null);
   const [candidateSearch, setCandidateSearch] = useState('');
-  const [handoverId,setHandoverId]=useState('')
+  const [immediateReleaseId,setImmediateReleaseId]=useState('')
   const [drawerBed, setDrawerBed] = useState<BedRow | null>(null);
+  useEffect(() => setImmediateReleaseId(''), [drawerBed?.id]);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [swapSourceBed, setSwapSourceBed] = useState<BedRow | null>(null);
   const [swapSearch, setSwapSearch] = useState('');
@@ -765,6 +768,14 @@ export default function BedManagementClient() {
     if(state==='occupied'&&(!occupant||getReservationForBed(b)))return 'conflict'
     return state
   },[getReservationForBed,roomLocks,workerBySlot])
+  const roomCoverage = useMemo(() => {
+    const { rows, duplicates } = inventory(facilitiesList.filter(f =>
+      hubVisible(f.ktx) && (!filterKtx || matchesKtxScope(f.ktx,filterKtx)) &&
+      (!filterDay || f.day?.trim() === filterDay.trim()) &&
+      (!filterRoom || normalizeRoomLabel(f.phong_khu_vuc || '') === normalizeRoomLabel(filterRoom))));
+    const fitted = rows.filter(f => Number(f.giuong) > 0).length;
+    return {total:rows.length, fitted, missing:rows.length-fitted, duplicates:duplicates.length};
+  }, [facilitiesList, hubVisible, filterKtx, filterDay, filterRoom]);
   const bedsFiltered = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return (beds || []).filter(b => {
@@ -777,7 +788,7 @@ export default function BedManagementClient() {
       if (!ktx || !day || !room || !bedNo) return false;
       const roomNormKey = `${ktx}||${day}||${normalizeRoomLabel(room)}`;
       if (nonOperationalRoomKeys.has(roomNormKey) && b?.status !== 'occupied') return false;
-      if (filterKtx && ktx !== filterKtx.trim()) return false;
+      if (filterKtx && !matchesKtxScope(ktx,filterKtx)) return false;
       if (filterDay && day !== filterDay.trim()) return false;
       if (filterRoom && room !== filterRoom.trim()) return false;
       const resv = getReservationForBed(b);
@@ -1080,6 +1091,33 @@ export default function BedManagementClient() {
     () => (workers || []).filter(w => w?.id && !occupiedIds.has(w.id)),
     [workers, occupiedIds]
   );
+
+  const [arrivalSize,setArrivalSize] = useState('');
+  const [arrivalGender,setArrivalGender] = useState<'male'|'female'>('male');
+  const [arrivalUnit,setArrivalUnit] = useState('');
+  const planningArrival = !!arrivalSize;
+  const arrivalRooms = useMemo(() => {
+    if (!planningArrival || !holdsVerified || !verifiedBeds || !roomsLoaded || !filterKtx ||
+      filterStatus !== 'all' || deferredSearchQuery.trim()) return null;
+    const result: ArrivalRoom[] = [];
+    for (const r of roomGroups) {
+      if (!r.cap || r.overloaded || r.maintenance || r.beds.some(b => !canWriteBed(b))) continue;
+      const key = [r.ktx,r.day,r.room].join('||');
+      const states = r.beds.map(stateOf);
+      if (states.some(state => state !== 'ready' && state !== 'occupied')) continue;
+      const occupants = r.beds.filter(b=>b.status==='occupied').map(b=>getWorkerForBed(b));
+      if (occupants.some(w=> !/^(nam|male|nữ|nu|female)$/i.test(w?.gioiTinh?.trim() || ''))) continue;
+      if (r.maleCount && r.femaleCount) continue;
+      const gender = roomGenderMap[key] || 'auto';
+      if ((gender === 'male' && r.femaleCount) || (gender === 'female' && r.maleCount)) continue;
+      result.push({key,occupied:r.occupied,units:occupants.map(w=>w?.donVi || ''),
+        ready:Math.min(r.cap-r.occupied,states.filter(x=>x==='ready').length),
+        gender:r.femaleCount?'female':r.maleCount?'male':gender});
+    }
+    return result;
+  },[planningArrival,holdsVerified,verifiedBeds,roomsLoaded,filterKtx,filterStatus,deferredSearchQuery,roomGroups,canWriteBed,stateOf,getWorkerForBed,roomGenderMap]);
+  const arrivalPlan = useMemo(()=>arrivalRooms && planArrival(arrivalRooms,Number(arrivalSize),arrivalGender,arrivalUnit),
+    [arrivalRooms,arrivalSize,arrivalGender,arrivalUnit]);
 
   const sparseRoomsCount = useMemo(
     () => roomGroups.filter(r => r.occupied > 0 && r.occupied <= 5).length,
@@ -1698,9 +1736,9 @@ export default function BedManagementClient() {
       const targetMaNv=workerRef.maNV
       if(!(await confirmDialog({title:'Xác nhận trả giường',message:'Xác nhận xóa hồ sơ đang ở của '+targetName+' tại '+[bed.ktx,bed.day,bed.phong_so,bed.giuong].join(' / ')+' và trả giường?',confirmLabel:'Xóa & trả giường',tone:'danger'})))return
       const actor=currentUser?.name||currentUser?.email||'Admin'
-      const handover=handoverId===bed.id
+      const handover=immediateReleaseId!==bed.id
       const deletedWorkerIds=await confirmedCheckout(supabase,bed,workerRef,handover)
-      setHandoverId('')
+      setImmediateReleaseId('')
       window.dispatchEvent(new Event('stay_refresh'))
       const deletedWorkerId=deletedWorkerIds[0]
       const deletedSet=new Set(deletedWorkerIds)
@@ -1745,7 +1783,7 @@ export default function BedManagementClient() {
     } finally {
       setBusy(false);
     }
-  }, [handoverId,drawerBed, canWriteBed, resolveLiveWorkerForBed, supabase, currentUser, markContextWorkersDeleted, setContextWorkers, addLog, refreshWorkers]);
+  }, [immediateReleaseId,drawerBed, canWriteBed, resolveLiveWorkerForBed, supabase, currentUser, markContextWorkersDeleted, setContextWorkers, addLog, refreshWorkers]);
 
   const setBedStatus = useCallback(
     async (bed: BedRow, status: BedStatus) => {
@@ -2411,6 +2449,25 @@ export default function BedManagementClient() {
           </div>
         </div>
 
+        {!!roomCoverage.total && <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-xl border border-bdr bg-surf px-3 py-2 text-xs text-mu">
+          <b className="text-tx">{roomCoverage.total} phòng lưu trú</b>
+          <span>{roomCoverage.fitted} đã lắp giường</span>
+          <span className={roomCoverage.missing ? 'text-wn' : ''}>{roomCoverage.missing} chưa lắp giường</span>
+          {!!roomCoverage.duplicates && <span className="text-wn">{roomCoverage.duplicates} nhóm phòng trùng · chỉ tính một lần</span>}
+        </div>}
+        <details className="rounded-xl border border-bdr bg-surf px-3 py-2 text-xs text-tx">
+          <summary className="font-semibold cursor-pointer">Dự tính tiếp nhận đoàn</summary>
+          <p className="my-2 text-mu">Chỉ gợi ý trong khu, dãy và phòng đang chọn. Ưu tiên cùng đơn vị rồi đến phòng đang ở. Không giữ chỗ.</p>
+          <div className="flex flex-wrap gap-2">
+            <input type="number" min="1" aria-label="Số người trong đoàn" placeholder="Số người" value={arrivalSize} onChange={e=>setArrivalSize(e.target.value)} className="w-28 rounded-lg bg-bg border border-bdr p-2"/>
+            <select aria-label="Giới tính đoàn" value={arrivalGender} onChange={e=>setArrivalGender(e.target.value==='male'?'male':'female')} className="rounded-lg bg-bg border border-bdr p-2"><option value="male">Nam</option><option value="female">Nữ</option></select>
+            <input aria-label="Đơn vị ưu tiên" placeholder="Đơn vị (tùy chọn)" value={arrivalUnit} onChange={e=>setArrivalUnit(e.target.value)} className="rounded-lg bg-bg border border-bdr p-2"/>
+          </div>
+          {planningArrival && <div className="mt-2 space-y-1" role="status">{!arrivalRooms ? 'Chọn một khu, bỏ tìm kiếm và chọn tất cả trạng thái. Chờ xác minh giường và giữ chỗ.' : !arrivalPlan ? 'Nhập số người nguyên dương.' : <>
+            <b>{arrivalPlan.allocations.length} phòng · {Number(arrivalSize)-arrivalPlan.remaining} chỗ phù hợp · thiếu {arrivalPlan.remaining}</b>
+            {arrivalPlan.allocations.map(a=><p key={a.key}>{a.key.split('||').join(' · ')} — {a.places} người</p>)}
+          </>}</div>}
+        </details>
         {/* Clean Stats Strip (2-col mobile / 3-col sm / 6-col desktop) */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
           {[
@@ -3399,7 +3456,7 @@ export default function BedManagementClient() {
                         <p className="text-[11px] font-extrabold text-tx uppercase tracking-wider flex items-center gap-1.5">
                           <DoorOpen size={12} className="text-dgr" /> Trả phòng / Check-out khỏi KTX
                         </p>
-                        <HandoverOption active={drawerBed.id===handoverId} change={on=>setHandoverId(on?drawerBed.id:'')}/>
+                        <HandoverOption active={drawerBed.id!==immediateReleaseId} change={on=>setImmediateReleaseId(on?'':drawerBed.id)}/>
                         <button
                           type="button"
                           disabled={busy}

@@ -67,7 +67,7 @@ import {
 } from '@/lib/maintenanceTickets';
 import {
   DEPARTURE_REASON_META,
-  recordDepartedWorkers,
+  recordDepartedWorkers, syncV3, departureIssue,
   type DepartureReason,
 } from '@/lib/departedWorkers';
 import { normalizeGender } from '@/lib/roomGender';
@@ -99,7 +99,7 @@ export default function GlobalInspectorDrawer() {
   const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
   const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   const { addLog } = useAudit();
-  const { workers, workerIndex, updateWorker, deleteWorker, updateTamTruStatus } = useWorkers();
+  const { workers, workerIndex, updateWorker, deleteWorker, deleteWorkers, updateTamTruStatus } = useWorkers();
   const { activeTickets, allActiveTickets, policy, selectedKtxScope, refreshOperations } = useOperations();
   const { zones: ktxZones } = useKtxZones();
   const {
@@ -136,7 +136,7 @@ export default function GlobalInspectorDrawer() {
   const [draftDiaChiStatus, setDraftDiaChiStatus] = useState<AddressStandardizationStatus | undefined>(undefined);
   const [savingAddress, setSavingAddress] = useState(false);
 
-  const [checkoutReason, setCheckoutReason] = useState<DepartureReason>('nghi_viec');
+  const [checkoutReason, setCheckoutReason] = useState<DepartureReason | ''>('');
   const [checkoutDate, setCheckoutDate] = useState(() => getVNDateString());
   const [checkoutNote, setCheckoutNote] = useState('');
   const [submittingCheckout, setSubmittingCheckout] = useState(false);
@@ -266,7 +266,7 @@ export default function GlobalInspectorDrawer() {
     } else {
       setWorkerPanel('none');
     }
-    setCheckoutReason('nghi_viec');
+    setCheckoutReason('');
     setCheckoutDate(getVNDateString());
     setCheckoutNote('');
   }, [activeTarget?.key, activeTarget?.initialAction, activeTarget?.type]);
@@ -702,9 +702,14 @@ export default function GlobalInspectorDrawer() {
       toast.error('Bạn không có quyền thực hiện trả phòng ngoài phạm vi phụ trách.');
       return;
     }
+    const issue=departureIssue(true,checkoutReason || null,checkoutDate,checkoutNote,getVNDateString());
+    if (!checkoutReason || issue) {toast.error(issue);return;}
     setSubmittingCheckout(true);
     try {
       const actor = currentUser?.name || currentUser?.email || 'Quản lý KTX';
+      if(syncV3) {
+        await deleteWorkers([currentWorker.id],{reason:checkoutReason,note:checkoutNote,departedDate:checkoutDate,versions:new Map([[currentWorker.id,currentWorker.updatedAt]])});
+      } else {
       await recordDepartedWorkers([currentWorker], {
         reason: checkoutReason,
         note: checkoutNote.trim() || undefined,
@@ -712,6 +717,7 @@ export default function GlobalInspectorDrawer() {
         actor,
       });
       await deleteWorker(currentWorker.id);
+      }
       addLog(
         currentUser?.email || 'system',
         'CHECKOUT_APPROVED',
@@ -1335,6 +1341,7 @@ export default function GlobalInspectorDrawer() {
                                     onChange={e => setCheckoutReason(e.target.value as DepartureReason)}
                                     className="w-full min-h-[40px] rounded-lg border border-bdr2 bg-surf px-2.5 py-1.5 text-xs font-semibold text-tx focus:outline-none focus:border-dgr"
                                   >
+                                    <option value="">Chọn lý do rời KTX</option>
                                     {(Object.keys(DEPARTURE_REASON_META) as DepartureReason[]).map(r => (
                                       <option key={r} value={r}>
                                         {DEPARTURE_REASON_META[r].label}
