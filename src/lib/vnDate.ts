@@ -70,3 +70,9 @@ export function daysSinceVN(rawDate?: string | null): number | null {
   const targetUtc = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
   return Math.floor((todayUtc - targetUtc) / (24 * 60 * 60 * 1000));
 }
+
+export function formatDateVNDisplay(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}

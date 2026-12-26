@@ -50,8 +50,8 @@ export default function DailyArchive({ scope }: { scope: string }) {
     }
   }
   return (
-    <details className="rounded-xl border border-bdr bg-surf p-3 text-sm text-tx">
-      <summary className="cursor-pointer font-bold">Tra cứu số liệu đã chốt · {area}</summary>
+    <section className="rounded-xl border border-bdr bg-surf p-3 text-sm text-tx">
+      <h3 className="font-bold">Số liệu đã chốt · {area}</h3>
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <label>
           Đến ngày{' '}
@@ -132,6 +132,6 @@ export default function DailyArchive({ scope }: { scope: string }) {
           </table>
         </div>
       )}
-    </details>
+    </section>
   );
 }

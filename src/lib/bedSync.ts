@@ -1,6 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import type { Worker } from '@/data/workers';
-import { normalizeRoomLabel } from '@/lib/facilityCapacity';
+export { normalizeDayKey, normalizeKtxCompact } from '@/lib/facilityCapacity';
+import { normalizeDayKey, normalizeKtxCompact, normalizeRoomLabel } from '@/lib/facilityCapacity';
 
 export function normalizeBedLabel(raw?: string | null): string {
   if (!raw) return '';
@@ -9,25 +10,6 @@ export function normalizeBedLabel(raw?: string | null): string {
   while (cleaned !== prev) {
     prev = cleaned;
     cleaned = cleaned.replace(/^(?:giường|giuong|g[.\s]*)\s*/i, '').trim();
-  }
-  if (/^\d+$/.test(cleaned)) {
-    return String(parseInt(cleaned, 10));
-  }
-  return cleaned.toLowerCase();
-}
-
-export function normalizeKtxCompact(raw?: string | null): string {
-  if (!raw) return '';
-  return String(raw).normalize('NFC').replace(/[\s\-_.]+/g, '').toLowerCase();
-}
-
-export function normalizeDayKey(raw?: string | null): string {
-  if (!raw) return '';
-  let cleaned = String(raw).normalize('NFC').trim();
-  let prev = '';
-  while (cleaned !== prev) {
-    prev = cleaned;
-    cleaned = cleaned.replace(/^(?:dãy|day|khu|block|d[.\s]*)\s*/i, '').trim();
   }
   if (/^\d+$/.test(cleaned)) {
     return String(parseInt(cleaned, 10));

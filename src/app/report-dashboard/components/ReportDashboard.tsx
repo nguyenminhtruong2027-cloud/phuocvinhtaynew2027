@@ -49,8 +49,9 @@ import {
   getVNDateString,
   loadLocalFluctuationBaseline,
 } from '@/lib/workerFluctuation';
-import { daysSinceVN } from '@/lib/vnDate';
+import { daysSinceVN, formatDateVNDisplay as formatDateVN } from '@/lib/vnDate';
 import dynamic from 'next/dynamic';
+import { History } from 'lucide-react';
 const DailyArchive=dynamic(()=>import('./DailyArchive'));
 const MovementChart=dynamic(()=>import('./MovementChart'),{ssr:false,loading:()=> <div className="h-[230px] grid place-items-center">Đang tải biểu đồ…</div>});
 const DailyBriefingModal=dynamic(()=>import('@/app/components/DailyBriefingModal'));
@@ -65,7 +66,7 @@ type GenderFilter = 'all' | 'male' | 'female';
 type UnitFilter = 'all' | 'xd' | 'me' | 'vincons' | 'other';
 type TamTruFilter = 'all' | 'registered' | 'unregistered' | 'overdue';
 type KtxFilter = string;
-type ActiveTab = 'toan-khu' | 'tong-quan' | 'bien-dong';
+type ActiveTab = 'toan-khu' | 'tong-quan' | 'bien-dong' | 'archive';
 type FluctuationType = 'all' | 'tang' | 'giam' | 'rong';
 type CutoffMode = FluctuationCutoffMode;
 
@@ -136,11 +137,7 @@ function getDefaultDateRange(): { from: string; to: string } {
   return getDefaultVNDateRange(30);
 }
 
-function formatDateVN(dateStr: string): string {
-  if (!dateStr) return '';
-  const [y, m, d] = dateStr.split('-');
-  return `${d}/${m}/${y}`;
-}
+
 
 // ─── Custom Dark Tooltip ──────────────────────────────────────────────────────
 
@@ -238,7 +235,7 @@ export default function ReportDashboard() {
   const [flLoading, setFlLoading] = useState(false);
   const [flError, setFlError] = useState<string | null>(null);
   const [lastFetched, setLastFetched] = useState<string>('');
-  const realtimeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reportSequence = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -292,8 +289,6 @@ export default function ReportDashboard() {
     return { maintenanceBeds: supportRows.beds.filter(matches).length, pendingCheckouts, pendingRegistrations: pending.length - pendingCheckouts };
   }, [supportRows, filters.ktx, visible]);
 
-  const [visitedBienDong, setVisitedBienDong] = useState(false);
-  const lastFetchedFluctKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -303,14 +298,13 @@ export default function ReportDashboard() {
       if (ktxParam) setInitialZoneParam(ktxParam);
       if (tabParam === 'bien-dong' || tabParam === 'tong-quan' || tabParam === 'toan-khu') {
         setActiveTab(tabParam);
-        if (tabParam === 'bien-dong') setVisitedBienDong(true);
       }
     }
   }, []);
 
+  React.useEffect(()=>{if(isAdmin && new URLSearchParams(location.search).get('tab')==='archive') setActiveTab('archive');},[isAdmin]);
   const handleTabChange = useCallback((nextTab: ActiveTab) => {
     setActiveTab(nextTab);
-    if (nextTab === 'bien-dong') setVisitedBienDong(true);
     if (typeof window !== 'undefined') {
       try {
         const url = new URL(window.location.href);
@@ -385,6 +379,7 @@ export default function ReportDashboard() {
 
   // ── Fetch fluctuation data directly & paginated from Supabase ──
   const fetchFluctuation = useCallback(async (opts?: { silent?: boolean }) => {
+    const request = ++reportSequence.current;
     const silent = Boolean(opts?.silent);
     if (!silent) setFlLoading(true);
     setFlError(null);
@@ -400,6 +395,7 @@ export default function ReportDashboard() {
         ignoreBaseline: showPreBaselineData,
       });
 
+      if (request !== reportSequence.current) return;
       setDailyData(report.daily);
       setSummary(report.summary);
       setTodayFluctuation(report.today);
@@ -409,53 +405,45 @@ export default function ReportDashboard() {
       const now = new Date();
       setLastFetched(now.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }));
     } catch (err: any) {
+      if (request !== reportSequence.current) return;
       setFlError(err?.message || 'Lỗi tải dữ liệu biến động');
     } finally {
-      if (!silent) setFlLoading(false);
+      if (request === reportSequence.current) setFlLoading(false);
     }
-  }, [flFilter, baselineConfig.baselineDate, showPreBaselineData]);
+  }, [flFilter.dateFrom, flFilter.dateTo, flFilter.ktx, flFilter.day, flFilter.cutoffMode, baselineConfig.baselineDate, showPreBaselineData]);
 
-  // Fetch only when bien-dong has been visited & filter changes (no spinner flicker on tab switch)
+  // One load per scope. The type filter only changes the displayed rows.
+  const scheduleReport = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!visitedBienDong) return;
-    const key = JSON.stringify({
-      ...flFilter,
-      baselineDate: baselineConfig.baselineDate,
-      showPreBaselineData,
-    });
-    const alreadyFetchedSameKey = lastFetchedFluctKeyRef.current === key && dailyData.length > 0;
-    lastFetchedFluctKeyRef.current = key;
-    fetchFluctuation({ silent: alreadyFetchedSameKey });
-  }, [visitedBienDong, flFilter, baselineConfig.baselineDate, showPreBaselineData, fetchFluctuation, dailyData.length]);
-
-  // Auto-sync silently whenever workers context updates (add / import / delete)
-  useEffect(() => {
-    if (visitedBienDong) {
-      fetchFluctuation({ silent: true });
-    }
-  }, [visitedBienDong, workers.length, fetchFluctuation]);
-
-  // Instant Supabase Realtime subscription on workers & worker_deletion_log via shared hub
-  useEffect(() => {
-    if (!visitedBienDong) return;
-
-    const scheduleSilentRefresh = () => {
-      if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
-      realtimeTimerRef.current = setTimeout(() => {
-        fetchFluctuation({ silent: true });
-      }, 300);
+    if (activeTab !== 'bien-dong') return;
+    const sequence = reportSequence;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void fetchFluctuation({ silent: true }), 400);
     };
-
-    const unsub = subscribeTablesChanges(['workers', 'worker_deletion_log'], scheduleSilentRefresh);
-
+    scheduleReport.current = schedule;
+    setFlLoading(true);
+    setDailyData([]);
+    setSummary(null);
+    setTodayFluctuation(null);
+    setLastFetched('');
+    const first = setTimeout(() => void fetchFluctuation(), 100);
+    const unsub = subscribeTablesChanges(['workers', 'worker_deletion_log'], schedule);
     return () => {
-      if (realtimeTimerRef.current) {
-        clearTimeout(realtimeTimerRef.current);
-        realtimeTimerRef.current = null;
-      }
+      ++sequence.current;
+      clearTimeout(first);
+      clearTimeout(timer);
+      scheduleReport.current = null;
       unsub();
     };
-  }, [visitedBienDong, fetchFluctuation]);
+  }, [activeTab, fetchFluctuation]);
+
+  const previousCount = useRef(workers.length);
+  useEffect(() => {
+    if (previousCount.current !== workers.length) scheduleReport.current?.();
+    previousCount.current = workers.length;
+  }, [workers.length]);
 
   const applyQuickRange = useCallback((days: number) => {
     const r = getDefaultVNDateRange(days);
@@ -1156,7 +1144,7 @@ export default function ReportDashboard() {
     <div className="min-h-screen bg-transparent text-tx">
       <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-4 sm:py-5 max-w-screen-2xl mx-auto space-y-5">
 
-        {isAdmin && <DailyArchive key={selectedKtxScope} scope={selectedKtxScope||'all'}/>}
+
         {/* ── Compact Module Header ── */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-bdr">
           <div className="flex items-center gap-3">
@@ -1167,13 +1155,13 @@ export default function ReportDashboard() {
               </h1>
               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-ok">
                 <Radio size={12} />
-                <span>Thời gian thực</span>
+                <span>{activeTab==='archive'?'Đã chốt':'Thời gian thực'}</span>
               </span>
             </div>
           </div>
 
           {/* Quick Refresh & Export Status */}
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className={activeTab==='archive'?'hidden':'flex items-center gap-2 flex-wrap'}>
             <button
               type="button"
               onClick={() => {
@@ -1217,21 +1205,17 @@ export default function ReportDashboard() {
                 <span>Xuất Excel Biến Động</span>
               </button>
             )}
-            <button
+            {activeTab !== 'bien-dong' && <button
               onClick={async () => {
-                if (activeTab === 'bien-dong') {
-                  await fetchFluctuation();
-                } else {
-                  await Promise.all([refreshWorkers(), loadFacilities(), loadSupportCounts()]);
-                  toast.success('Đã làm mới số liệu tổng quan.');
-                }
+                await Promise.all([refreshWorkers(), loadFacilities(), loadSupportCounts()]);
+                toast.success('Đã làm mới số liệu tổng quan.');
               }}
-              disabled={flLoading || workersRefreshing}
+              disabled={workersRefreshing}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surf border border-bdr2 hover:bg-act text-xs font-semibold text-tx shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
             >
-              <RefreshCw size={13} className={flLoading || workersRefreshing ? 'animate-spin text-pri2' : 'text-mu'} />
+              <RefreshCw size={13} className={workersRefreshing ? 'animate-spin text-pri2' : 'text-mu'} />
               <span>Làm mới</span>
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -1244,14 +1228,15 @@ export default function ReportDashboard() {
             { id: 'toan-khu', label: 'So sánh đa khu', icon: Building2 },
             { id: 'tong-quan', label: 'Theo khu đã chọn', icon: BarChart2 },
             { id: 'bien-dong', label: 'Biến động vào / ra', icon: ArrowRightLeft },
+            ...(isAdmin ? [{ id: 'archive' as const, label: 'Lịch sử chốt', icon: History }] : []),
           ]}
         />
 
         {/* ══════════════════════════════════════════════════════════════════════ */}
-        <p className="text-xs text-mu" role="status">
+        {activeTab === 'archive' ? (isAdmin && <DailyArchive key={selectedKtxScope} scope={selectedKtxScope||'all'}/>) : <p className="text-xs text-mu" role="status">
           {activeTab === 'toan-khu' ? 'Excel, A4 và Zalo dùng khu đang xem chi tiết hoặc tất cả khu trong bảng so sánh.' :
             'Phạm vi báo cáo · ' + ((activeTab === 'bien-dong' ? (flFilter.ktx || 'all') : filters.ktx) === 'all' ? 'Tất cả khu được phép xem' : (activeTab === 'bien-dong' ? (flFilter.ktx || 'all') : filters.ktx))}
-        </p>
+        </p>}
         {/* TAB 0: TOÀN KHU & TỪNG KHU                                            */}
         {/* ══════════════════════════════════════════════════════════════════════ */}
         {activeTab === 'toan-khu' && (
@@ -1590,8 +1575,8 @@ export default function ReportDashboard() {
         {/* ══════════════════════════════════════════════════════════════════════ */}
         {/* TAB 2: BIẾN ĐỘNG VÀO / RA                                             */}
         {/* ══════════════════════════════════════════════════════════════════════ */}
-        {visitedBienDong && (
-          <div className={activeTab === 'bien-dong' ? 'space-y-6 block' : 'hidden'}>
+        {activeTab === 'bien-dong' && (
+          <div className="space-y-6">
 
             {/* ── Today Live Real-Time Summary Strip ── */}
             {todayFluctuation && (

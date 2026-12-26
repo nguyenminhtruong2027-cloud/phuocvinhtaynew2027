@@ -3,7 +3,7 @@
 import { Worker, isActiveResident, naturalSortCompare } from '@/data/workers';
 import { exportToExcel } from '@/lib/exportExcel';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
-import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import { daysSinceVN, getVNDateString, formatDateVNDisplay } from '@/lib/vnDate';
 import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export type TeamGroupDimension = 'toTruong' | 'tieuDoan' | 'donVi';
@@ -215,11 +215,7 @@ function dimensionPrefix(d: TeamGroupDimension): string {
   return 'Đơn vị';
 }
 
-function formatDateVNDisplay(isoDate: string): string {
-  const parts = isoDate.split('-');
-  if (parts.length !== 3) return isoDate;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
+
 
 /** Template 1: Full team headcount & room roster for Zalo */
 export function buildTeamRosterZaloMessage(group: TeamGroupSummary): string {
