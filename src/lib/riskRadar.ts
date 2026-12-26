@@ -18,6 +18,7 @@ import type { BlacklistRecord, DisciplineRecord } from '@/lib/disciplineService'
 import { isBlacklistRecordEffective } from '@/lib/disciplineService';
 import { loadOperationalPolicy } from '@/lib/operationalConfig';
 import { matchesKtxScope } from '@/lib/operationalTruth';
+import { normalizeDayKey, normalizeKtxCompact } from '@/lib/bedSync';
 
 export type RiskSeverity = 'critical' | 'high' | 'medium';
 
@@ -102,25 +103,12 @@ export function computeOperationalRisks(input: {
     ) {
       return false;
     }
-    if (ktxFilter && ktxFilter !== 'all' && (w.ktx || '').trim() !== ktxFilter.trim()) {
-      return false;
-    }
-    return true;
+    return matchesKtxScope(w.ktx, ktxFilter);
   });
 
-  const scopedFacilities = facilities.filter(f => {
-    if (ktxFilter && ktxFilter !== 'all' && (f.ktx || '').trim() !== ktxFilter.trim()) {
-      return false;
-    }
-    return true;
-  });
+  const scopedFacilities = facilities.filter(f => matchesKtxScope(f.ktx, ktxFilter));
 
-  const scopedTickets = tickets.filter(t => {
-    if (ktxFilter && ktxFilter !== 'all' && (t.ktx || '').trim() !== ktxFilter.trim()) {
-      return false;
-    }
-    return true;
-  });
+  const scopedTickets = tickets.filter(t => matchesKtxScope(t.ktx, ktxFilter));
 
   const risks: OperationalRiskItem[] = [];
 
@@ -179,10 +167,28 @@ export function computeOperationalRisks(input: {
   }
 
   // 2. Room occupancy, gender mixing, overload, fragmentation & gender capacity runway
+  const roomDisplayByNorm = new Map<string, { ktx: string; day: string; room: string }>();
+  const hiddenOrFunctionalNorm = new Set<string>();
+  scopedFacilities.forEach(f => {
+    const roomName = (f.phong_khu_vuc || '').trim();
+    const nKey = `${normalizeKtxCompact(f.ktx)}||${normalizeDayKey(f.day)}||${normalizeRoomLabel(roomName)}`;
+    if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) {
+      if (f.ktx && f.day && roomName) hiddenOrFunctionalNorm.add(nKey);
+      return;
+    }
+    if (f.ktx && f.day && roomName && !roomDisplayByNorm.has(nKey)) {
+      roomDisplayByNorm.set(nKey, { ktx: f.ktx.trim(), day: f.day.trim(), room: normalizeRoomLabel(roomName) });
+    }
+  });
+
   const workersByRoom = new Map<string, Worker[]>();
   activeWorkers.forEach(w => {
     if (!w.ktx || !w.day || !w.phongSo) return;
-    const key = `${w.ktx.trim()}||${w.day.trim()}||${normalizeRoomLabel(w.phongSo)}`;
+    const key = `${normalizeKtxCompact(w.ktx)}||${normalizeDayKey(w.day)}||${normalizeRoomLabel(w.phongSo)}`;
+    if (hiddenOrFunctionalNorm.has(key)) return;
+    if (!roomDisplayByNorm.has(key)) {
+      roomDisplayByNorm.set(key, { ktx: w.ktx.trim(), day: w.day.trim(), room: normalizeRoomLabel(w.phongSo) });
+    }
     if (!workersByRoom.has(key)) workersByRoom.set(key, []);
     workersByRoom.get(key)!.push(w);
   });
@@ -193,20 +199,13 @@ export function computeOperationalRisks(input: {
     const parts = rawKey.split('||');
     if (parts.length === 3) {
       normalizedGenderLabels.set(
-        `${parts[0].trim()}||${parts[1].trim()}||${normalizeRoomLabel(parts[2])}`,
+        `${normalizeKtxCompact(parts[0])}||${normalizeDayKey(parts[1])}||${normalizeRoomLabel(parts[2])}`,
         val
       );
     }
   });
 
-  const allRoomKeys = new Set<string>(workersByRoom.keys());
-  scopedFacilities.forEach(f => {
-    if ((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) return;
-    const roomName = (f.phong_khu_vuc || '').trim();
-    if (f.ktx && f.day && roomName) {
-      allRoomKeys.add(`${f.ktx.trim()}||${f.day.trim()}||${normalizeRoomLabel(roomName)}`);
-    }
-  });
+  const allRoomKeys = new Set<string>([...workersByRoom.keys(), ...roomDisplayByNorm.keys()]);
 
   let overloadedRoomsCount = 0;
   let mixedGenderRoomsCount = 0;
@@ -218,7 +217,11 @@ export function computeOperationalRisks(input: {
   let femaleOccupied = 0;
 
   allRoomKeys.forEach(key => {
-    const [ktx, day, room] = key.split('||');
+    const meta = roomDisplayByNorm.get(key);
+    const [ktxFallback, dayFallback, roomFallback] = key.split('||');
+    const ktx = meta?.ktx || ktxFallback;
+    const day = meta?.day || dayFallback;
+    const room = meta?.room || roomFallback;
     const roomWorkers = workersByRoom.get(key) || [];
     const cap = resolveRoomCapacity(capacities, ktx, day, room, DEFAULT_ROOM_CAPACITY);
     // Skip uninstalled 0-bed rooms with 0 occupants so they never skew capacity or alerts
@@ -381,7 +384,7 @@ export function computeOperationalRisks(input: {
     const ts = new Date(t.created_at).getTime();
     if (!Number.isNaN(ts) && ts >= thirtyDaysAgo) {
       const normRoom = normalizeRoomLabel(t.phong_so);
-      const key = `${(t.ktx || '').trim()}||${(t.day || '').trim()}||${normRoom}`;
+      const key = `${normalizeKtxCompact(t.ktx)}||${normalizeDayKey(t.day)}||${normRoom}`;
       const cur = ticketsByRoom30d.get(key) || {
         ktx: t.ktx || '',
         day: t.day || '',

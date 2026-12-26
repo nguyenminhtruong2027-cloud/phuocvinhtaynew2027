@@ -1002,24 +1002,33 @@ async function fetchCrossKtxTransferLogsInRange(
     const todayVN = getVNDateString();
     const effectiveFrom = dateFrom && dateFrom > todayVN ? todayVN : dateFrom;
     const effectiveTo = dateTo && dateTo < todayVN ? todayVN : dateTo;
+    const rows: RawCrossKtxTransferRow[] = [];
+    const MAX_ROWS = 10000;
 
-    let query = supabase
-      .from('audit_logs')
-      .select('id, timestamp, detail')
-      .eq('action', 'CROSS_KTX_TRANSFER')
-      .order('timestamp', { ascending: false })
-      .limit(2000);
+    for (let from = 0; from < MAX_ROWS; from += PAGE_SIZE) {
+      let query = supabase
+        .from('audit_logs')
+        .select('id, timestamp, detail')
+        .eq('action', 'CROSS_KTX_TRANSFER')
+        .order('timestamp', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
 
-    if (effectiveFrom) {
-      query = query.gte('timestamp', vnDateStartToUTCISO(effectiveFrom));
+      if (effectiveFrom) {
+        query = query.gte('timestamp', vnDateStartToUTCISO(effectiveFrom));
+      }
+      if (effectiveTo) {
+        query = query.lte('timestamp', vnDateEndToUTCISO(effectiveTo));
+      }
+
+      const { data, error } = await query;
+      if (error || !Array.isArray(data)) break;
+      const batch = data as RawCrossKtxTransferRow[];
+      rows.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
     }
-    if (effectiveTo) {
-      query = query.lte('timestamp', vnDateEndToUTCISO(effectiveTo));
-    }
 
-    const { data, error } = await query;
-    if (error || !Array.isArray(data)) return [];
-    return data as RawCrossKtxTransferRow[];
+    return rows;
   } catch {
     return [];
   }

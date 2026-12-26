@@ -303,6 +303,30 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const supportsAddress2025SchemaRef = useRef<boolean>(true);
   const hasWarmHydratedRef = useRef<boolean>(false);
   const maxUpdatedAtRef = useRef<string>('');
+  const serverCursorRef = useRef<string>('');
+  const SERVER_CURSOR_STORAGE_KEY = 'ktx_workers_server_cursor_v1';
+
+  const persistServerCursor = useCallback((iso: string) => {
+    serverCursorRef.current = iso;
+    if (typeof window === 'undefined') return;
+    try {
+      if (iso) window.sessionStorage.setItem(SERVER_CURSOR_STORAGE_KEY, iso);
+      else window.sessionStorage.removeItem(SERVER_CURSOR_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const advanceServerCursor = useCallback((rows: Worker[], reset = false) => {
+    let maxIso = reset ? '' : serverCursorRef.current;
+    for (const w of rows) {
+      const ts = w.updatedAt || '';
+      if (ts && ts > maxIso) maxIso = ts;
+    }
+    if (reset || maxIso !== serverCursorRef.current) {
+      persistServerCursor(maxIso);
+    }
+  }, [persistServerCursor]);
 
   const trackMaxUpdatedAt = useCallback((rows: Worker[]) => {
     let maxIso = '';
@@ -508,6 +532,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       uniqueRows.sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen));
       workerMetaByIdRef.current = metaMap;
       lastFetchedAtRef.current = Date.now();
+      advanceServerCursor(allRows, true);
       persistWorkersSnapshot(uniqueRows);
       setWorkers(uniqueRows);
     } catch (err: any) {
@@ -524,16 +549,27 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         setLoading(false);
       }
     }
-  }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted, persistWorkersSnapshot]);
+  }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted, persistWorkersSnapshot, advanceServerCursor]);
 
   const fetchWorkersDelta = useCallback(async (): Promise<boolean> => {
-    if (!supportsExtendedSchemaRef.current || !maxUpdatedAtRef.current || workerMetaByIdRef.current.size === 0) {
+    if (!serverCursorRef.current && typeof window !== 'undefined') {
+      try {
+        const storedCursor = window.sessionStorage.getItem(SERVER_CURSOR_STORAGE_KEY) || '';
+        if (storedCursor) serverCursorRef.current = storedCursor;
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (!supportsExtendedSchemaRef.current || !serverCursorRef.current || workerMetaByIdRef.current.size === 0) {
       return false;
     }
     const seq = ++fetchSeqRef.current;
     setRefreshing(true);
     try {
-      const sinceIso = maxUpdatedAtRef.current;
+      const rawCursorMs = Date.parse(serverCursorRef.current);
+      if (Number.isNaN(rawCursorMs)) return false;
+      // 60-second safety overlap prevents clock-skew / in-flight transaction gaps
+      const sinceIso = new Date(Math.max(0, rawCursorMs - 60_000)).toISOString();
       const deltaSelectCols = supportsAddress2025SchemaRef.current
         ? WORKER_LIST_COLUMNS_FULL
         : WORKER_LIST_COLUMNS_EXTENDED;
@@ -542,29 +578,27 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         .select('id', { count: 'exact', head: true })
         .or('ngay_ra_ktx.is.null,ngay_ra_ktx.eq.');
 
-      // Multi-page delta fetch (up to 4 pages = 2,000 rows) so large Excel imports don't force a full reload
-      const deltaRaw: Record<string, unknown>[] = [];
-      let cursorIso = sinceIso;
+      // Multi-page delta fetch (up to 4 pages = 2,000 rows) ordered by (updated_at ASC, id ASC)
+      const deltaRawById = new Map<string, Record<string, unknown>>();
       const DELTA_PAGE = 500;
       let hitHardCap = false;
       for (let page = 0; page < 4; page++) {
+        const from = page * DELTA_PAGE;
+        const to = from + DELTA_PAGE - 1;
         const { data: pageData, error: pageErr } = await supabase
           .from('workers')
           .select(deltaSelectCols)
-          .gt('updated_at', cursorIso)
+          .gte('updated_at', sinceIso)
           .order('updated_at', { ascending: true })
-          .limit(DELTA_PAGE);
+          .order('id', { ascending: true })
+          .range(from, to);
         if (pageErr) return false;
         const rows = (pageData ?? []) as unknown as Record<string, unknown>[];
-        if (rows.length === 0) break;
-        deltaRaw.push(...rows);
-        if (rows.length < DELTA_PAGE) break;
-        const lastTs = String(rows[rows.length - 1]?.updated_at || '');
-        if (!lastTs || lastTs === cursorIso) {
-          hitHardCap = true;
-          break;
+        for (const r of rows) {
+          const rid = String(r?.id ?? '');
+          if (rid) deltaRawById.set(rid, r);
         }
-        cursorIso = lastTs;
+        if (rows.length < DELTA_PAGE) break;
         if (page === 3) hitHardCap = true;
       }
 
@@ -572,15 +606,29 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       if (seq !== fetchSeqRef.current) return true;
       if (countRes.error || hitHardCap) return false;
 
-      const deltaRows = deltaRaw.map(dbRowToWorker);
+      const deltaRows = Array.from(deltaRawById.values()).map(dbRowToWorker);
 
       const nextMap = new Map(workerMetaByIdRef.current);
+      let mutated = false;
       pruneRecentlyDeleted();
       for (const w of deltaRows) {
         if (!w.id) continue;
         if ((w.ngayRaKTX || '').trim() !== '' || isRecentlyDeleted(w.id) || isWorkerTombstoned(w.id, w.createdAt)) {
-          nextMap.delete(w.id);
+          if (nextMap.delete(w.id)) mutated = true;
         } else {
+          const prev = nextMap.get(w.id);
+          if (
+            !prev ||
+            prev.updatedAt !== w.updatedAt ||
+            prev.phongSo !== w.phongSo ||
+            prev.giuong !== w.giuong ||
+            prev.hoVaTen !== w.hoVaTen ||
+            prev.gioiTinh !== w.gioiTinh ||
+            prev.tamTruStatus !== w.tamTruStatus ||
+            prev.donVi !== w.donVi
+          ) {
+            mutated = true;
+          }
           nextMap.set(w.id, w);
         }
       }
@@ -592,7 +640,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       }
 
       lastFetchedAtRef.current = Date.now();
-      if (deltaRows.length > 0) {
+      advanceServerCursor(deltaRows, false);
+      if (mutated) {
         const merged = Array.from(nextMap.values()).sort(
           (a, b) => (a.stt ?? 0) - (b.stt ?? 0) || a.hoVaTen.localeCompare(b.hoVaTen)
         );
@@ -608,7 +657,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
         setRefreshing(false);
       }
     }
-  }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted, persistWorkersSnapshot]);
+  }, [supabase, pruneRecentlyDeleted, isRecentlyDeleted, persistWorkersSnapshot, advanceServerCursor]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -618,6 +667,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       workersRef.current = [];
       hasWarmHydratedRef.current = false;
       maxUpdatedAtRef.current = '';
+      persistServerCursor('');
       setWorkers([]);
       setLoading(false);
       return;
@@ -673,7 +723,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, currentUser?.id, shouldLoadWorkers, fetchWorkers, fetchWorkersDelta, trackMaxUpdatedAt]);
+  }, [authLoading, currentUser?.id, shouldLoadWorkers, fetchWorkers, fetchWorkersDelta, trackMaxUpdatedAt, persistServerCursor]);
 
   useEffect(() => {
     if (!shouldLoadWorkers) return;

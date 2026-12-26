@@ -8,6 +8,24 @@ type Unit = {
   is_visible?: boolean;
   giuong?: number;
 };
+function normKtxKey(raw?: string | null): string {
+  return String(raw || "")
+    .normalize("NFC")
+    .replace(/[\s\-_.]+/g, "")
+    .toLowerCase();
+}
+
+function normDayKey(raw?: string | null): string {
+  let cleaned = String(raw || "").normalize("NFC").trim();
+  let prev = "";
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/^(?:dãy|day|khu|block|d[.\s]*)\s*/i, "").trim();
+  }
+  if (/^\d+$/.test(cleaned)) return String(parseInt(cleaned, 10));
+  return cleaned.toLowerCase();
+}
+
 export function inventory<T extends Unit>(rows: readonly T[]) {
   const rooms = new Map<string, T>();
   const duplicates = new Set<string>();
@@ -32,7 +50,7 @@ export function inventory<T extends Unit>(rows: readonly T[]) {
       excluded.push(row);
       continue;
     }
-    const key = [site, block, room].join(" · ");
+    const key = [normKtxKey(site), normDayKey(block), room].join(" · ");
     if (rooms.has(key)) duplicates.add(key);
     // Match the capacity map's last record, without adding duplicate places.
     rooms.set(key, row);

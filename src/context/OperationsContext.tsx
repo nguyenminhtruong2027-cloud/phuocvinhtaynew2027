@@ -45,6 +45,8 @@ import {
   matchesKtxScope,
   type ScopedOperationalTruth,
 } from '@/lib/operationalTruth';
+import { readPages } from '@/lib/verifiedPages';
+import { getAccessibleKtxNames, normKtxText } from '@/lib/blockScope';
 
 const PUBLIC_PATHS = ['/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 const SOUND_PREF_KEY = 'ktx_urgent_sound_enabled';
@@ -267,15 +269,26 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         tableMissing: true,
       }));
 
-      const qrPromise = isTechnician
+      const qrPromise: Promise<{ data: PendingQrRow[] | null; error: { message?: string } | null }> = isTechnician
         ? Promise.resolve({
-            data: null as null | PendingQrRow[],
+            data: null,
             error: null,
           })
-        : supabase
-            .from('worker_registrations')
-            .select('id, ktx, day, ghi_chu')
-            .eq('status', 'pending');
+        : readPages<PendingQrRow>(
+            (from, to) =>
+              supabase
+                .from('worker_registrations')
+                .select('id, ktx, day, ghi_chu')
+                .eq('status', 'pending')
+                .order('id', { ascending: true })
+                .range(from, to),
+            { pageSize: 1000, maxPages: 30 }
+          )
+            .then(rows => ({ data: rows, error: null }))
+            .catch((err: unknown) => ({
+              data: null,
+              error: { message: err instanceof Error ? err.message : 'Lỗi tải phiếu QR' },
+            }));
 
       const [ticketRes, qrRes] = await Promise.all([ticketPromise, qrPromise]);
 
@@ -337,19 +350,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       if (isAdmin) {
         setRawPendingHandovers(pending);
       } else {
-        const assignedBlocks = currentUser?.assignedBlocks || [];
-        const assignedKtxs = new Set(
-          assignedBlocks
-            .map(b => {
-              const idx = b.indexOf(' - ');
-              return idx > 0 ? b.slice(0, idx).trim().toLowerCase() : '';
-            })
-            .filter(Boolean)
-        );
+        const accessibleKtxNames = getAccessibleKtxNames(currentUser?.assignedBlocks, isAdmin);
+        const assignedKtxs = accessibleKtxNames
+          ? new Set(accessibleKtxNames.map(k => normKtxText(k)).filter(Boolean))
+          : null;
         const scoped = pending.filter(h => {
-          const scope = (h.ktx_scope || '').trim().toLowerCase();
+          const scope = normKtxText(h.ktx_scope);
           if (!scope || scope === 'all') return true;
-          if (assignedKtxs.size === 0) return true;
+          if (!assignedKtxs || assignedKtxs.size === 0) return true;
           return assignedKtxs.has(scope);
         });
         setRawPendingHandovers(scoped);
@@ -375,7 +383,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       return;
     }
     try {
-      const departedList = await loadDepartedLite().catch(() => []);
+      const departedList = await loadDepartedLite();
       const activeDeparted = departedList.filter(r => {
         if (r.restoredAt || calcRemainingRetentionDays(r.departedAt || r.departedDate) <= 0) {
           return false;
@@ -575,6 +583,9 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     const unsubDisc = isTechnician
       ? () => {}
       : subscribeTablesChanges(['worker_disciplines'], scheduleDisc);
+    const unsubDeparted = isTechnician
+      ? () => {}
+      : subscribeTablesChanges(['departed_workers'], scheduleDeparted);
 
     const onHandoverLocal = () => scheduleHandovers();
     const onDepartedLocal = () => scheduleDeparted();
@@ -600,6 +611,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       unsubHandover();
       unsubFacilities();
       unsubDisc();
+      unsubDeparted();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('ktx_shift_handover_updated', onHandoverLocal);
       window.removeEventListener(DEPARTED_WORKERS_UPDATED_EVENT, onDepartedLocal);
@@ -655,8 +667,11 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const pendingHandoverCount = pendingHandovers.length;
 
   const departedCount = useMemo(
-    () => rawActiveDeparted.filter(d => matchesKtxScope(d.ktx, selectedKtxScope)).length,
-    [rawActiveDeparted, selectedKtxScope]
+    () =>
+      rawActiveDeparted.filter(
+        d => visible(d.ktx) && matchesKtxScope(d.ktx, selectedKtxScope)
+      ).length,
+    [rawActiveDeparted, selectedKtxScope, visible]
   );
 
   const overdueDisciplines = useMemo(

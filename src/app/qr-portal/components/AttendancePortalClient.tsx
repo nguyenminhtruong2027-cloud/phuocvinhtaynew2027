@@ -14,6 +14,7 @@ import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { fetchFacilitiesList, FacilityItem, extractRoomNumber } from '@/lib/facilityCapacity';
 import { isDiningZoneLabel } from '@/lib/dayOrder';
 import { printQrBulletinPoster } from '@/lib/qrPosterPrint';
+import { normalizeDayKey, normalizeKtxCompact } from '@/lib/bedSync';
 
 interface AttendanceSession {
   id: string;
@@ -337,44 +338,62 @@ export default function AttendancePortalClient() {
   );
 
   const ktxList = useMemo(() => {
-    const set = new Set<string>();
-    facilities.forEach(f => { if (f.ktx) set.add(f.ktx); });
-    allWorkers.forEach(w => { if (w.ktx) set.add(w.ktx); });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
+    const byNorm = new Map<string, string>();
+    const add = (raw?: string | null) => {
+      const clean = (raw || '').trim();
+      const norm = normalizeKtxCompact(clean);
+      if (clean && norm && !byNorm.has(norm)) byNorm.set(norm, clean);
+    };
+    facilities.forEach(f => add(f.ktx));
+    allWorkers.forEach(w => add(w.ktx));
+    return Array.from(byNorm.values()).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
   }, [facilities, allWorkers]);
 
   const dayList = useMemo(() => {
     if (isManualKtx) return [];
-    const set = new Set<string>();
+    const targetKtx = normalizeKtxCompact(zoneKtx);
+    const byNorm = new Map<string, string>();
+    const add = (raw?: string | null) => {
+      const clean = (raw || '').trim();
+      const norm = normalizeDayKey(clean);
+      if (clean && norm && !byNorm.has(norm)) byNorm.set(norm, clean);
+    };
     facilities
       .filter(
         f =>
-          (!zoneKtx || f.ktx === zoneKtx) &&
+          (!targetKtx || normalizeKtxCompact(f.ktx) === targetKtx) &&
           f.day &&
           !isDiningZoneLabel(f.day) &&
           f.room_type !== 'functional'
       )
-      .forEach(f => set.add(f.day));
+      .forEach(f => add(f.day));
     allWorkers
-      .filter(w => (!zoneKtx || w.ktx === zoneKtx) && w.day && !isDiningZoneLabel(w.day))
-      .forEach(w => set.add(w.day));
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
+      .filter(w => (!targetKtx || normalizeKtxCompact(w.ktx) === targetKtx) && w.day && !isDiningZoneLabel(w.day))
+      .forEach(w => add(w.day));
+    return Array.from(byNorm.values()).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
   }, [zoneKtx, isManualKtx, facilities, allWorkers]);
 
   const phongList = useMemo(() => {
     if (isManualDay) return [];
+    const targetKtx = normalizeKtxCompact(zoneKtx);
+    const targetDay = normalizeDayKey(zoneDay);
     const set = new Set<string>();
     facilities
       .filter(
         f =>
-          (!zoneKtx || f.ktx === zoneKtx) &&
-          (!zoneDay || f.day === zoneDay) &&
+          (!targetKtx || normalizeKtxCompact(f.ktx) === targetKtx) &&
+          (!targetDay || normalizeDayKey(f.day) === targetDay) &&
           f.phong &&
           f.room_type !== 'functional'
       )
       .forEach(f => set.add(extractRoomNumber(f.phong) || f.phong));
     allWorkers
-      .filter(w => (!zoneKtx || w.ktx === zoneKtx) && (!zoneDay || w.day === zoneDay) && w.phong_so)
+      .filter(
+        w =>
+          (!targetKtx || normalizeKtxCompact(w.ktx) === targetKtx) &&
+          (!targetDay || normalizeDayKey(w.day) === targetDay) &&
+          w.phong_so
+      )
       .forEach(w => set.add(extractRoomNumber(w.phong_so) || w.phong_so));
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
   }, [zoneKtx, zoneDay, isManualDay, facilities, allWorkers]);

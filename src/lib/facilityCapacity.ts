@@ -262,19 +262,93 @@ export interface FacilityItem {
   [key: string]: any;
 }
 
+function normalizeKtxKeyCompact(raw?: string | null): string {
+  return String(raw || '').normalize('NFC').replace(/[\s\-_.]+/g, '').toLowerCase();
+}
+
+function normalizeDayKeyLocal(raw?: string | null): string {
+  let cleaned = String(raw || '').normalize('NFC').trim();
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/^(?:dãy|day|khu|block|d[.\s]*)\s*/i, '').trim();
+  }
+  if (/^\d+$/.test(cleaned)) {
+    return String(parseInt(cleaned, 10));
+  }
+  return cleaned.toLowerCase();
+}
+
+function buildNormalizedRoomLookupKey(ktx: string, day: string, phong: string): string {
+  return `${normalizeKtxKeyCompact(ktx)}||${normalizeDayKeyLocal(day)}||${normalizeRoomLabel(phong)}`;
+}
+
+function findRoomCapacityValue(
+  map: RoomCapacityMap,
+  ktx: string,
+  day: string,
+  phong: string
+): { found: boolean; value: number } {
+  const exactKey = buildRoomKey(ktx, day, phong);
+  if (Object.prototype.hasOwnProperty.call(map, exactKey)) {
+    const val = map[exactKey];
+    return { found: true, value: Number.isFinite(val) && val >= 0 ? val : 0 };
+  }
+  const targetNorm = buildNormalizedRoomLookupKey(ktx, day, phong);
+  let matched = false;
+  let resolvedVal = 0;
+  for (const [k, rawVal] of Object.entries(map)) {
+    const parts = k.split('||');
+    if (parts.length < 3) continue;
+    const normK = buildNormalizedRoomLookupKey(parts[0], parts[1], parts.slice(2).join('||'));
+    if (normK !== targetNorm) continue;
+    const v = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal : 0;
+    if (!matched) {
+      matched = true;
+      resolvedVal = v;
+    } else if (v === 0) {
+      // Conflicting duplicate where one row is functional/hidden (0 beds): prefer 0 safely
+      resolvedVal = 0;
+      break;
+    } else {
+      resolvedVal = v;
+    }
+  }
+  return { found: matched, value: resolvedVal };
+}
+
 export function buildRoomCapacityMapFromFacilities(facilities: FacilityItem[]): RoomCapacityMap {
   const map: RoomCapacityMap = {};
+  const blockedNormKeys = new Set<string>();
+  const keyToNorm = new Map<string, string>();
+
+  // First pass: record every normalized room that has a functional or hidden row
   for (const row of facilities) {
     const key = buildRoomKey(row?.ktx ?? '', row?.day ?? '', row?.phong_khu_vuc ?? '');
     if (!key || key === '||||') continue;
+    const normKey = buildNormalizedRoomLookupKey(row?.ktx ?? '', row?.day ?? '', row?.phong_khu_vuc ?? '');
+    keyToNorm.set(key, normKey);
     const roomType = row?.room_type || 'accommodation';
     const isVisible = row?.is_visible !== false;
     if (roomType === 'functional' || !isVisible) {
-      // Explicitly mark functional/hidden rooms as 0 operational accommodation capacity
-      // so callers using resolveRoomCapacity never fall back to 20 ghost beds.
-      if (!Object.prototype.hasOwnProperty.call(map, key)) {
-        map[key] = 0;
-      }
+      blockedNormKeys.add(normKey);
+      map[key] = 0;
+    }
+  }
+
+  // Second pass: populate accommodation rows, but force 0 if any duplicate row is hidden/functional
+  for (const row of facilities) {
+    const key = buildRoomKey(row?.ktx ?? '', row?.day ?? '', row?.phong_khu_vuc ?? '');
+    if (!key || key === '||||') continue;
+    const normKey = keyToNorm.get(key) || buildNormalizedRoomLookupKey(row?.ktx ?? '', row?.day ?? '', row?.phong_khu_vuc ?? '');
+    if (blockedNormKeys.has(normKey)) {
+      map[key] = 0;
+      continue;
+    }
+    const roomType = row?.room_type || 'accommodation';
+    const isVisible = row?.is_visible !== false;
+    if (roomType === 'functional' || !isVisible) {
+      map[key] = 0;
       continue;
     }
     const count = Number(row?.giuong ?? 0);
@@ -291,7 +365,7 @@ export function hasExplicitRoomCapacity(
   day: string,
   phong: string
 ): boolean {
-  return Object.prototype.hasOwnProperty.call(map, buildRoomKey(ktx, day, phong));
+  return findRoomCapacityValue(map, ktx, day, phong).found;
 }
 
 /**
@@ -307,12 +381,8 @@ export function resolveRoomCapacity(
   phong: string,
   fallback = 20
 ): number {
-  const key = buildRoomKey(ktx, day, phong);
-  if (Object.prototype.hasOwnProperty.call(map, key)) {
-    const val = map[key];
-    return Number.isFinite(val) && val >= 0 ? val : 0;
-  }
-  return fallback;
+  const res = findRoomCapacityValue(map, ktx, day, phong);
+  return res.found ? res.value : fallback;
 }
 
 const FACILITIES_CACHE_TTL_MS = 10 * 60_000;
@@ -447,5 +517,6 @@ export function getRoomCapacity(
   day: string,
   phong: string
 ): number {
-  return map[buildRoomKey(ktx, day, phong)] ?? 0;
+  const res = findRoomCapacityValue(map, ktx, day, phong);
+  return res.found ? res.value : 0;
 }

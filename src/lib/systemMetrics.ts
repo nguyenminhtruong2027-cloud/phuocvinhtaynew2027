@@ -135,6 +135,35 @@ export interface SystemMetrics {
   };
 }
 
+function normKtxCompact(raw?: string | null): string {
+  return String(raw || '').normalize('NFC').replace(/[\s\-_.]+/g, '').toLowerCase();
+}
+
+function normDayKey(raw?: string | null): string {
+  let cleaned = String(raw || '').normalize('NFC').trim();
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/^(?:dãy|day|khu|block|d[.\s]*)\s*/i, '').trim();
+  }
+  if (/^\d+$/.test(cleaned)) {
+    return String(parseInt(cleaned, 10));
+  }
+  return cleaned.toLowerCase();
+}
+
+function isActiveWorkerRecord(w: Worker): boolean {
+  if ((w.ngayRaKTX || '').trim() !== '') return false;
+  const note = w.ghiChu || '';
+  if (note.includes('[Đã Check-out') || note.includes('[CHECKOUT]')) return false;
+  return true;
+}
+
+function matchesSelectedKtx(rawKtx: string | undefined | null, selectedKtx: string): boolean {
+  if (selectedKtx === 'all') return true;
+  return normKtxCompact(rawKtx) === normKtxCompact(selectedKtx);
+}
+
 /**
  * Returns strictly the list of KTX areas that actually exist and have active data
  * in the database / system (from workers or physical facilities).
@@ -144,34 +173,35 @@ export function getActiveKtxList(
   knownKtxList: string[] = [],
   facilitiesList: FacilityItem[] = []
 ): string[] {
-  const ktxSet = new Set<string>();
+  const ktxByNorm = new Map<string, string>();
   const isCleanKtx = (k: string) => {
     if (!k) return false;
     const l = k.toLowerCase();
     return !l.includes('tổng') && !l.includes('tong') && !l.includes('cơ sở vật chất') && !l.includes('chưa phân');
   };
+  const register = (raw?: string | null) => {
+    const k = (raw ?? '').trim();
+    if (!isCleanKtx(k)) return;
+    const norm = normKtxCompact(k);
+    if (norm && !ktxByNorm.has(norm)) ktxByNorm.set(norm, k);
+  };
 
   (facilitiesList || []).forEach(f => {
     if ((f.room_type || 'accommodation') === 'accommodation' && f.is_visible !== false) {
-      const k = (f.ktx ?? '').trim();
-      if (isCleanKtx(k)) ktxSet.add(k);
+      register(f.ktx);
     }
   });
 
   // Always include KTXs that have active workers (e.g. KTX 3 / KTX 4 added via workers/QR before facilities)
   const safeWorkers = Array.isArray(workers) ? workers : [];
   safeWorkers.forEach(w => {
-    const k = (w.ktx ?? '').trim();
-    if (isCleanKtx(k)) ktxSet.add(k);
+    if (isActiveWorkerRecord(w)) register(w.ktx);
   });
 
-  if (ktxSet.size === 0) {
-    knownKtxList.forEach(k => {
-      const s = (k ?? '').trim();
-      if (isCleanKtx(s)) ktxSet.add(s);
-    });
+  if (ktxByNorm.size === 0) {
+    knownKtxList.forEach(k => register(k));
   }
-  return Array.from(ktxSet).sort(compareKtxNames);
+  return Array.from(ktxByNorm.values()).sort(compareKtxNames);
 }
 
 /**
@@ -188,16 +218,23 @@ export function computeSystemMetrics(
   getCapacity: RoomCapacityLookup = () => DEFAULT_ROOM_CAPACITY,
   facilitiesList: FacilityItem[] = []
 ): SystemMetrics {
-  const safeWorkers = Array.isArray(workers) ? workers : [];
+  const safeWorkers = (Array.isArray(workers) ? workers : []).filter(isActiveWorkerRecord);
   const safeRoomGenderMap = roomGenderMap && typeof roomGenderMap === 'object' ? roomGenderMap : {};
+  const normRoomGenderMap = new Map<string, 'male' | 'female' | 'auto'>();
+  Object.entries(safeRoomGenderMap).forEach(([rawKey, val]) => {
+    const parts = rawKey.split('||');
+    if (parts.length < 3) return;
+    const normK = `${normKtxCompact(parts[0])}||${normDayKey(parts[1])}||${normalizeRoomLabel(parts.slice(2).join('||'))}`;
+    normRoomGenderMap.set(normK, val);
+  });
 
   // Track functional or hidden rooms so we don't re-introduce them from workers
   const hiddenOrFunctionalKeys = new Set<string>();
   (facilitiesList || []).forEach(f => {
     const isExcluded = (f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false;
     if (!isExcluded) return;
-    const k = (f.ktx ?? '').trim();
-    const b = (f.day ?? '').trim();
+    const k = normKtxCompact(f.ktx);
+    const b = normDayKey(f.day);
     const r = normalizeRoomLabel(f.phong_khu_vuc ?? '');
     if (k && b && r) {
       hiddenOrFunctionalKeys.add(`${k}||${b}||${r}`);
@@ -208,6 +245,8 @@ export function computeSystemMetrics(
   const activeFacilities = inventory(facilitiesList || []).rows;
 
   const activeKtxList = getActiveKtxList(safeWorkers, knownKtxList, facilitiesList);
+  const ktxDisplayByNorm = new Map<string, string>();
+  activeKtxList.forEach(k => ktxDisplayByNorm.set(normKtxCompact(k), k));
 
   // Defensive capacity lookup: never throw / NaN even if facilities data is incomplete.
   const safeCap = (k: string, b: string, r: string): number => {
@@ -219,10 +258,10 @@ export function computeSystemMetrics(
     }
   };
 
-  // Filter workers based on selected KTX
+  // Filter workers based on selected KTX (normalized compact comparison)
   const filteredWorkers = selectedKtx === 'all'
     ? safeWorkers
-    : safeWorkers.filter(w => (w.ktx ?? '').trim() === selectedKtx);
+    : safeWorkers.filter(w => matchesSelectedKtx(w.ktx, selectedKtx));
 
   const totalWorkersAll = safeWorkers.length;
   const selectedWorkersCount = filteredWorkers.length;
@@ -250,10 +289,12 @@ export function computeSystemMetrics(
     const b = (f.day ?? '').trim();
     const r = (f.phong_khu_vuc ?? '').trim();
     if (!k || !b || !r) return;
-    if (selectedKtx === 'all' || k === selectedKtx) {
+    if (matchesSelectedKtx(k, selectedKtx)) {
+      const kNorm = normKtxCompact(k);
+      const bNorm = normDayKey(b);
       buildingSet.add(b);
-      buildingPairSet.add(`${k}||${b}`);
-      const normKey = `${k}||${b}||${normalizeRoomLabel(r)}`;
+      buildingPairSet.add(`${kNorm}||${bNorm}`);
+      const normKey = `${kNorm}||${bNorm}||${normalizeRoomLabel(r)}`;
       if (!roomKeyByNorm.has(normKey)) {
         const roomKey = `${k}||${b}||${r}`;
         roomKeyByNorm.set(normKey, roomKey);
@@ -271,12 +312,12 @@ export function computeSystemMetrics(
 
     if (k && b) {
       buildingSet.add(b);
-      buildingPairSet.add(`${k}||${b}`);
+      buildingPairSet.add(`${normKtxCompact(k)}||${normDayKey(b)}`);
     }
 
     if (b && r) {
       const exactKey = `${k}||${b}||${r}`;
-      const normKey = `${k}||${b}||${normalizeRoomLabel(r)}`;
+      const normKey = `${normKtxCompact(k)}||${normDayKey(b)}||${normalizeRoomLabel(r)}`;
       let matchedKey: string | null = roomOccupancyMap.has(exactKey)
         ? exactKey
         : (roomKeyByNorm.get(normKey) ?? null);
@@ -357,7 +398,8 @@ export function computeSystemMetrics(
   });
 
   safeWorkers.forEach(w => {
-    const ktxKey = (w.ktx ?? '').trim();
+    const rawKtx = (w.ktx ?? '').trim();
+    const ktxKey = ktxDisplayByNorm.get(normKtxCompact(rawKtx)) || rawKtx;
     const g = normalizeGender(w.gioiTinh);
 
     if (ktxKey) {
@@ -392,7 +434,8 @@ export function computeSystemMetrics(
 
   // Per-KTX Detailed Breakdown (all active KTXs across facilities & workers)
   const ktxBreakdown: KtxMetricItem[] = activeKtxList.map(ktx => {
-    const ktxWorkers = safeWorkers.filter(w => (w.ktx ?? '').trim() === ktx);
+    const ktxNorm = normKtxCompact(ktx);
+    const ktxWorkers = safeWorkers.filter(w => normKtxCompact(w.ktx) === ktxNorm);
     let male = 0;
     let female = 0;
     const ktxRooms = new Map<string, Worker[]>();
@@ -405,9 +448,9 @@ export function computeSystemMetrics(
       const k = (f.ktx ?? '').trim();
       const b = (f.day ?? '').trim();
       const r = (f.phong_khu_vuc ?? '').trim();
-      if (k === ktx && b && r) {
-        ktxBuildings.add(b);
-        const normKey = `${ktx}||${b}||${normalizeRoomLabel(r)}`;
+      if (normKtxCompact(k) === ktxNorm && b && r) {
+        ktxBuildings.add(normDayKey(b));
+        const normKey = `${ktxNorm}||${normDayKey(b)}||${normalizeRoomLabel(r)}`;
         if (!ktxRoomKeyByNorm.has(normKey)) {
           const rKey = `${ktx}||${b}||${r}`;
           ktxRoomKeyByNorm.set(normKey, rKey);
@@ -424,11 +467,11 @@ export function computeSystemMetrics(
 
       const b = (w.day ?? '').trim();
       const r = (w.phongSo ?? '').trim();
-      if (b) ktxBuildings.add(b);
+      if (b) ktxBuildings.add(normDayKey(b));
 
       if (b && r) {
         const exactKey = `${ktx}||${b}||${r}`;
-        const normKey = `${ktx}||${b}||${normalizeRoomLabel(r)}`;
+        const normKey = `${ktxNorm}||${normDayKey(b)}||${normalizeRoomLabel(r)}`;
         let matchedKey: string | null = ktxRooms.has(exactKey)
           ? exactKey
           : (ktxRoomKeyByNorm.get(normKey) ?? null);
@@ -452,7 +495,9 @@ export function computeSystemMetrics(
     let emptyRooms = 0;
 
     ktxRooms.forEach((rWorkers, rKey) => {
-      const adminGender = safeRoomGenderMap[rKey];
+      const [rk, rb, rr] = rKey.split('||');
+      const rNormKey = `${normKtxCompact(rk)}||${normDayKey(rb)}||${normalizeRoomLabel(rr || '')}`;
+      const adminGender = safeRoomGenderMap[rKey] ?? normRoomGenderMap.get(rNormKey);
       const gInfo = getRoomGenderInfo(
         rWorkers,
         adminGender === 'male' ? 'Nam' : adminGender === 'female' ? 'Nữ' : null
@@ -544,7 +589,9 @@ export function computeSystemMetrics(
     overallTotalRooms += k.totalRooms;
   });
 
-  const currentKtxBreakdown = selectedKtx !== 'all' ? ktxBreakdown.find(k => k.ktx === selectedKtx) : null;
+  const currentKtxBreakdown = selectedKtx !== 'all'
+    ? ktxBreakdown.find(k => matchesSelectedKtx(k.ktx, selectedKtx))
+    : null;
 
   return {
     activeKtxList,

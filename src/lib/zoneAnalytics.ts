@@ -226,25 +226,57 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
     let lockedRooms = 0;
     let totalCapacity = 0;
 
-    // Room-level index
+    // Room-level index (normalized Day + Room keys so "Dãy 01" and "1" never split)
+    const normDayKeyLocal = (raw?: string | null): string => {
+      let cleaned = String(raw || '').normalize('NFC').trim();
+      let prev = '';
+      while (cleaned !== prev) {
+        prev = cleaned;
+        cleaned = cleaned.replace(/^(?:dãy|day|khu|block|d[.\s]*)\s*/i, '').trim();
+      }
+      if (/^\d+$/.test(cleaned)) return String(parseInt(cleaned, 10));
+      return cleaned.toLowerCase();
+    };
+    const blockDisplayByNorm = new Map<string, string>();
+    const registerDay = (raw?: string | null): string => {
+      const clean = (raw || '').trim();
+      const dNorm = normDayKeyLocal(clean);
+      if (!dNorm) return '';
+      if (!blockDisplayByNorm.has(dNorm)) blockDisplayByNorm.set(dNorm, clean);
+      return dNorm;
+    };
+
+    const hiddenOrFunctionalRoomKeys = new Set<string>();
+    const funcRoomKeys = new Set<string>();
+    for (const f of zFacs) {
+      const dNorm = normDayKeyLocal(f.day);
+      const rNorm = normalizeRoomLabel(f.phong_khu_vuc || '') || (f.phong_khu_vuc || '').trim().toLowerCase();
+      if (f.room_type === 'functional' && f.is_visible !== false && dNorm && rNorm) {
+        funcRoomKeys.add(`${dNorm}||${rNorm}`);
+      }
+      if (((f.room_type || 'accommodation') !== 'accommodation' || f.is_visible === false) && dNorm && rNorm) {
+        hiddenOrFunctionalRoomKeys.add(`${dNorm}||${rNorm}`);
+      }
+    }
+
     const roomMap = new Map<string, ZoneRoomStat>();
     const ticketCountByRoom = new Map<string, number>();
     const ticketCountByBlock = new Map<string, number>();
     const ticketCatMap = new Map<string, number>();
 
     for (const t of zTickets) {
-      const b = (t.day || '').trim() || 'Chưa rõ';
+      const bNorm = registerDay(t.day) || '__unknown__';
       const r = normalizeRoomLabel(t.phong_so || '') || (t.phong_so || '').trim();
-      ticketCountByBlock.set(b, (ticketCountByBlock.get(b) || 0) + 1);
-      ticketCountByRoom.set(`${b}||${r}`, (ticketCountByRoom.get(`${b}||${r}`) || 0) + 1);
+      ticketCountByBlock.set(bNorm, (ticketCountByBlock.get(bNorm) || 0) + 1);
+      ticketCountByRoom.set(`${bNorm}||${r}`, (ticketCountByRoom.get(`${bNorm}||${r}`) || 0) + 1);
       ticketCatMap.set(t.category || 'other', (ticketCatMap.get(t.category || 'other') || 0) + 1);
     }
 
-    functionalRooms = zFacs.filter(f=>f.room_type==='functional').length;
+    functionalRooms = funcRoomKeys.size;
     for (const f of inventory(zFacs).rows) {
       const day = (f.day || '').trim();
-      if (day) blockSet.add(day);
-
+      const dNorm = registerDay(day);
+      if (dNorm) blockSet.add(dNorm);
 
       accommodationRooms += 1;
       const cap = Math.max(0, Number(f.giuong || 0));
@@ -253,9 +285,9 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
       const locked = isRoomLockedInMap(roomLocks, f.ktx || ktxName, day, roomNorm);
       if (locked) lockedRooms += 1;
 
-      const rKey = `${day}||${roomNorm}`;
+      const rKey = `${dNorm}||${roomNorm}`;
       roomMap.set(rKey, {
-        day,
+        day: blockDisplayByNorm.get(dNorm) || day,
         room: f.phong_khu_vuc || roomNorm,
         capacity: cap,
         activeWorkers: 0,
@@ -288,14 +320,15 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
       unitCounts.set(unitName, (unitCounts.get(unitName) || 0) + 1);
 
       const day = (w.day || '').trim();
-      if (day) blockSet.add(day);
+      const dNorm = registerDay(day);
+      if (dNorm) blockSet.add(dNorm);
       const roomNorm = normalizeRoomLabel(w.phongSo || '') || (w.phongSo || '').trim();
-      if (day && roomNorm) {
-        const rKey = `${day}||${roomNorm}`;
+      if (dNorm && roomNorm) {
+        const rKey = `${dNorm}||${roomNorm}`;
         let rStat = roomMap.get(rKey);
-        if (!rStat) {
+        if (!rStat && !hiddenOrFunctionalRoomKeys.has(rKey)) {
           rStat = {
-            day,
+            day: blockDisplayByNorm.get(dNorm) || day,
             room: w.phongSo || roomNorm,
             capacity: 0,
             activeWorkers: 0,
@@ -308,9 +341,11 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
           };
           roomMap.set(rKey, rStat);
         }
-        rStat.activeWorkers += 1;
-        if (g === 'nu') rStat.femaleCount += 1;
-        else rStat.maleCount += 1;
+        if (rStat) {
+          rStat.activeWorkers += 1;
+          if (g === 'nu') rStat.femaleCount += 1;
+          else rStat.maleCount += 1;
+        }
       }
     }
 
@@ -325,20 +360,21 @@ export function buildMultiZoneAnalytics(input: BuildZoneAnalyticsInput): {
       r.occupancyPct = r.capacity > 0 ? Math.min(100, Math.round((r.activeWorkers / r.capacity) * 100)) : 0;
       if (r.activeWorkers === 1 && r.capacity >= 4) singleOccupantRooms += 1;
 
-      const bKey = r.day || 'Chưa rõ';
-      let bStat = blockMap.get(bKey);
+      const bNorm = normDayKeyLocal(r.day) || '__unknown__';
+      const bLabel = blockDisplayByNorm.get(bNorm) || r.day || 'Chưa rõ';
+      let bStat = blockMap.get(bNorm);
       if (!bStat) {
         bStat = {
-          day: bKey,
+          day: bLabel,
           roomCount: 0,
           lockedRooms: 0,
           capacity: 0,
           activeWorkers: 0,
           vacantBeds: 0,
           occupancyPct: 0,
-          openTickets: ticketCountByBlock.get(bKey) || 0,
+          openTickets: ticketCountByBlock.get(bNorm) || 0,
         };
-        blockMap.set(bKey, bStat);
+        blockMap.set(bNorm, bStat);
       }
       bStat.roomCount += 1;
       if (r.locked) bStat.lockedRooms += 1;

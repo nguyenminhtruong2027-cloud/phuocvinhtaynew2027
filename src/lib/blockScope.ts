@@ -56,6 +56,14 @@ export function splitAssignedBlockEntry(entry: string): ParsedAssignedBlock {
   const cleaned = stripInvisibleAndCollapse(entry);
   if (!cleaned) return { ktx: '', day: '' };
 
+  const doublePipeIdx = cleaned.indexOf('||');
+  if (doublePipeIdx >= 0) {
+    return {
+      ktx: cleaned.slice(0, doublePipeIdx).trim(),
+      day: cleaned.slice(doublePipeIdx + 2).trim(),
+    };
+  }
+
   const spacedSep = cleaned.match(/^(.*?)\s+[-–—·|]\s+(.+)$/);
   if (spacedSep) {
     return {

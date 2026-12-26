@@ -154,6 +154,7 @@ function ensureDepartedRealtimeInvalidation(): void {
   _departedRealtimeBound = true;
   subscribeTableChanges('departed_workers', () => {
     invalidateDepartedCache();
+    window.dispatchEvent(new CustomEvent(DEPARTED_WORKERS_UPDATED_EVENT));
   });
 }
 
@@ -305,21 +306,35 @@ export async function loadDepartedStore(forceRefresh = false): Promise<DepartedW
     if (_departedTableMissing !== true) {
       try {
         const supabase = createClient();
-        const { data, error } = await supabase
-          .from('departed_workers')
-          .select(DEPARTED_FULL_COLS)
-          .is('restored_at', null)
-          .order('departed_at', { ascending: false })
-          .limit(MAX_STORED_RECORDS);
+        const PAGE_SIZE = 1000;
+        const collected: Record<string, unknown>[] = [];
+        let queryError: { code?: string; message?: string } | null = null;
+        for (let from = 0; from < MAX_STORED_RECORDS; from += PAGE_SIZE) {
+          const to = Math.min(from + PAGE_SIZE - 1, MAX_STORED_RECORDS - 1);
+          const { data, error } = await supabase
+            .from('departed_workers')
+            .select(DEPARTED_FULL_COLS)
+            .is('restored_at', null)
+            .order('departed_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to);
+          if (error) {
+            queryError = error;
+            break;
+          }
+          const batch = (data || []) as unknown as Record<string, unknown>[];
+          collected.push(...batch);
+          if (batch.length < to - from + 1) break;
+        }
 
-        if (!error && Array.isArray(data)) {
+        if (!queryError) {
           _departedTableMissing = false;
-          const rows = (data as unknown as Record<string, unknown>[]).map(rowToDepartedRecord);
+          const rows = collected.map(rowToDepartedRecord);
           // Do NOT dispatch update event on read hydration (prevents infinite refetch loop)
           writeLocalStore(rows, false);
           _departedFullCache = { data: rows, at: Date.now() };
           return rows;
-        } else if (isMissingTableError(error)) {
+        } else if (isMissingTableError(queryError)) {
           _departedTableMissing = true;
         }
       } catch {
@@ -364,16 +379,30 @@ export async function loadDepartedLite(forceRefresh = false): Promise<DepartedWo
     if (_departedTableMissing !== true) {
       try {
         const supabase = createClient();
-        const { data, error } = await supabase
-          .from('departed_workers')
-          .select(DEPARTED_LITE_COLS)
-          .is('restored_at', null)
-          .order('departed_at', { ascending: false })
-          .limit(MAX_STORED_RECORDS);
+        const PAGE_SIZE = 1000;
+        const collected: Record<string, unknown>[] = [];
+        let queryError: { code?: string; message?: string } | null = null;
+        for (let from = 0; from < MAX_STORED_RECORDS; from += PAGE_SIZE) {
+          const to = Math.min(from + PAGE_SIZE - 1, MAX_STORED_RECORDS - 1);
+          const { data, error } = await supabase
+            .from('departed_workers')
+            .select(DEPARTED_LITE_COLS)
+            .is('restored_at', null)
+            .order('departed_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to);
+          if (error) {
+            queryError = error;
+            break;
+          }
+          const batch = (data || []) as unknown as Record<string, unknown>[];
+          collected.push(...batch);
+          if (batch.length < to - from + 1) break;
+        }
 
-        if (!error && Array.isArray(data)) {
+        if (!queryError) {
           _departedTableMissing = false;
-          const lite = (data as unknown as Record<string, unknown>[]).map((row) => ({
+          const lite = collected.map((row) => ({
             id: String(row.id || ''),
             workerId: row.worker_id ? String(row.worker_id) : undefined,
             ktx: String(row.ktx || ''),
@@ -384,7 +413,7 @@ export async function loadDepartedLite(forceRefresh = false): Promise<DepartedWo
           }));
           _departedLiteCache = { data: lite, at: Date.now() };
           return lite;
-        } else if (isMissingTableError(error)) {
+        } else if (isMissingTableError(queryError)) {
           _departedTableMissing = true;
         }
       } catch {
@@ -593,36 +622,72 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = []): Pro
     'id, ho_va_ten, ma_nv, don_vi, ktx, day, phong_so, ngay_vao_ktx, deleted_at';
 
   const fetchStay = async () => {
-    const res = await supabase
-      .from('worker_stay_history')
-      .select(STAY_COLS)
-      .order('archived_at', { ascending: false })
-      .limit(500);
-    if (res.error && res.error.code === '42703') {
-      return supabase
+    const PAGE_SIZE = 1000;
+    const collected: Record<string, unknown>[] = [];
+    let useFallbackCols = false;
+    for (let from = 0; from < 5000; from += PAGE_SIZE) {
+      const cols = useFallbackCols ? STAY_COLS_FALLBACK : STAY_COLS;
+      let res = await supabase
         .from('worker_stay_history')
-        .select(STAY_COLS_FALLBACK)
+        .select(cols)
         .order('archived_at', { ascending: false })
-        .limit(500);
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (res.error && res.error.code === '42703' && !useFallbackCols) {
+        useFallbackCols = true;
+        res = await supabase
+          .from('worker_stay_history')
+          .select(STAY_COLS_FALLBACK)
+          .order('archived_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+      }
+      if (res.error) return { data: collected.length > 0 ? collected : null };
+      const batch = (res.data || []) as unknown as Record<string, unknown>[];
+      collected.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
     }
-    return res;
+    return { data: collected };
   };
 
   const fetchDel = async () => {
-    const res = await supabase
-      .from('worker_deletion_log')
-      .select(DEL_COLS)
-      .or('hidden_from_reentry.is.null,hidden_from_reentry.eq.false')
-      .order('deleted_at', { ascending: false })
-      .limit(500);
-    if (res.error && (res.error.code === '42703' || res.error.message?.includes('hidden_from_reentry'))) {
-      return supabase
-        .from('worker_deletion_log')
-        .select(DEL_COLS_FALLBACK)
-        .order('deleted_at', { ascending: false })
-        .limit(500);
+    const PAGE_SIZE = 1000;
+    const collected: Record<string, unknown>[] = [];
+    let useFallbackCols = false;
+    for (let from = 0; from < 5000; from += PAGE_SIZE) {
+      let res = useFallbackCols
+        ? await supabase
+            .from('worker_deletion_log')
+            .select(DEL_COLS_FALLBACK)
+            .order('deleted_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1)
+        : await supabase
+            .from('worker_deletion_log')
+            .select(DEL_COLS)
+            .or('hidden_from_reentry.is.null,hidden_from_reentry.eq.false')
+            .order('deleted_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+      if (
+        res.error &&
+        !useFallbackCols &&
+        (res.error.code === '42703' || res.error.message?.includes('hidden_from_reentry'))
+      ) {
+        useFallbackCols = true;
+        res = await supabase
+          .from('worker_deletion_log')
+          .select(DEL_COLS_FALLBACK)
+          .order('deleted_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+      }
+      if (res.error) return { data: collected.length > 0 ? collected : null };
+      const batch = (res.data || []) as unknown as Record<string, unknown>[];
+      collected.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
     }
-    return res;
+    return { data: collected };
   };
 
   const [stored, stayRes, delRes] = await Promise.all([

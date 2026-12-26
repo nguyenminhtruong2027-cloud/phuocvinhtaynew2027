@@ -797,27 +797,42 @@ export async function fetchDisciplines(forceRefresh = false): Promise<{
   _disciplinesInflight = (async () => {
     const supabase = createClient();
     try {
-      const cols: string = _disciplineExtColsMissing ? DISCIPLINE_BASE_COLS : DISCIPLINE_EXT_COLS;
-      const primary = await supabase
-        .from('worker_disciplines')
-        .select(cols)
-        .order('created_at', { ascending: false })
-        .limit(1000);
-      let data: unknown[] | null = primary.data as unknown[] | null;
-      let error: { message?: string; code?: string } | null = primary.error;
-
-      if (error && !_disciplineExtColsMissing && isMissingColumnErr(error)) {
-        _disciplineExtColsMissing = true;
-        const retry = await supabase
+      const PAGE_SIZE = 1000;
+      const MAX_ROWS = 5000;
+      const collected: unknown[] = [];
+      let error: { message?: string; code?: string } | null = null;
+      for (let from = 0; from < MAX_ROWS; from += PAGE_SIZE) {
+        const cols: string = _disciplineExtColsMissing ? DISCIPLINE_BASE_COLS : DISCIPLINE_EXT_COLS;
+        let pageRes = await supabase
           .from('worker_disciplines')
-          .select(DISCIPLINE_BASE_COLS)
+          .select(cols)
           .order('created_at', { ascending: false })
-          .limit(1000);
-        data = retry.data as unknown[] | null;
-        error = retry.error;
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        let pageData: unknown[] | null = pageRes.data as unknown[] | null;
+        let pageError: { message?: string; code?: string } | null = pageRes.error;
+
+        if (pageError && !_disciplineExtColsMissing && isMissingColumnErr(pageError)) {
+          _disciplineExtColsMissing = true;
+          const retry = await supabase
+            .from('worker_disciplines')
+            .select(DISCIPLINE_BASE_COLS)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          pageData = retry.data as unknown[] | null;
+          pageError = retry.error;
+        }
+        if (pageError) {
+          error = pageError;
+          break;
+        }
+        const batch = pageData || [];
+        collected.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
       }
 
-      if (error) {
+      if (error && collected.length === 0) {
         const res = {
           data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map(hydrateDisciplineRecord),
           tableMissing: isMissingTableErr(error),
@@ -829,7 +844,7 @@ export async function fetchDisciplines(forceRefresh = false): Promise<{
         return res;
       }
 
-      const list = ((data || []) as unknown as DisciplineRecord[]).map(hydrateDisciplineRecord);
+      const list = (collected as unknown as DisciplineRecord[]).map(hydrateDisciplineRecord);
       writeLocal(LOCAL_DISCIPLINES_KEY, list);
       const res = { data: list, tableMissing: false };
       _disciplinesCache = res;
@@ -868,13 +883,27 @@ export async function fetchDisciplinesLite(forceRefresh = false): Promise<{
   _disciplinesLiteInflight = (async () => {
     const supabase = createClient();
     try {
-      const { data, error } = await supabase
-        .from('worker_disciplines')
-        .select(DISCIPLINE_LITE_COLS)
-        .order('created_at', { ascending: false })
-        .limit(1000);
+      const PAGE_SIZE = 1000;
+      const MAX_ROWS = 5000;
+      const collected: unknown[] = [];
+      let error: { message?: string; code?: string } | null = null;
+      for (let from = 0; from < MAX_ROWS; from += PAGE_SIZE) {
+        const pageRes = await supabase
+          .from('worker_disciplines')
+          .select(DISCIPLINE_LITE_COLS)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (pageRes.error) {
+          error = pageRes.error;
+          break;
+        }
+        const batch = (pageRes.data || []) as unknown[];
+        collected.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+      }
 
-      if (error) {
+      if (error && collected.length === 0) {
         const res = {
           data: readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY).map((r) => ({
             ...r,
@@ -890,7 +919,7 @@ export async function fetchDisciplinesLite(forceRefresh = false): Promise<{
         return res;
       }
 
-      const list = ((data || []) as unknown as Array<Partial<DisciplineRecord>>).map((row) => ({
+      const list = (collected as unknown as Array<Partial<DisciplineRecord>>).map((row) => ({
         ...(row as DisciplineRecord),
         description: '',
         evidence_photos: [],
@@ -1187,6 +1216,7 @@ export async function createDisciplineRecord(
     }
 
     const rec = hydrateDisciplineRecord(data as DisciplineRecord);
+    invalidateDisciplinesCache();
     const existing = readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY);
     writeLocal(LOCAL_DISCIPLINES_KEY, [rec, ...existing.filter(r => r.id !== rec.id)]);
     return { record: rec };
@@ -1275,6 +1305,7 @@ export async function updateDisciplineRecord(
     if (error) return { record: null, error: error.message };
 
     const rec = hydrateDisciplineRecord(data as DisciplineRecord);
+    invalidateDisciplinesCache();
     const local = readLocal<DisciplineRecord>(LOCAL_DISCIPLINES_KEY);
     writeLocal(LOCAL_DISCIPLINES_KEY, local.map(r => (r.id === id ? rec : r)));
     return { record: rec };
@@ -1303,6 +1334,7 @@ export async function updateDisciplineStatus(
       .update({ status })
       .eq('id', id);
     if (error) return { ok: false, error: error.message };
+    invalidateDisciplinesCache();
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Lỗi kết nối' };
@@ -1356,13 +1388,27 @@ export async function fetchBlacklist(forceRefresh = false): Promise<{
   _blacklistInflight = (async () => {
     const supabase = createClient();
     try {
-      const { data, error } = await supabase
-        .from('worker_blacklist')
-        .select('id, cccd, ma_nv, ho_va_ten, don_vi, reason, severity, banned_until, is_active, banned_by, banned_by_email, revoked_by, revoked_at, revoke_note, created_at')
-        .order('created_at', { ascending: false })
-        .limit(1000);
+      const PAGE_SIZE = 1000;
+      const MAX_ROWS = 5000;
+      const collected: BlacklistRecord[] = [];
+      let error: { message?: string; code?: string } | null = null;
+      for (let from = 0; from < MAX_ROWS; from += PAGE_SIZE) {
+        const pageRes = await supabase
+          .from('worker_blacklist')
+          .select(BLACKLIST_COLS)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (pageRes.error) {
+          error = pageRes.error;
+          break;
+        }
+        const batch = (pageRes.data || []) as BlacklistRecord[];
+        collected.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+      }
 
-      if (error) {
+      if (error && collected.length === 0) {
         const res = {
           data: readLocal<BlacklistRecord>(LOCAL_BLACKLIST_KEY),
           tableMissing: isMissingTableErr(error),
@@ -1374,7 +1420,7 @@ export async function fetchBlacklist(forceRefresh = false): Promise<{
         return res;
       }
 
-      const list = (data || []) as BlacklistRecord[];
+      const list = collected;
       writeLocal(LOCAL_BLACKLIST_KEY, list);
       const res = { data: list, tableMissing: false };
       _blacklistCache = res;

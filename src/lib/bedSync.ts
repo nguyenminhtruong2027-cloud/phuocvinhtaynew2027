@@ -120,6 +120,15 @@ interface WorkerSyncRow {
   day: string | null;
   phong_so: string | null;
   giuong: string | null;
+  ngay_ra_ktx?: string | null;
+  ghi_chu?: string | null;
+}
+
+function isActiveWorkerForBedSync(w: WorkerSyncRow): boolean {
+  if ((w.ngay_ra_ktx || '').trim() !== '') return false;
+  const note = w.ghi_chu || '';
+  if (note.includes('[Đã Check-out') || note.includes('[CHECKOUT]')) return false;
+  return true;
 }
 
 /**
@@ -458,13 +467,13 @@ export async function reconcileBedsWithWorkers(
   for (let p = 0; p < 30; p++) {
     const { data, error } = await supabase
       .from('workers')
-      .select('id, ho_va_ten, ma_nv, ktx, day, phong_so, giuong')
+      .select('id, ho_va_ten, ma_nv, ktx, day, phong_so, giuong, ngay_ra_ktx, ghi_chu')
       .order('id', { ascending: true })
       .range(from, from + BED_PAGE_SIZE - 1);
     if (error) throw new Error(error.message);
     const list = (data ?? []) as WorkerSyncRow[];
     for (const w of list) {
-      if (w?.id) workersById.set(w.id, w);
+      if (w?.id && isActiveWorkerForBedSync(w)) workersById.set(w.id, w);
     }
     if (list.length < BED_PAGE_SIZE) break;
     from += BED_PAGE_SIZE;
@@ -504,16 +513,17 @@ export async function reconcileBedsWithWorkers(
       continue;
     }
 
-    const wKtx = (w.ktx || '').trim().toLowerCase();
+    const wKtx = normalizeKtxCompact(w.ktx || '');
     const wDay = normalizeDayKey(w.day || '');
     const wRoom = normalizeRoomLabel(w.phong_so || '');
     const wBed = normalizeBedLabel(w.giuong || '');
 
+    const bKtxNorm = normalizeKtxCompact(bKtx);
     const bRoom = normalizeRoomLabel(bed.phong_so || '');
     const bBed = normalizeBedLabel(bed.giuong || '');
     const normBDay = normalizeDayKey(bDay);
 
-    const sameRoom = Boolean(wKtx && wDay && wRoom && wKtx === bKtx.toLowerCase() && wDay === normBDay && wRoom === bRoom);
+    const sameRoom = Boolean(wKtx && wDay && wRoom && wKtx === bKtxNorm && wDay === normBDay && wRoom === bRoom);
     const sameBed = !wBed || wBed === bBed;
 
     if (!sameRoom || !sameBed || validLinkedWorkers.has(w.id)) {
