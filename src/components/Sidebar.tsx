@@ -105,7 +105,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
   if (isMobile) {
     return (
       <Link
-        href={item.href}
+        href={isDeparturesCount ? '/departures?reason=review' : item.href}
         onClick={onMobileClose}
         className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition-colors duration-120 ${
           isActive
@@ -140,7 +140,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
 
   return (
     <Link
-      href={item.href}
+      href={isDeparturesCount ? '/departures?reason=review' : item.href}
       aria-current={isActive ? 'page' : undefined}
       title={collapsed ? item.label : undefined}
       className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-colors duration-120 ${
@@ -230,7 +230,7 @@ export default function Sidebar() {
   const { currentUser, isAdmin, isTechnician, signOut } = useAuth();
   const { workers: allWorkers, workerCount, refreshWorkers, refreshing } = useWorkers();
   const {
-    departedCount,
+    reviewDepartureCount: departedCount,
     pendingQrCount,
     pendingMaintenanceCount,
     pendingHandoverCount,

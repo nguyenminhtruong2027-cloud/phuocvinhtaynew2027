@@ -40,6 +40,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAudit } from '@/context/AuditContext';
 import { removeAccents } from '@/data/workers';
+import {recentGaps} from '@/lib/operationReview';
 import { getVNDateString } from '@/lib/vnDate';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { StatusTag } from '@/components/ui/StatusTag';
@@ -240,6 +241,9 @@ export default function DbHealthClient() {
   const { addLog } = useAudit();
 
   const [activeTab, setActiveTab] = useState<TabKey>('security');
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('section') === 'history') setActiveTab('history');
+  }, []);
   const [loading, setLoading] = useState(true);
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [phase2Missing, setPhase2Missing] = useState(false);
@@ -270,7 +274,7 @@ export default function DbHealthClient() {
   const [opsRetentionDays, setOpsRetentionDays] = useState(180);
   const [migratingEvidence, setMigratingEvidence] = useState(false);
   const [evidenceMigrateNote, setEvidenceMigrateNote] = useState<string | null>(null);
-  const [snapshotDate, setSnapshotDate] = useState<string>(() => getVNDateString());
+  const snapshotDate = getVNDateString();
   const [snapshotKtxFilter, setSnapshotKtxFilter] = useState<string>('Tất cả KTX');
   const [historySearch, setHistorySearch] = useState('');
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -497,6 +501,12 @@ export default function DbHealthClient() {
   };
 
   const handleCaptureSnapshot = async () => {
+    if (snapshotDate !== getVNDateString()) { toast.warning('Đã sang ngày mới. Vui lòng tải lại.'); return; }
+    if (snapshots.some(s => s.snapshot_date === snapshotDate)) {
+      toast.warning('Hôm nay đã có bản chốt. Không ghi đè số liệu.');
+      return;
+    }
+    if (!window.confirm('Chốt số liệu hiện tại cho hôm nay? Bản này sẽ được giữ nguyên trong ngày.')) return;
     setCapturing(true);
     try {
       const res = await captureDailyOccupancySnapshot(snapshotDate || undefined);
@@ -1267,7 +1277,7 @@ export default function DbHealthClient() {
                 <h2 className="text-base font-bold text-tx">Bảo trì &amp; Dọn dẹp Định kỳ (Database Housekeeping)</h2>
                 {telemetry && (
                   <StatusTag tone={telemetry.pg_cron_enabled ? 'teal' : 'slate'}>
-                    {telemetry.pg_cron_enabled ? 'pg_cron 23:55 hằng đêm' : 'Chạy thủ công 1 chạm'}
+                    {telemetry.pg_cron_enabled ? 'Có bộ lập lịch · Kiểm tra lịch sử chốt' : 'Chốt thủ công'}
                   </StatusTag>
                 )}
               </div>
@@ -1801,6 +1811,12 @@ export default function DbHealthClient() {
       {/* TAB 4: DAILY SNAPSHOTS & STAY HISTORY */}
       {activeTab === 'history' && (
         <div className="space-y-4">
+          {snapshots.length > 0 && (() => {
+            const gaps = recentGaps(snapshotDate, snapshots.filter(s => s.ktx === snapshotKtxFilter).map(s => s.snapshot_date));
+            return gaps.length > 0 && <p className="rounded-xl border border-bdr bg-surf p-3 text-xs text-wn">
+              Chưa thấy bản chốt của {snapshotKtxFilter} trong {gaps.length}/7 ngày trước · {gaps.map(d => d.split('-').reverse().join('/')).join(', ')}. Không dùng quân số hôm nay để điền ngày cũ.
+            </p>;
+          })()}
           {/* Daily Occupancy Snapshots */}
           <div className="bg-surf border border-bdr rounded-2xl p-4 sm:p-5 space-y-3.5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1823,12 +1839,7 @@ export default function DbHealthClient() {
                     <option key={opt} value={opt}>{opt}</option>
                   ))}
                 </select>
-                <input
-                  type="date"
-                  value={snapshotDate}
-                  onChange={e => setSnapshotDate(e.target.value)}
-                  className="px-3 py-1.5 rounded-xl bg-page border border-bdr2 text-xs font-mono text-tx focus:outline-none focus:border-pri2"
-                />
+                <span className="text-xs text-mu">{snapshotDate.split("-").reverse().join("/")}</span>
                 <button
                   type="button"
                   disabled={capturing || migrationMissing}
@@ -1836,14 +1847,14 @@ export default function DbHealthClient() {
                   className="px-3 py-1.5 rounded-xl bg-pri text-white text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-50 cursor-pointer"
                 >
                   {capturing ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
-                  <span>Chốt ngày này</span>
+                  <span>Chốt hôm nay</span>
                 </button>
               </div>
             </div>
 
             {filteredSnapshots.length === 0 ? (
               <div className="py-8 text-center text-xs text-mu border border-dashed border-bdr2 rounded-xl">
-                Chưa có bản chốt số liệu nào cho &ldquo;{snapshotKtxFilter}&rdquo;. Bấm &ldquo;Chốt ngày này&rdquo; để tạo bản ghi đầu tiên.
+                Chưa có bản chốt số liệu nào cho &ldquo;{snapshotKtxFilter}&rdquo;. Bấm &ldquo;Chốt hôm nay&rdquo; để tạo bản ghi đầu tiên.
               </div>
             ) : (
               <div className="overflow-x-auto border border-bdr rounded-xl">

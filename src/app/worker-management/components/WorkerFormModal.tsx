@@ -14,7 +14,8 @@ import { buildRoomKey, FacilityItem, fetchFacilitiesList, formatRoomDisplay, nor
 import { normalizeBedLabel } from '@/lib/bedSync';
 import { fetchActiveReservations, type BedReservation } from '@/lib/bedReservations';
 import { fetchRoomLocks, isRoomLockedInMap, type RoomLockMap } from '@/lib/roomLocks';
-import { parseVNDateSafe } from '@/lib/vnDate';
+import {entryIssue} from '@/lib/operationReview';
+import { getVNDateString, parseVNDateSafe } from '@/lib/vnDate';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -800,6 +801,10 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
 
   const onSubmit = async (data: FormData) => {
     if (submitBlockedReason) return;
+    if (!worker || data.ngayVaoKTX !== worker.ngayVaoKTX) {
+      const issue = entryIssue(data.ngayVaoKTX, getVNDateString());
+      if (issue) { toast.error(issue); return; }
+    }
     setSaving(true);
     try {
       const normalizedKtx = normalizeKtxLabel(data.ktx || '');
@@ -1247,8 +1252,8 @@ export default function WorkerFormModal({ worker, prefillData = null, onSave, on
                     <input {...register('donVi')} className="input-field" placeholder="VD: XD" />
                   </div>
                   <div className="form-group">
-                    <label className="label-field">Ngày vào KTX</label>
-                    <input {...register('ngayVaoKTX')} className="input-field font-tabular" placeholder="VD: 8/19/2026" />
+                    <label className="label-field">Ngày vào KTX {!worker && "*"}</label>
+                    <input {...register('ngayVaoKTX')} className="input-field font-tabular" placeholder="VD: 19/08/2026" />
                   </div>
                   <div className="form-group">
                     <label className="label-field">Ngày ra KTX</label>

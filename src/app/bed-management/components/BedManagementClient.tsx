@@ -929,20 +929,21 @@ export default function BedManagementClient() {
 
   const dispatchStats=useMemo(()=>{
     const issues:{title:string;query:string}[]=[]
-    let ready=0,locked=0,overdue=0
+    const overdueHolds = new Set<string>();
+    let ready=0,locked=0
     for(const b of bedsFiltered){
       const state=stateOf(b)
       if(state==='ready')ready++
       if(state==='locked')locked++
       if(state==='conflict')issues.push({title:[b.ktx,b.day,b.phong_so,b.giuong].join(' · ')+' — Kiểm tra người ở và giữ chỗ',query:b.phong_so})
       const hold=getReservationForBed(b)
-      if(hold&&isReservationOverdue(hold))overdue++
+      if(hold&&isReservationOverdue(hold))overdueHolds.add(hold.id)
     }
     const waiting=contextWorkers.filter(w=>!w.ngayRaKTX&&(!w.giuong||!w.phongSo)&&hubVisible(w.ktx)&&(!filterKtx||w.ktx===filterKtx)&&(!filterDay||w.day===filterDay)).length
-    return {ready,locked,issues,waiting,overdue}
+    return {ready,locked,issues,waiting,overdue:overdueHolds.size}
   },[bedsFiltered,stateOf,contextWorkers,filterKtx,filterDay,hubVisible,getReservationForBed])
   const occupiedCount = useMemo(() => bedsFiltered.filter(b => b?.status === 'occupied').length, [bedsFiltered]);
-  const reservedCount = useMemo(() => bedsFiltered.filter(b => Boolean(getReservationForBed(b))).length, [bedsFiltered, getReservationForBed]);
+  const reservedCount = useMemo(() => bedsFiltered.filter(b => b.status === 'empty' && Boolean(getReservationForBed(b))).length, [bedsFiltered, getReservationForBed]);
   const emptyCount = useMemo(
     () => bedsFiltered.filter(b => b?.status === 'empty' && !getReservationForBed(b)).length,
     [bedsFiltered, getReservationForBed]

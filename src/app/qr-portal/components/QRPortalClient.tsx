@@ -58,6 +58,7 @@ import { fetchRoomLocks, isRoomLockedInMap } from '@/lib/roomLocks';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { printQrBulletinPoster, PosterPaperSize } from '@/lib/qrPosterPrint';
 import { exportToExcel } from '@/lib/lazyExcel';
+import {entryIssue} from '@/lib/operationReview';
 import { getVNDateString } from '@/lib/vnDate';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import {
@@ -930,7 +931,7 @@ function DetailModal({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className={labelCls}>Ngày vào KTX</label>
+                  <label className={labelCls}>Ngày vào KTX *</label>
                   <input
                     type="text"
                     value={editForm.ngay_vao_ktx}
@@ -1713,6 +1714,9 @@ export default function QRPortalClient({
 
     const ktxVal = normalizeKtxLabel(regToApprove.ktx || '');
     const dayVal = normalizeDayLabel(regToApprove.day || '');
+    const issue = entryIssue(regToApprove.ngay_vao_ktx, getVNDateString());
+    if (issue) throw new Error(issue + '. Mở hồ sơ để kiểm tra trước khi duyệt.');
+    if (!ktxVal || !dayVal || !hubVisible(ktxVal)) throw new Error('Kiểm tra khu và dãy đang tiếp nhận trước khi duyệt.');
     if (!isAdmin && !canWriteBlock(dayVal, ktxVal)) {
       throw new Error(`Bạn không có quyền duyệt công nhân vào ${ktxVal} - ${dayVal}.`);
     }

@@ -2,6 +2,7 @@
 import { createClient } from '@/lib/supabase/client';
 import { syncV3 } from '@/lib/departedWorkers';
 
+import {entryIssue} from '@/lib/operationReview';
 import { returnIssue,type ReturnMode } from '@/lib/returnPlan';
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -199,6 +200,10 @@ export default function DeparturesClient() {
   const executeRestore = useCallback(
     async (targets: DepartedWorkerRecord[]) => {
       if (targets.length === 0) return;
+      if (returnMode === 'new') {
+        const dateError = entryIssue(entryDate, getVNDateString());
+        if (dateError) { toast.error(dateError); return; }
+      }
       const warning=returnIssue(targets,activeWorkers,returnMode,entryDate,getVNDateString());
       if(warning){toast.error(warning);return;}
       const isBulk = targets.length > 1;
