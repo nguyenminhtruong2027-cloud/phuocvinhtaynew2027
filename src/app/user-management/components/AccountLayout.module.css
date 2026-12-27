@@ -1,0 +1,14 @@
+.accounts {
+  container-type: inline-size;
+}
+.table {
+  display: none;
+}
+@container (min-width: 56rem) {
+  .cards {
+    display: none;
+  }
+  .table {
+    display: block;
+  }
+}

@@ -1,4 +1,4 @@
-export type BaseUserRole = 'super_admin' | 'admin' | 'staff' | 'technician';
+export type BaseUserRole = import('./ktxV5').Position | 'technician';
 
 /**
  * 12 Granular Operational Capabilities (Hybrid RBAC).
@@ -150,13 +150,15 @@ export const ROLE_DEFAULT_CAPABILITIES: Record<BaseUserRole, Record<CapabilityKe
     audit_view: true,
     accounts_manage: true,
   },
+  coordinator: {workers_write:true,workers_bulk_ops:true,rooms_assign:true,qr_approve:true,tam_tru_export:true,maintenance_operate:true,security_discipline:true,blacklist_manage:true,proposals_approve:true,reports_export:true,audit_view:false,accounts_manage:true},
+  medical: {workers_write:false,workers_bulk_ops:false,rooms_assign:false,qr_approve:false,tam_tru_export:false,maintenance_operate:false,security_discipline:false,blacklist_manage:false,proposals_approve:false,reports_export:false,audit_view:false,accounts_manage:false},
   staff: {
     workers_write: true,
     workers_bulk_ops: false,
     rooms_assign: true,
     qr_approve: true,
     tam_tru_export: true,
-    maintenance_operate: false,
+    maintenance_operate: true,
     security_discipline: true,
     blacklist_manage: false,
     proposals_approve: false,
@@ -191,28 +193,15 @@ export interface RolePresetTemplate {
 export const ROLE_PRESET_TEMPLATES: RolePresetTemplate[] = [
   {
     id: 'standard_staff',
-    label: 'Chuyên viên tiêu chuẩn',
-    description: 'Quản lý công nhân, xếp phòng, duyệt QR, tạm trú & lập biên bản trong các dãy được giao.',
+    label: 'Chuyên viên quản lý',
+    description: 'Quản lý công nhân, bảo trì, xếp phòng, duyệt QR, tạm trú & lập biên bản trong các dãy được giao.',
     recommendedBaseRole: 'staff',
     permissions: {},
   },
   {
-    id: 'coordinator',
-    label: 'Điều phối viên đa năng',
-    description: 'Như Chuyên viên + thao tác hàng loạt, duyệt đề xuất liên dãy và xem nhật ký hệ thống.',
-    recommendedBaseRole: 'staff',
-    permissions: {
-      workers_write: true,
-      workers_bulk_ops: true,
-      rooms_assign: true,
-      qr_approve: true,
-      tam_tru_export: true,
-      proposals_approve: true,
-      security_discipline: true,
-      reports_export: true,
-      audit_view: true,
-    },
+    id: 'coordinator',label:'Cán bộ đầu mối · Admin cấp 2',description:'Điều phối, duyệt liên dãy và xử lý kỹ thuật.',recommendedBaseRole:'coordinator', permissions:{}
   },
+  {id:'medical',label:'Nhân viên y tế',description:'Tiếp nhận và theo dõi y tế theo phạm vi.',recommendedBaseRole:'medical',permissions:{}},
   {
     id: 'security_officer',
     label: 'An ninh & Trực cổng',
@@ -233,17 +222,7 @@ export const ROLE_PRESET_TEMPLATES: RolePresetTemplate[] = [
       accounts_manage: false,
     },
   },
-  {
-    id: 'lead_technician',
-    label: 'Kỹ thuật trưởng đa năng',
-    description: 'Vận hành bảo trì toàn khu + hỗ trợ xem báo cáo CSVC và phối hợp xếp/khóa phòng bảo trì.',
-    recommendedBaseRole: 'technician',
-    permissions: {
-      maintenance_operate: true,
-      rooms_assign: true,
-      reports_export: true,
-    },
-  },
+
   {
     id: 'executive_readonly',
     label: 'Ban Lãnh đạo / Giám sát (Chỉ xem)',
@@ -285,7 +264,8 @@ export function resolveEffectiveCapabilities(
   if (role === 'super_admin') {
     return { ...ROLE_DEFAULT_CAPABILITIES.super_admin };
   }
-  const defaults = ROLE_DEFAULT_CAPABILITIES[role] || ROLE_DEFAULT_CAPABILITIES.staff;
+  if(role==='medical')return {...ROLE_DEFAULT_CAPABILITIES.medical};
+  const defaults = ROLE_DEFAULT_CAPABILITIES[role] || ROLE_DEFAULT_CAPABILITIES.medical;
   if (!overrides || Object.keys(overrides).length === 0) {
     return { ...defaults };
   }
@@ -303,7 +283,7 @@ export function hasCapability(
   overrides: UserPermissionsMap | null | undefined,
   capability: CapabilityKey
 ): boolean {
-  if (!role) return false;
+  if (!role || role==='medical') return false;
   if (role === 'super_admin') return true;
   if (overrides && typeof overrides[capability] === 'boolean') {
     return Boolean(overrides[capability]);

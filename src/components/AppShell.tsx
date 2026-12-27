@@ -3,6 +3,7 @@ import {useHubView} from '@/lib/useHubView';
 import React, { useEffect, useMemo } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { Building2, Layers, ShieldCheck } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import Sidebar from './Sidebar';
 import GlobalTopBar from './GlobalTopBar';
 import MobileBottomNav from './MobileBottomNav';
@@ -18,6 +19,7 @@ import UnifiedActionInboxDrawer from '@/components/UnifiedActionInboxDrawer';
 import SystemIntegrityModal from '@/components/SystemIntegrityModal';
 import OfflineIndicator from '@/components/OfflineIndicator';
 
+const MedicalWorkspace=dynamic(()=>import('./MedicalWorkspace'),{ssr:false});
 const PUBLIC_PATHS = ['/sign-up-login', '/login', '/register', '/checkout', '/attendance', '/report-issue', '/portal'];
 const TECHNICIAN_ALLOWED_PATHS = ['/maintenance', '/ktx-3d', '/facilities', '/shift-handover', '/profile'];
 
@@ -58,6 +60,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [loading, currentUser, isPublicPath, isTechnicianRestricted, router]);
 
+  if(!loading && currentUser?.role==='medical'&&!isPublicPath)return <MedicalWorkspace key={currentUser.id}/>;
   if (isPublicPath) {
     return (
       <div className="bg-architectural min-h-screen" suppressHydrationWarning>

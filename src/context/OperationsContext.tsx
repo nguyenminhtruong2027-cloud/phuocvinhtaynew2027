@@ -156,7 +156,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const supabase = useMemo(() => createClient(), []);
 
   const isPublicPath = PUBLIC_PATHS.some(p => pathname?.startsWith(p));
-  const shouldRun = !authLoading && Boolean(currentUser) && !isPublicPath;
+  const shouldRun = !authLoading && Boolean(currentUser) && currentUser?.role!=='medical' && !isPublicPath;
 
   const hubView = useHubFilter(currentUser?.id, currentUser?.role === 'super_admin', shouldRun);
   const { visible } = hubView;

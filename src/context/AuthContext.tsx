@@ -19,7 +19,8 @@ import {
   type UserPermissionsMap,
 } from '@/lib/permissions';
 
-export type UserRole = 'super_admin' | 'admin' | 'staff' | 'technician';
+import {titles, positions, manages, type Position} from '@/lib/ktxV5';
+export type UserRole = Position | 'technician';
 export type { CapabilityKey, UserPermissionsMap, UserCloudPreferences };
 
 const PROFILE_CACHE_KEY = 'ktx_profile_cache_v1';
@@ -92,17 +93,13 @@ export function isTechnicianRole(role?: string | null): boolean {
 }
 
 export function normalizeUserRole(role?: string | null): UserRole {
-  if (role === 'super_admin') return 'super_admin';
-  if (role === 'admin') return 'admin';
-  if (role === 'technician') return 'technician';
-  return 'staff';
+  if(role==='technician')return role;
+  return positions.includes(role as Position) ? role as Position : 'staff';
 }
 
 export function getRoleDisplayLabel(role?: string | null): string {
-  if (role === 'super_admin') return 'Quản trị tối cao';
-  if (role === 'admin') return 'Quản trị viên';
-  if (role === 'technician') return 'Kỹ thuật viên';
-  return 'Chuyên viên';
+  if(role==='technician')return 'Tài khoản cũ';
+  return titles[role as Position] || 'Chưa xác định';
 }
 
 export interface AppUser {
@@ -638,9 +635,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const isSubAdmin = currentUser?.role === 'admin';
   const isAdmin = isSuperAdmin || isSubAdmin;
-  const isStaff = currentUser?.role === 'staff';
+  const isStaff = currentUser?.role === 'staff' || currentUser?.role === 'coordinator';
   const isTechnician = currentUser?.role === 'technician';
-  const isManager = false;
+  const isManager = currentUser?.role === 'coordinator';
 
   const effectiveCapabilities = useMemo(
     () =>
@@ -712,14 +709,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const canOperateMaintenance = isAdmin || isTechnician || effectiveCapabilities.maintenance_operate;
   const canCreateMaintenanceTicket = isAdmin || isTechnician || isStaff || effectiveCapabilities.maintenance_operate;
-  const canDeleteResolvedTicket = isAdmin || isTechnician || effectiveCapabilities.maintenance_operate;
+  const canDeleteResolvedTicket = false;
   const canDeleteSingle = isAdmin || effectiveCapabilities.workers_write;
-  const canBulkDelete = isAdmin || effectiveCapabilities.workers_bulk_ops;
+  const canBulkDelete = isSuperAdmin;
   const canDeleteAll = isSuperAdmin;
-  const canManageAccounts = isAdmin || effectiveCapabilities.accounts_manage;
+  const canManageAccounts = isAdmin || (isManager && effectiveCapabilities.accounts_manage);
   const canManageAdmins = isSuperAdmin;
   const canRunMigrations = isSuperAdmin;
-  const canConfigKTX = isAdmin || effectiveCapabilities.accounts_manage;
+  const canConfigKTX = isSuperAdmin;
 
   const getAccountPermissions = useCallback(
     (targetRole: UserRole, targetId?: string): AccountPermissionResult => {
@@ -743,8 +740,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      if (isSubAdmin || effectiveCapabilities.accounts_manage) {
-        if (targetRole === 'staff' || targetRole === 'technician') {
+      if (!isSelf && canManageAccounts && currentUser.role!=='technician' && targetRole!=='technician' && manages(currentUser.role,targetRole)) {
+        if (targetRole!=='super_admin') {
           return {
             canEdit: true,
             canDelete: !isSelf,
@@ -760,7 +757,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       return { canEdit: false, canDelete: false, canChangeRole: false };
     },
-    [currentUser, isSuperAdmin, isSubAdmin, effectiveCapabilities.accounts_manage]
+    [currentUser, isSuperAdmin, canManageAccounts]
   );
 
   /**
@@ -785,7 +782,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const u = currentUser;
     if (!u) return false;
     const assigned = u.assignedBlocks ?? [];
-    if ((isTechnician || effectiveCapabilities.maintenance_operate) && assigned.length === 0) return true;
+    if(!assigned.length)return isTechnician;
+    if(!isTechnician&&!effectiveCapabilities.maintenance_operate)return false;
     return matchesAssignedBlock(assigned, blockName, ktxName);
   }, [isAdmin, isTechnician, currentUser, effectiveCapabilities.maintenance_operate]);
 

@@ -354,11 +354,11 @@ export default function MaintenanceCenterClient() {
         return false;
       }
       if (isAdmin) return true;
-      if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
+      if (isTechnician || canOperateMaintenance) return canAccessMaintenanceBlock(t.day, t.ktx);
       // Staff can monitor tickets across blocks or within their assigned blocks (all visible from RLS)
       return true;
     });
-  }, [hubVisible, tickets, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock]);
+  }, [hubVisible, tickets, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock, canOperateMaintenance]);
 
   // Analytics & SLA metrics
   const analytics = useMemo(
@@ -577,7 +577,7 @@ export default function MaintenanceCenterClient() {
 
     for (const f of facilities) {
       if (f.id && hasFacilityIssueNote(f.ghi_chu)) {
-        if (isAdmin || !isTechnician || canAccessMaintenanceBlock(f.day, f.ktx)) {
+        if (isAdmin || (!isTechnician && !canOperateMaintenance) || canAccessMaintenanceBlock(f.day, f.ktx)) {
           list.push({
             uid: `fac-${f.id}`,
             kind: 'facility',
@@ -592,7 +592,7 @@ export default function MaintenanceCenterClient() {
     }
 
     for (const b of maintenanceBeds) {
-      if (isAdmin || !isTechnician || canAccessMaintenanceBlock(b.day, b.ktx)) {
+      if (isAdmin || (!isTechnician && !canOperateMaintenance) || canAccessMaintenanceBlock(b.day, b.ktx)) {
         list.push({
           uid: `bed-${b.id}`,
           kind: 'bed',
@@ -607,7 +607,7 @@ export default function MaintenanceCenterClient() {
     }
 
     return list.sort((a, b) => naturalSortCompare(a.day, b.day) || naturalSortCompare(a.room, b.room));
-  }, [facilities, maintenanceBeds, isAdmin, isTechnician, canAccessMaintenanceBlock]);
+  }, [facilities, maintenanceBeds, isAdmin, isTechnician, canAccessMaintenanceBlock, canOperateMaintenance]);
 
   // Ticket operations
   const handleAccept = async (ticket: MaintenanceTicket) => {
@@ -891,11 +891,11 @@ export default function MaintenanceCenterClient() {
         );
         toast.success(`Đã đánh dấu khắc phục sự cố tại ${row.day} · ${formatRoomDisplay(row.room)}`);
       } else {
-        const { error } = await supabase
-          .from('beds')
-          .update({ status: 'empty', worker_id: null, ma_nv: null, ho_va_ten: null })
-          .eq('id', row.recordId);
-        if (error) throw error;
+        const {data,error} = await supabase.from('beds')
+          .update({status:'empty'}).eq('id',row.recordId).eq('status','maintenance')
+          .is('worker_id',null).is('ma_nv',null).is('ho_va_ten',null).select('id').maybeSingle();
+        if(error)throw error;
+        if(!data)throw Error('Giường đã thay đổi hoặc còn thông tin người ở. Hãy kiểm tra lại.');
         addLog(
           actorLabel,
           'UPDATE',

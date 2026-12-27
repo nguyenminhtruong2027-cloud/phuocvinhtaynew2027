@@ -290,7 +290,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   const { currentUser, isAdmin, isTechnician, canWriteBlock, loading: authLoading } = useAuth();
   const pathname = usePathname();
   const isPublicPath = PUBLIC_PATHS.some(p => pathname?.startsWith(p));
-  const shouldLoadWorkers = !authLoading && Boolean(currentUser) && !isTechnician && !isPublicPath;
+  const shouldLoadWorkers = !authLoading && Boolean(currentUser) && currentUser?.role!=='medical' && !isTechnician && !isPublicPath;
 
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [loading, setLoading] = useState(true);
