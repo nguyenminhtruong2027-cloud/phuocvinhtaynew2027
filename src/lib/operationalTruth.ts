@@ -11,7 +11,8 @@ import {
 } from '@/lib/bedSync';
 import { normalizeRoomLabel, resolveRoomCapacity, type RoomCapacityMap } from '@/lib/facilityCapacity';
 import { normalizeGender } from '@/lib/roomGender';
-import { daysSinceVN } from '@/lib/vnDate';
+import {entryIssue} from './operationReview';
+import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import { analyzeVietnameseAddress } from '@/lib/vnAddress2025';
 import type { OperationalPolicy } from '@/lib/operationalConfig';
 
@@ -81,7 +82,8 @@ export function isMissingIdentity(w: Worker): boolean {
 export function isOverdueTamTru(w: Worker, overdueDays: number): boolean {
   if (!isActiveResident(w)) return false;
   if ((w.tamTruStatus || 'unregistered') === 'registered') return false;
-  const days = daysSinceVN(w.ngayVaoKTX || w.createdAt || '');
+  if (entryIssue(w.ngayVaoKTX, getVNDateString())) return false;
+  const days = daysSinceVN(w.ngayVaoKTX);
   return days !== null && days > overdueDays;
 }
 

@@ -1,5 +1,8 @@
 'use client';
 
+import {entryIssue, expiryReview, repeatedRooms} from '@/lib/operationReview';
+import {getVNDateString} from '@/lib/vnDate';
+import {createClient} from '@/lib/supabase/client';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -48,7 +51,7 @@ export default function UnifiedActionInboxDrawer() {
     actionInboxOpen,
     closeActionInbox,
     selectedKtxScope,
-    activeTickets,
+    activeTickets, facilitiesList,
     pendingRegCount,
     pendingCheckoutCount,
     pendingHandovers,
@@ -146,6 +149,50 @@ export default function UnifiedActionInboxDrawer() {
     return { overdueTicketCount, overdueProposalCount, topOwners };
   }, [activeTickets, scopedProposals, canApproveProposals]);
 
+  const [snapshotAlert, setSnapshotAlert] = useState('');
+  const [reviewVersion, setReviewVersion] = useState(0);
+  const today = getVNDateString();
+  useEffect(() => {
+    if (!actionInboxOpen || !isAdmin) return;
+    let live = true;
+    setSnapshotAlert('');
+    const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0,10);
+    void createClient().from('daily_occupancy_snapshots').select('snapshot_date')
+      .eq('ktx', 'Tất cả KTX').eq('snapshot_date', yesterday).limit(1)
+      .then(({data,error}) => {
+        if (live) setSnapshotAlert(error ? 'Chưa xác minh được bản chốt hôm qua' :
+          data?.length ? '' : 'Thiếu bản chốt toàn hệ thống ngày ' + yesterday.split('-').reverse().join('/'));
+      });
+    return () => { live = false; };
+  }, [actionInboxOpen, isAdmin, today, reviewVersion]);
+
+  const invalidEntries = useMemo(() => !actionInboxOpen || isTechnician ? [] :
+    scopedTruth.activeWorkers.filter(w => entryIssue(w.ngayVaoKTX, today)), [actionInboxOpen, isTechnician, scopedTruth, today]);
+  const duplicateRooms = useMemo(() => isAdmin && actionInboxOpen ? repeatedRooms(facilitiesList) : [], [facilitiesList, actionInboxOpen, isAdmin]);
+  const expiring = useMemo(() => !actionInboxOpen || isTechnician ? [] :
+    scopedTruth.activeWorkers.filter(w => w.tamTruStatus === 'registered' && expiryReview(w.tamTruHetHan,today)),
+    [actionInboxOpen, isTechnician, scopedTruth, today]);
+  const [attendance, setAttendance] = useState('');
+  useEffect(() => {
+    if (!actionInboxOpen || isTechnician) return;
+    let live = true;
+    setAttendance('');
+    const residents = scopedTruth.activeWorkers;
+    if (!residents.length) return;
+    void import('@/lib/roomAttendance').then(async api => {
+      const logs = await api.fetchRoomAttendanceLogs(policy.absenceAlertNights + 1, today);
+      if (!live) return;
+      const done = new Set(logs.filter(l => l.attendance_date === today)
+        .map(l => api.buildAttendanceRoomKey(l.ktx, l.day, l.phong_so)));
+      const rooms = new Set(residents.filter(w => w.ktx && w.day && w.phongSo)
+        .map(w => api.buildAttendanceRoomKey(w.ktx,w.day,w.phongSo)));
+      const missing = [...rooms].filter(key => !done.has(key)).length;
+      const alerts = api.computeThreeNightAbsenceAlerts(logs, residents, today, policy.absenceAlertNights);
+      setAttendance([missing ? missing + ' phòng đang ở chưa điểm danh hôm nay' : '',
+        alerts.length ? alerts.length + ' người vắng liên tiếp cần kiểm tra' : ''].filter(Boolean).join(' · '));
+    }).catch(() => { if (live) setAttendance('Chưa xác minh được điểm danh phòng'); });
+    return () => { live = false; };
+  }, [actionInboxOpen, isTechnician, today, policy.absenceAlertNights, scopedTruth.activeWorkers, reviewVersion]);
   const urgentCount =
     urgentTickets.length +
     (isTechnician ? 0 : overdueDisciplines.length + scopedTruth.overloadedRooms.length + scopedTruth.mixedGenderRooms.length);
@@ -155,7 +202,7 @@ export default function UnifiedActionInboxDrawer() {
     (canApproveQr && !isTechnician ? (pendingRegCount > 0 ? 1 : 0) + (pendingCheckoutCount > 0 ? 1 : 0) : 0) +
     (canAckHandover ? pendingHandovers.length : 0);
 
-  const reviewCount =
+  const reviewCount = Number(!isTechnician && !!attendance) + Number(expiring.length > 0) + Number(isAdmin && !!snapshotAlert) + Number(duplicateRooms.length > 0) + Number(invalidEntries.length > 0) +
     (isTechnician
       ? 0
       : (reviewDepartureCount > 0 ? 1 : 0) + (scopedTruth.unbeddedWorkers.length > 0 ? 1 : 0) +
@@ -164,6 +211,7 @@ export default function UnifiedActionInboxDrawer() {
 
   const handleRefreshAll = async () => {
     setRefreshing(true);
+    setReviewVersion(v => v + 1);
     try {
       await Promise.all([refreshOperations(), loadProposals()]);
     } finally {
@@ -650,6 +698,21 @@ export default function UnifiedActionInboxDrawer() {
                     Cần rà soát trong ca
                   </h3>
                   <div className="space-y-2">
+                    {isAdmin && snapshotAlert && <button type="button" className="block w-full rounded-xl border border-bdr p-3 text-left text-xs text-wn hover:bg-act" onClick={() => go('/user-management?tab=db-health&section=history')}>{snapshotAlert} · Xem lịch sử</button>}
+                    {duplicateRooms.length > 0 && <button type="button" className="block w-full rounded-xl border border-bdr p-3 text-left text-xs text-wn hover:bg-act" onClick={() => go('/facilities?tab=zones')}>
+                      Toàn hệ thống · {duplicateRooms.length} phòng có thông tin trùng · {duplicateRooms[0]}
+                    </button>}
+                    {attendance && !isTechnician && <button type="button" className="block w-full rounded-xl border border-bdr p-3 text-left text-xs text-wn hover:bg-act" onClick={() => go('/bed-management?tab=attendance')}>{attendance}</button>}
+                    {expiring.length > 0 && <details className="rounded-xl border border-bdr p-3 text-xs">
+                      <summary className="cursor-pointer text-wn">{expiring.length} hồ sơ cần kiểm tra hạn tạm trú · Trong 7 ngày, đã hết hạn hoặc thiếu hạn</summary>
+                      <div className="max-h-52 overflow-y-auto">{expiring.map(w => <button key={w.id} type="button" className="block w-full py-2 text-left hover:bg-act" onClick={() => {
+                        closeActionInbox(); openWorker360(w.id,{label:w.hoVaTen});
+                      }}>{w.hoVaTen} · {expiryReview(w.tamTruHetHan,today)}</button>)}</div>
+                    </details>}
+                    {invalidEntries.length > 0 && <button type="button" className="block w-full rounded-xl border border-bdr p-3 text-left text-xs text-wn hover:bg-act" onClick={() => {
+                      closeActionInbox();
+                      openWorker360(invalidEntries[0].id, {label: invalidEntries[0].hoVaTen});
+                    }}>{invalidEntries.length} hồ sơ cần kiểm tra ngày vào · Mở hồ sơ đầu tiên</button>}
                     {!isTechnician && scopedTruth.unbeddedWorkers.length > 0 && (
                       <button
                         type="button"
