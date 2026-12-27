@@ -19,8 +19,8 @@ const nextConfig = {
     minimumCacheTTL: 60,
   },
   onDemandEntries: {
-    maxInactiveAge: 25 * 1000,
-    pagesBufferLength: 2,
+    maxInactiveAge: 3 * 60 * 1000,
+    pagesBufferLength: 6,
   },
   async redirects() {
     return [

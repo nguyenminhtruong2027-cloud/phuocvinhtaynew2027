@@ -104,7 +104,7 @@ for(const [label,preview,count,capacity] of [
     resolveRoomCapacity:cap.resolveRoomCapacity,normalizeRoomLabel:cap.normalizeRoomLabel,
     resolveDesignRoomCapacity:n=>Math.max(n,20),DEFAULT_ROOM_CAPACITY:20,
     naturalSortCompare,normalizeGender,getAssignedStaffNamesForBlock:()=>[],blockAssignments:[],
-    todayStats:{entered:0,left:0},allMaintenanceTickets,
+    statsVerified:true,todayStats:{entered:0,left:0},allMaintenanceTickets,
     riskReport:{risks:[],counts:{critical:0,high:0},repeatFailureRooms:[]},
     printExecutiveReportA4:input=>{
       assert.equal(input.buildingRows.reduce((s,b)=>s+b.rooms,0),count);
@@ -115,4 +115,30 @@ for(const [label,preview,count,capacity] of [
   assert.ok(html.includes('20 / '+capacity.toLocaleString('vi-VN')));
   assert.ok(html.includes(vacant.toLocaleString('vi-VN')+' chỗ'));
   for(const value of [html,zalo,JSON.stringify(sheets)]) assert.equal(value.includes('KTX 1'),!preview.length);
+});
+
+test('A4 không in trước khi có số liệu đúng phạm vi', () => {
+  let warned = false;
+  compile(body, { statsVerified:false, toast:{warning:()=>{warned=true;}},
+    printExecutiveReportA4:()=>assert.fail('Không được in số liệu chưa tải xong') });
+  assert.equal(warned,true);
+});
+
+test('Excel chỉ tải khi xuất và không xác nhận thành công nếu tải lỗi', async () => {
+  const source=fs.readFileSync('src/lib/lazyExcel.ts','utf8');
+  let writes=0, errors=0, loads=0;
+  const api=compile(source, {require: key => {
+    if(key==='sonner') return {toast:{error:()=>errors++}};
+    if(key==='./exportExcel') {
+      loads++;
+      if(loads===2) throw new Error('offline');
+      return {exportToExcel:()=>{writes++;return true}};
+    }
+    throw new Error(key);
+  }});
+  assert.equal(loads,0);
+  assert.equal(await api.exportToExcel([], 'demo'),true);
+  assert.equal(await api.exportToExcel([], 'demo'),false);
+  assert.equal(writes,1);
+  assert.equal(errors,1);
 });

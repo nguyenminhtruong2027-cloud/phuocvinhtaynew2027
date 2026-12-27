@@ -15,7 +15,7 @@ import BulkActionBar from './BulkActionBar';
 import TamTruBatchPanel, { type TamTruCardFilterType } from './TamTruBatchPanel';
 import Link from 'next/link';
 import { Plus, Download, Upload, X, FileText, AlertCircle, AlertTriangle, FileCheck, ChevronDown, ChevronLeft, ChevronRight, Trash2, Building2, CheckSquare, Filter, Users, ArrowRightLeft, ShieldAlert, UserMinus, MoreHorizontal, Sparkles, Clock, BedDouble, CheckCircle2, CalendarCheck, Columns3, Bookmark, BookmarkPlus, RotateCcw, Rows3, MapPin } from 'lucide-react';
-import { exportToExcel, exportFormattedSheetToExcel } from '@/lib/exportExcel';
+import { exportToExcel, exportFormattedSheetToExcel } from '@/lib/lazyExcel';
 import {
   buildFullTamTruExportRows,
   buildFullWorkerExportRows,
@@ -830,7 +830,7 @@ function ExcelImportModal({
     safePreviewPage * PREVIEW_PAGE_SIZE
   );
 
-  const handleExportIssueRows = () => {
+  const handleExportIssueRows = async () => {
     const issueRows = parsedRows
       .map((row, idx) => {
         const analysis = rowAnalyses[idx];
@@ -861,7 +861,7 @@ function ExcelImportModal({
     }
 
     const today = getVNDateString().replace(/-/g, '');
-    exportToExcel(issueRows, `Dong_loi_canh_bao_import_${today}.xlsx`, 'Dong_Loi_Canh_Bao');
+    if (!(await exportToExcel(issueRows, `Dong_loi_canh_bao_import_${today}.xlsx`, 'Dong_Loi_Canh_Bao'))) return;
     toast.success(`Đã xuất ${issueRows.length} dòng lỗi/cảnh báo ra file Excel.`);
   };
 
@@ -1550,7 +1550,7 @@ function TamTruExportModal({
     [targetList]
   );
 
-  const handleExport = () => {
+  const handleExport = async () => {
     const data: Record<string, unknown>[] =
       template === 'ct01_asm'
         ? buildFullTamTruExportRows(targetList)
@@ -1593,9 +1593,9 @@ function TamTruExportModal({
         location: stayLocation,
         customTitle,
       });
-      exportFormattedSheetToExcel(data, fileName, 'Tạm trú', docOptions);
+      if (!(await exportFormattedSheetToExcel(data, fileName, 'Tạm trú', docOptions))) return;
     } else {
-      exportToExcel(data, fileName, 'Tạm trú');
+      if (!(await exportToExcel(data, fileName, 'Tạm trú'))) return;
     }
     toast.success(`Đã xuất ${data.length} bản ghi tạm trú (${template === 'ct01_asm' ? 'Mẫu CT01/ASM' : 'Mẫu rút gọn'})`);
 
@@ -3345,11 +3345,11 @@ export function WorkerManagementClient() {
     [workers, isAdmin, canWriteBlock, refreshWorkers, writeAuditLog]
   );
 
-  const handleExport = useCallback(() => {
+  const handleExport = useCallback(async () => {
     const data = buildFullWorkerExportRows(filtered);
     const vnDate = formatDateVN(nowVN()).replace(/\//g, '-');
     const fileName = `KTX_CongNhan_${vnDate}.xlsx`;
-    exportToExcel(data, fileName, 'Danh sách');
+    if (!(await exportToExcel(data, fileName, 'Danh sách'))) return;
     toast.success(`Đã xuất ${filtered.length} bản ghi đầy đủ thông tin CCCD & lưu trú`);
   }, [filtered]);
 
@@ -3463,11 +3463,11 @@ export function WorkerManagementClient() {
     <div className="min-h-screen bg-transparent text-tx">
       <div className={`px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 max-w-screen-2xl mx-auto space-y-3 transition-[padding] duration-150 ${selectedIds.size > 0 ? 'pb-24' : ''}`}>
         {/* ── Layer 1: Unified Header + 3-Tab Hub Switcher + Actions ── */}
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pb-3 border-b border-bdr">
+        <div className="pvt-module flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-bdr">
           <div className="flex flex-wrap items-center gap-3 min-w-0">
             <div className="flex items-center gap-2.5 shrink-0">
               <CraftIconBadge icon={Users} badgeIcon={FileCheck} tone="blue" size="sm" />
-              <div className="flex items-baseline gap-2">
+              <div className="flex flex-wrap items-baseline gap-2">
                 <h1 className="text-base sm:text-lg font-extrabold text-tx tracking-tight whitespace-nowrap">
                   Quản Lý Công Nhân
                 </h1>

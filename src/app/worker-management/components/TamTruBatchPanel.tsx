@@ -21,7 +21,7 @@ import {
   type TamTruBatchRow,
 } from '@/lib/databaseUpgrade';
 import { fetchSystemSetting, saveSystemSetting } from '@/lib/systemSettings';
-import { exportFormattedSheetToExcel } from '@/lib/exportExcel';
+import { exportFormattedSheetToExcel } from '@/lib/lazyExcel';
 import { buildFullTamTruExportRows, buildTamTruExcelDocOptions } from '@/lib/tamTruExport';
 import { getVNDateString } from '@/lib/vnDate';
 
@@ -128,7 +128,7 @@ export default function TamTruBatchPanel({
       // 1. Export full formatted CT01/ASM Excel file with all CCCD & residence columns ready for Công an xã
       const exportRows = buildFullTamTruExportRows(targets);
       const docOptions = buildTamTruExcelDocOptions(targets, { includeFormalHeader: true });
-      const exported=exportFormattedSheetToExcel(exportRows, `Dot_Tam_Tru_${batchCode}.xlsx`, 'KhaiBaoTamTru_CT01', docOptions);
+      const exported=await exportFormattedSheetToExcel(exportRows, `Dot_Tam_Tru_${batchCode}.xlsx`, 'KhaiBaoTamTru_CT01', docOptions);
 
       if(!exported) throw new Error('Không xuất được tệp, chưa đổi trạng thái tạm trú.');
       // 2. Mark all workers in batch as registered with batchCode & today's date

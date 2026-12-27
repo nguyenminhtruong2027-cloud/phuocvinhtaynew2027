@@ -60,7 +60,7 @@ import {
 import { releaseBedsForWorkers, syncBedForWorkerSave } from '@/lib/bedSync';
 import { createClient } from '@/lib/supabase/client';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { printDoorRosterSheets, type DoorRosterRoomPayload } from '@/lib/doorRosterPrint';
 import GroupExcelIntakeModal from './GroupExcelIntakeModal';
 
@@ -602,7 +602,7 @@ export default function BatchAssignClient({
     }
   };
 
-  const handleExportPlanExcel = () => {
+  const handleExportPlanExcel = async () => {
     if (assignedItems.length === 0) {
       toast.info('Chưa có phương án phân phòng để xuất Excel');
       return;
@@ -620,7 +620,7 @@ export default function BatchAssignClient({
       'Giường': item.assigned ? `G.${item.assigned.bed}` : '',
       'Ghi chú ghép phòng': item.assigned?.reasons.join(' · ') || '',
     }));
-    exportToExcel(rows, `Phan_phong_hang_loat_${getVNDateString()}`, 'PhanPhong');
+    if (!(await exportToExcel(rows, `Phan_phong_hang_loat_${getVNDateString()}`, 'PhanPhong'))) return;
     toast.success(`Đã xuất Excel phương án xếp ${rows.length} công nhân`);
   };
 

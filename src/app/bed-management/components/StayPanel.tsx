@@ -1,7 +1,7 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { forecastBeds } from "@/lib/stayChecks";
-import { ClipboardCheck, ChevronDown } from "lucide-react";
+import { ClipboardCheck, X } from "lucide-react";
 
 export default function StayPanel({
   ready,
@@ -31,14 +31,27 @@ export default function StayPanel({
   const [incoming, setIncoming] = useState(0);
   const [released, setReleased] = useState(0);
   const f = forecastBeds(ready, incoming, released);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (defaultOpen) dialog.current?.showModal();
+  }, [defaultOpen]);
+  const close = () => dialog.current?.close();
   return (
-    <details
-      open={defaultOpen}
-      className="bg-surf border border-bdr rounded-2xl group"
-    >
-      <summary className="flex items-center flex-wrap gap-3 p-4 cursor-pointer text-sm">
-        <ClipboardCheck size={18} className="text-pri2" />
-        <strong>Điều hành lưu trú</strong>
+    <>
+      <button type="button" aria-haspopup="dialog" aria-label="Điều hành lưu trú"
+        title="Điều hành lưu trú" onClick={() => dialog.current?.showModal()}
+        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-bdr2 bg-surf text-tx hover:bg-act text-xs font-semibold whitespace-nowrap">
+        <ClipboardCheck size={15} className="text-pri2" /> Lưu trú
+        {(issues.length > 0 || overdue > 0 || waiting > 0) && <span className="text-wn" aria-label="Có việc cần xử lý">●</span>}
+      </button>
+      <dialog ref={dialog} aria-label="Điều hành lưu trú"
+        className="m-auto max-h-[85dvh] w-[min(94vw,44rem)] bg-surf text-tx border border-bdr rounded-2xl shadow-xl backdrop:bg-black/40">
+        <header className="flex items-center p-4 gap-2">
+          <ClipboardCheck size={18} className="text-pri2" />
+          <strong>Điều hành lưu trú</strong>
+          <button type="button" aria-label="Đóng điều hành lưu trú" className="ml-auto p-2 rounded-lg hover:bg-act" onClick={close}><X size={16} /></button>
+        </header>
+        <div className="flex flex-wrap gap-3 px-4 pb-4 text-sm">
         <span className="text-ok font-bold">
           {available ? ready + " sẵn sàng" : "Đang chờ xác minh"}
         </span>
@@ -46,8 +59,7 @@ export default function StayPanel({
         <span className={issues.length || overdue ? "text-wn" : "text-mu"}>
           {issues.length} cần đối soát · {overdue} quá hạn
         </span>
-        <ChevronDown className="ml-auto group-open:rotate-180" size={16} />
-      </summary>
+        </div>
       <div className="grid lg:grid-cols-2 gap-4 border-t border-bdr p-4 text-sm">
         <section className="space-y-3 min-w-0">
           {!available && (
@@ -98,7 +110,7 @@ export default function StayPanel({
           <button
             type="button"
             disabled={!available}
-            onClick={onReady}
+            onClick={() => { close(); onReady(); }}
             className="text-pri2 font-semibold"
           >
             Xem giường sẵn sàng
@@ -107,11 +119,11 @@ export default function StayPanel({
         <section className="space-y-2 min-w-0">
           <strong>Kiểm tra theo ca</strong>
           <div className="flex gap-3 flex-wrap">
-            <button type="button" className="text-pri2" onClick={onHolds}>
+            <button type="button" className="text-pri2" onClick={() => { close(); onHolds(); }}>
               Xem giữ chỗ
             </button>
             {overdue > 0 && (
-              <button type="button" className="text-wn" onClick={onExpire}>
+              <button type="button" className="text-wn" onClick={() => { close(); onExpire(); }}>
                 Rà soát quá hạn
               </button>
             )}
@@ -130,7 +142,7 @@ export default function StayPanel({
               <button
                 type="button"
                 key={i}
-                onClick={() => onSearch(item.query)}
+                onClick={() => { close(); onSearch(item.query); }}
                 className="block w-full text-left py-2 border-t border-bdr text-xs"
               >
                 {item.title}
@@ -145,6 +157,7 @@ export default function StayPanel({
           </div>
         </section>
       </div>
-    </details>
+    </dialog>
+    </>
   );
 }

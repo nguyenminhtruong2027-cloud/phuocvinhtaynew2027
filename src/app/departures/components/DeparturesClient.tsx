@@ -21,7 +21,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
 import { useOperations } from '@/context/OperationsContext';
 import { removeAccents } from '@/data/workers';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
@@ -281,7 +281,7 @@ export default function DeparturesClient() {
     [blacklist, executeRestore]
   );
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (filteredRecords.length === 0) {
       toast.warning('Không có dữ liệu để xuất Excel.');
       return;
@@ -301,7 +301,7 @@ export default function DeparturesClient() {
       'Còn lưu': `${calcRemainingRetentionDays(r.departedAt || r.departedDate)} ngày`,
       'Ghi chú': r.note || '',
     }));
-    exportToExcel(rows, `DieuChuyen_NghiViec_${getVNDateString()}`, 'Điều chuyển - Nghỉ việc');
+    if (!(await exportToExcel(rows, `DieuChuyen_NghiViec_${getVNDateString()}`, 'Điều chuyển - Nghỉ việc'))) return;
     toast.success(`Đã xuất ${rows.length} dòng ra file Excel.`);
   };
 
@@ -320,9 +320,9 @@ export default function DeparturesClient() {
   );
 
   return (
-    <div className="px-4 sm:px-6 py-5 max-w-[1440px] mx-auto w-full space-y-5">
+    <div className="pvt-leavers px-4 sm:px-6 py-5 max-w-[1440px] mx-auto w-full space-y-5">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="pvt-module flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
           <CraftIconBadge icon={ArrowRightLeft} tone="blue" size="md" interactive={false} />
           <div>
@@ -330,7 +330,7 @@ export default function DeparturesClient() {
               Điều chuyển · Nghỉ việc
             </h1>
             <p className="text-xs sm:text-sm text-mu mt-0.5">
-              Hồ sơ trong {DEPARTURE_RETENTION_DAYS} ngày. Lịch sử chưa rõ lý do được tách riêng. Hồ sơ chỉ có nhật ký xóa không tính vào tổng rời KTX.
+              Thống kê theo hồ sơ trong {DEPARTURE_RETENTION_DAYS} ngày. Một người có thể rời KTX nhiều lần. Nhật ký xóa riêng không tính vào tổng.
             </p>
           </div>
         </div>
@@ -346,7 +346,7 @@ export default function DeparturesClient() {
       </div>
 
       {loadFailed && <p role="alert" className="text-dgr">Chưa xác minh được dữ liệu. Bấm Làm mới để thử lại.</p>}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+      <div className="pvt-departures grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         {[
           { key: 'all' as ReasonFilter, label: 'Hồ sơ rời KTX', value: stats.total, accent: 'text-tx' },
           { key: 'dieu_chuyen' as ReasonFilter, label: 'Điều chuyển', value: stats.dieu_chuyen, accent: 'text-lnk' },
@@ -360,6 +360,7 @@ export default function DeparturesClient() {
           return (
             <button
               key={card.key}
+              aria-pressed={active}
               type="button"
               onClick={() => setReasonFilter(card.key)}
               className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
@@ -476,7 +477,7 @@ export default function DeparturesClient() {
                 {filteredRecords.length.toLocaleString('vi-VN')}
               </span>
               {' / '}
-              {(reasonFilter === 'deleted' ? stats.deleted : stats.total).toLocaleString('vi-VN')} người
+              {(reasonFilter === 'deleted' ? stats.deleted : stats.total).toLocaleString('vi-VN')} hồ sơ
               <span className="mx-1.5" aria-hidden="true">·</span>
               đã chọn{' '}
               <span className="font-semibold text-tx">{selectedTargets.length}</span>
@@ -602,9 +603,9 @@ export default function DeparturesClient() {
             </div>
 
             {/* Desktop Table View (md+) */}
-            <div className="hidden md:block overflow-x-auto">
+            <div className="hidden md:block overflow-auto max-h-[65vh]">
               <table className="w-full text-left border-collapse">
-                <thead>
+                <thead className="sticky top-0 z-10 bg-surf">
                   <tr className="border-b border-bdr bg-bg/60 text-[11px] font-bold text-mu">
                     <th className="py-2.5 px-3 w-10 text-center">
                       <input

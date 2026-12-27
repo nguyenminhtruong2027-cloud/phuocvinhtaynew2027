@@ -24,7 +24,7 @@ import {
   buildStructuredExportRows,
   type ResolvedActor,
 } from '@/lib/auditParser';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { getVNDateString } from '@/lib/vnDate';
 
 interface AuditTimelineViewProps {
@@ -114,14 +114,14 @@ export default function AuditTimelineView({
     setActiveQuery(query.trim());
   };
 
-  const handleExportTimeline = () => {
+  const handleExportTimeline = async () => {
     if (orderedTimeline.length === 0) {
       toast.warning('Không có dữ liệu dòng thời gian để xuất.');
       return;
     }
     const rows = buildStructuredExportRows(orderedTimeline, resolveActor);
     const safeName = activeQuery.replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF_-]/g, '_').slice(0, 32);
-    exportToExcel(rows, `TruyVet_${safeName || 'CongNhan'}_${getVNDateString()}.xlsx`, 'Dòng thời gian');
+    if (!(await exportToExcel(rows, `TruyVet_${safeName || 'CongNhan'}_${getVNDateString()}.xlsx`, 'Dòng thời gian'))) return;
     toast.success(`Đã xuất ${rows.length} mốc lịch sử cho "${activeQuery}".`);
   };
 

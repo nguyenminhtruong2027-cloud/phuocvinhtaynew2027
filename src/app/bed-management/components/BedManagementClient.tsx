@@ -38,7 +38,7 @@ import { preserveDeletedWorkerEntries } from '@/lib/workerFluctuation';
 import { invalidateDeletedTombstoneCache } from '@/lib/workerDeletionIntegrity';
 import { invalidateWorkerHierarchyCache } from '@/lib/workerHierarchy';
 import { invalidateKtxStructureCache } from '@/lib/ktxStructure';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { CACHE_KEYS, getCachedData, setCachedData } from '@/lib/clientCache';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
@@ -511,7 +511,7 @@ export default function BedManagementClient() {
   const loadCapacities = useCallback(async () => {
     try {
       // Single cached fetch (fetchFacilitiesList is TTL-cached + in-flight deduplicated)
-      const facList = await fetchFacilitiesList(false).catch(() => [] as FacilityItem[]);
+      const facList = await fetchFacilitiesList(false);
       const capMap = buildRoomCapacityMapFromFacilities(facList);
       setCachedData(CACHE_KEYS.BEDS_CAPACITIES, capMap);
       setCachedData(CACHE_KEYS.BEDS_FACILITIES, facList);
@@ -535,11 +535,12 @@ export default function BedManagementClient() {
   useEffect(() => {
     const hasWarmBeds = Boolean(getCachedData<BedRow[]>(CACHE_KEYS.BEDS_LIST));
     loadBeds(hasWarmBeds);
-    if (opsFacilitiesList.length === 0) {
-      loadCapacities();
-    }
     loadReservations();
-  }, [loadBeds, loadCapacities, loadReservations, opsFacilitiesList.length]);
+  }, [loadBeds, loadReservations]);
+
+  useEffect(() => {
+    if (!opsFacilitiesList.length) void loadCapacities();
+  }, [loadCapacities, opsFacilitiesList.length]);
 
   useEffect(() => {
     let dirtyWhileHidden = false;
@@ -1823,7 +1824,7 @@ export default function BedManagementClient() {
     [supabase, canWriteBed, currentUser, addLog, drawerBed]
   );
 
-  const handleExportBeds = useCallback(() => {
+  const handleExportBeds = useCallback(async () => {
     if (bedsFiltered.length === 0) {
       toast.warning('Không có dữ liệu giường nào khớp bộ lọc để xuất Excel.');
       return;
@@ -1847,7 +1848,7 @@ export default function BedManagementClient() {
     });
     const today = getVNDateString();
     const scope = filterKtx ? filterKtx.replace(/\s+/g, '_') : 'TatCa';
-    const ok = exportToExcel(rows, `DanhSach_Giuong_${scope}_${today}.xlsx`, 'Danh sách giường');
+    const ok = await exportToExcel(rows, `DanhSach_Giuong_${scope}_${today}.xlsx`, 'Danh sách giường');
     if (ok) {
       toast.success(`Đã xuất ${rows.length.toLocaleString('vi-VN')} giường ra file Excel.`);
     } else {
@@ -1956,7 +1957,7 @@ export default function BedManagementClient() {
   return (
     <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-4 sm:py-5 max-w-screen-2xl mx-auto space-y-5 bg-transparent min-h-screen">
       {/* Unified Header — 3 Clear Workspace Tabs + Single Tools Menu */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pb-3.5 border-b border-bdr">
+      <div className="pvt-module flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-bdr">
         <div className="flex items-center gap-3 min-w-0">
           <CraftIconBadge icon={BedDouble} tone="blue" size="md" />
           <div className="min-w-0">
@@ -1971,7 +1972,7 @@ export default function BedManagementClient() {
 
         {/* 3 Primary Workspace Tabs + Tools Dropdown */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto">
+          <div className="pvt-bed-tabs max-w-full inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto">
             <button
               type="button"
               onClick={() => setWorkspaceTab('map')}
@@ -2036,7 +2037,19 @@ export default function BedManagementClient() {
             </button>
           </div>
 
-          {/* Consolidated Tools Dropdown */}
+          {workspaceTab==='map'&&<StayPanel defaultOpen={dispatchReview} {...dispatchStats} available={holdsVerified&&verifiedBeds&&roomsLoaded&&!loading}
+            onReady={()=>{setFilterStatus('ready');setView('table')}}
+            onSearch={query=>{setFilterStatus('all');setSearchQuery(query);setView('table')}}
+            onHolds={()=>setReserveModalState({open:true,mode:'manage',preselected:[]})}
+            onExpire={async()=>{
+              const cutoff=getVNDateString(new Date(Date.now()-86400000))
+              const ids=Array.from(new Set(bedsFiltered.map(b=>getReservationForBed(b)).filter(r=>r&&r.expected_date<cutoff).map(r=>r!.id)))
+              if(!isAdmin||!ids.length){setReserveModalState({open:true,mode:'manage',preselected:[]});return}
+              if(!(await confirmDialog({title:'Xử lý giữ chỗ quá hạn',message:'Chuyển '+ids.length+' lượt giữ chỗ đã quá hạn hơn một ngày trong phạm vi đang xem sang hết hạn?',confirmLabel:'Chuyển hết hạn',tone:'warning'})))return
+              const {data,error}=await supabase.rpc('pvt_stay_action',{a:'expire',j:{ids,count:ids.length}})
+              if(error)toast.error(error.message);else toast.success('Đã xử lý '+data.count+' lượt.')
+              await loadReservations()
+            }}/>}
           <div ref={toolsMenuRef} className="relative">
             <button
               type="button"
@@ -2129,19 +2142,6 @@ export default function BedManagementClient() {
       )}
 
       {workspaceTab==='map'&&<Turnover beds={bedsFiltered} reload={()=>void loadBeds(true)}/>}
-      {workspaceTab==='map'&&<StayPanel defaultOpen={dispatchReview} {...dispatchStats} available={holdsVerified&&verifiedBeds&&roomsLoaded&&!loading}
-        onReady={()=>{setFilterStatus('ready');setView('table')}}
-        onSearch={query=>{setFilterStatus('all');setSearchQuery(query);setView('table')}}
-        onHolds={()=>setReserveModalState({open:true,mode:'manage',preselected:[]})}
-        onExpire={async()=>{
-          const cutoff=getVNDateString(new Date(Date.now()-86400000))
-          const ids=Array.from(new Set(bedsFiltered.map(b=>getReservationForBed(b)).filter(r=>r&&r.expected_date<cutoff).map(r=>r!.id)))
-          if(!isAdmin||!ids.length){setReserveModalState({open:true,mode:'manage',preselected:[]});return}
-          if(!(await confirmDialog({title:'Xử lý giữ chỗ quá hạn',message:'Chuyển '+ids.length+' lượt giữ chỗ đã quá hạn hơn một ngày trong phạm vi đang xem sang hết hạn?',confirmLabel:'Chuyển hết hạn',tone:'warning'})))return
-          const {data,error}=await supabase.rpc('pvt_stay_action',{a:'expire',j:{ids,count:ids.length}})
-          if(error)toast.error(error.message);else toast.success('Đã xử lý '+data.count+' lượt.')
-          await loadReservations()
-        }}/>}
       {actionError && (
         <div className="flex items-center gap-2 px-4 py-3 rounded-xl tint-dgr border border-dgr text-dgr text-sm">
           <AlertCircle size={16} className="shrink-0" />
@@ -2469,7 +2469,7 @@ export default function BedManagementClient() {
           </>}</div>}
         </details>
         {/* Clean Stats Strip (2-col mobile / 3-col sm / 6-col desktop) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
+        <div className="pvt-bed-counts grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 sm:gap-2.5">
           {[
             { label: 'Tổng giường', value: bedsFiltered.length, color: 'text-tx' },
             { label: 'Đã ở', value: occupiedCount, color: 'text-ok' },
@@ -2549,7 +2549,7 @@ export default function BedManagementClient() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] sm:text-xs text-mu">
+          <div className="pvt-legend flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] sm:text-xs text-mu">
             <span className="inline-flex items-center gap-1 font-medium text-lnk">Nam</span>
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1 font-medium text-pink-tone">Nữ</span>

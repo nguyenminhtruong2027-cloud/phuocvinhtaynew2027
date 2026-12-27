@@ -51,6 +51,7 @@ import {
   KTX_ACCENT_PALETTE,
   mergeKtxZonesAtomic,
   previewKtxDeleteImpact,
+  setZoneProtection,
   previewKtxRenameImpact,
   renameKtxZoneAtomic,
   resolveKtxZoneMeta,
@@ -290,11 +291,7 @@ export default function KtxZonesManagerTab() {
         .finally(() => setLoadingImpact(false));
 
       setDeleteImpact(null);
-      setLoadingDeleteImpact(true);
-      void previewKtxDeleteImpact(meta.name)
-        .then(res => setDeleteImpact(res))
-        .catch(() => setDeleteImpact(null))
-        .finally(() => setLoadingDeleteImpact(false));
+      setLoadingDeleteImpact(false);
     },
     [campusCards]
   );
@@ -413,10 +410,7 @@ export default function KtxZonesManagerTab() {
 
   const handleExecuteSafeDelete = async () => {
     if (!editingZone || !originalZoneName) return;
-    if (isVinconsZone(originalZoneName, zones)) {
-      toast.error('Không thể xóa khu KTX trung tâm chuẩn Vincons.');
-      return;
-    }
+
     if (!deleteImpact?.canDelete) {
       toast.error(
         deleteImpact?.blockReasons?.length
@@ -508,10 +502,39 @@ export default function KtxZonesManagerTab() {
       .map(c => c.meta);
   }, [campusCards, editingZone, originalZoneName]);
 
-  const editingIsVincons = useMemo(
-    () => (originalZoneName ? isVinconsZone(originalZoneName, zones) : false),
-    [originalZoneName, zones]
-  );
+  const protection = deleteImpact?.protection;
+  const [lockRevision, setLockRevision] = useState(0);
+  const reviewName = editingZone && editTab === 'delete' ? originalZoneName : '';
+  useEffect(() => {
+    if (!reviewName) return;
+    let live = true;
+    setDeleteImpact(null);
+    setDeleteConfirmed(false);
+    setDeleteConfirmText('');
+    setLoadingDeleteImpact(true);
+    void previewKtxDeleteImpact(reviewName)
+      .then(result => { if (live) setDeleteImpact(result); })
+      .catch(() => { if (live) toast.error('Không xác minh được điều kiện xóa. Vui lòng tải lại.'); })
+      .finally(() => { if (live) setLoadingDeleteImpact(false); });
+    return () => { live = false; };
+  }, [reviewName, lockRevision]);
+
+  async function toggleProtection() {
+    if (!isSuperAdmin || !protection?.configurable || !reviewName || busyModal) return;
+    const action = protection.enabled ? 'Mở khóa' : 'Bật khóa';
+    if (!window.confirm(action + ' bảo vệ “' + reviewName + '” cho toàn hệ thống? Thao tác này không xóa dữ liệu.')) return;
+    setSavingEdit(true);
+    setDeleteImpact(null);
+    try {
+      await setZoneProtection(protection.id, reviewName, !protection.enabled);
+      toast.success('Đã cập nhật khóa bảo vệ.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Không thể cập nhật khóa.');
+    } finally {
+      setSavingEdit(false);
+      setLockRevision(v => v + 1);
+    }
+  }
 
   const permittedCards=useMemo(()=>{
     const allowed=getAccessibleKtxNames(currentUser?.assignedBlocks,isAdmin);
@@ -1077,14 +1100,14 @@ export default function KtxZonesManagerTab() {
                         <Pencil size={12} className="text-lnk" />
                         <span>Cấu hình / Alias</span>
                       </button>
-                      {!card.isVincons && (
+                      {isAdmin && (
                         <button
                           type="button"
                           onClick={() => openEditModal(meta, 'delete')}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-page hover:bg-dgrbg/40 border border-bdr text-xs font-semibold text-dgr cursor-pointer"
                         >
                           <Trash2 size={12} />
-                          <span>Xóa khu</span>
+                          <span>Bảo vệ &amp; xóa</span>
                         </button>
                       )}
                     </div>
@@ -1208,7 +1231,7 @@ export default function KtxZonesManagerTab() {
                                 <Pencil size={14} className="text-lnk shrink-0" />
                                 <span>Sửa, đổi tên / gộp khu</span>
                               </button>
-                              {!card.isVincons && (
+                              {isAdmin && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1221,7 +1244,7 @@ export default function KtxZonesManagerTab() {
                                 >
                                   <Trash2 size={14} className="shrink-0" />
                                   <span>
-                                    {card.activeWorkers === 0 ? 'Xóa an toàn khu' : 'Điều kiện xóa / Lưu trữ'}
+                                    Bảo vệ &amp; xóa
                                   </span>
                                 </button>
                               )}
@@ -1513,10 +1536,10 @@ export default function KtxZonesManagerTab() {
                   <span>Gộp khu</span>
                 </button>
               )}
-              {!editingIsVincons && (
+              {isAdmin && (
                 <button
                   type="button"
-                  onClick={() => setEditTab('delete')}
+                  onClick={() => { if (editTab !== 'delete') { setDeleteImpact(null); setEditTab('delete'); } }}
                   className={`pb-2.5 font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                     editTab === 'delete'
                       ? 'border-dgr text-dgr'
@@ -1524,7 +1547,7 @@ export default function KtxZonesManagerTab() {
                   }`}
                 >
                   <Trash2 size={12} />
-                  <span>Xóa khu</span>
+                  <span>Bảo vệ &amp; xóa</span>
                 </button>
               )}
             </div>
@@ -2028,10 +2051,26 @@ export default function KtxZonesManagerTab() {
             )}
 
             {/* Tab 4: Safe Atomic Zone Deletion (Danger Zone with Live Impact Preview) */}
-            {editTab === 'delete' && !editingIsVincons && (
+            {editTab === 'delete' && isAdmin && (
               <div className="flex flex-col flex-1 min-h-0">
                 <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
-                  {/* Live Impact Preview Card */}
+                  {protection && (
+                    <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-bdr p-4">
+                      <div className="space-y-1">
+                        <strong className={protection.enabled ? 'text-ok' : 'text-tx'}>
+                          {protection.enabled ? 'Đang bảo vệ khu' : 'Chưa bật khóa bảo vệ'}
+                        </strong>
+                        <p className="text-mu">Khóa ngăn xóa khu và gộp khu này vào khu khác.</p>
+                        {!protection.configurable && <p className="text-mu">Cần cập nhật Supabase để tùy chỉnh khóa.</p>}
+                      </div>
+                      {isSuperAdmin && protection.configurable && (
+                        <button type="button" disabled={busyModal} onClick={toggleProtection}
+                          className="rounded-xl border border-bdr2 px-3 py-2 font-bold hover:bg-act">
+                          {protection.enabled ? 'Mở khóa' : 'Bật bảo vệ'}
+                        </button>
+                      )}
+                    </section>
+                  )}
                   <div className="rounded-xl bg-page border border-bdr2 p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-extrabold text-tx inline-flex items-center gap-1.5">
@@ -2128,7 +2167,7 @@ export default function KtxZonesManagerTab() {
                         </button>
                         <button
                           type="button"
-                          disabled={savingEdit}
+                          disabled={savingEdit || deleteImpact.isHubDefault || deleteImpact.isLastActiveZone || deleteImpact.activeWorkers > 0 || deleteImpact.occupiedBeds > 0 || deleteImpact.pendingRegistrations > 0 || deleteImpact.pendingCheckouts > 0 || deleteImpact.activeReservations > 0}
                           onClick={() => void handleQuickArchiveZone()}
                           className="px-3 py-1.5 rounded-lg bg-surf hover:bg-act border border-bdr2 text-xs font-bold text-tx cursor-pointer"
                         >

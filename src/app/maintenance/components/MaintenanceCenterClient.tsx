@@ -89,7 +89,7 @@ import {
   printBatchRoomIssueQrStickers,
   printQrBulletinPoster,
 } from '@/lib/qrPosterPrint';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import {
   COMMON_MAINTENANCE_PARTS,
   encodePartsIntoResolutionNote,
@@ -911,7 +911,7 @@ export default function MaintenanceCenterClient() {
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     const rows = filteredTickets.map((t, idx) => {
       const parsed = extractPartsFromResolutionNote(t.resolution_note);
       const partsSummary = parsed.parts
@@ -939,7 +939,7 @@ export default function MaintenanceCenterClient() {
         'Thời gian xong': formatVnDateTime(t.resolved_at),
       };
     });
-    exportToExcel(rows, 'Bao_cao_bao_tri_KTX', 'PhieuBaoTri');
+    if (!(await exportToExcel(rows, 'Bao_cao_bao_tri_KTX', 'PhieuBaoTri'))) return;
     toast.success(`Đã xuất ${rows.length} phiếu bảo trì ra file Excel.`);
   };
 

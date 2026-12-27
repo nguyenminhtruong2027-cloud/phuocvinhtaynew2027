@@ -57,7 +57,7 @@ import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
 import { fetchRoomLocks, isRoomLockedInMap } from '@/lib/roomLocks';
 import { QrCodeImage, downloadQrPng } from '@/components/QrCodeImage';
 import { printQrBulletinPoster, PosterPaperSize } from '@/lib/qrPosterPrint';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { fetchBlacklist, matchBlacklistInMemory, type BlacklistRecord } from '@/lib/disciplineService';
 import {
@@ -1629,7 +1629,8 @@ export default function QRPortalClient({
         'id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ngay_sinh, que_quan, gioi_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ho_khau_tinh, ktx, day, phong_so, giuong, ngay_vao_ktx, cccd_image_url, status, reviewed_by, reviewed_at, ghi_chu, created_at';
       const REG_COLS_EXT =
         'id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ngay_sinh, que_quan, gioi_tinh, don_vi, tieu_doan, to_truong, sdt_to_truong, ho_khau_tinh, ktx, day, phong_so, giuong, ngay_vao_ktx, cccd_image_url, cccd_ngay_cap, cccd_ngay_het_han, cccd_noi_cap, cmnd_cu, dan_toc, quoc_tich, nghe_nghiep, tam_tru_loai, ngay_du_kien_ra, status, reviewed_by, reviewed_at, ghi_chu, created_at';
-      const REG_COLS_FULL = `${REG_COLS_EXT}, ho_khau_moi, dia_chi_status`;
+      // Optional address fields are stored in the note on older schemas.
+      const REG_COLS_FULL = '*';
 
       const fetchRegs = async () => {
         for (const fields of [REG_COLS_FULL,REG_COLS_EXT,REG_COLS_CORE]) {
@@ -2576,7 +2577,7 @@ export default function QRPortalClient({
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (filtered.length === 0) {
       toast.info('Không có hồ sơ nào trong bộ lọc hiện tại để xuất.');
       return;
@@ -2618,7 +2619,7 @@ export default function QRPortalClient({
         'Ghi chú': r.ghi_chu || '',
       };
     });
-    const ok = exportToExcel(rows, `HoSoDangKyCuTru_${getVNDateString()}.xlsx`, 'Đăng ký cư trú');
+    const ok = await exportToExcel(rows, `HoSoDangKyCuTru_${getVNDateString()}.xlsx`, 'Đăng ký cư trú');
     if (ok) toast.success(`Đã xuất ${rows.length} hồ sơ đăng ký (đủ trường CCCD & địa chỉ song song) ra Excel.`);
   };
 

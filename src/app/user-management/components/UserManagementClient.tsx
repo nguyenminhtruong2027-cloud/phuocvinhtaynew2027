@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth, UserRole } from '@/context/AuthContext';
 import { useAudit } from '@/context/AuditContext';
@@ -22,9 +22,7 @@ import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import { StatusTag } from '@/components/ui/StatusTag';
 import {
   BACKUP_TABLES_COUNT,
-  exportFullSystemExcelBackup,
-  exportFullSystemJsonBackup,
-  FullSystemBackupSnapshot,
+  type FullSystemBackupSnapshot,
 } from '@/lib/systemBackup';
 import { isUpgradeRpcMissingError } from '@/lib/databaseUpgrade';
 import { BED_RESERVATIONS_SETUP_SQL } from '@/lib/bedReservations';
@@ -39,7 +37,8 @@ import {
   type CapabilityKey,
   type UserPermissionsMap,
 } from '@/lib/permissions';
-import BackupRestoreModal from './BackupRestoreModal';
+import dynamic from 'next/dynamic';
+const BackupRestoreModal = dynamic(() => import('./BackupRestoreModal'), { ssr: false });
 
 interface ProfileRecord {
   id: string;
@@ -107,7 +106,9 @@ function getLocalProfiles(): ProfileRecord[] {
 function saveLocalProfiles(profs: ProfileRecord[]) {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem('ktx_local_profiles', JSON.stringify(profs));
+    const serialized = JSON.stringify(profs);
+    if (localStorage.getItem('ktx_local_profiles') === serialized) return;
+    localStorage.setItem('ktx_local_profiles', serialized);
     window.dispatchEvent(new Event('ktx_profiles_updated'));
   } catch {}
 }
@@ -250,6 +251,7 @@ export default function UserManagementClient() {
     setBackupBusy(format);
     try {
       const actor = currentUser?.email || currentUser?.name || 'super_admin';
+      const { exportFullSystemExcelBackup, exportFullSystemJsonBackup } = await import('@/lib/systemBackup');
       const snapshot =
         format === 'excel'
           ? await exportFullSystemExcelBackup(actor)
@@ -362,25 +364,30 @@ export default function UserManagementClient() {
     setToast({ message, type });
   };
 
+  const profileRequest = useRef(0);
   const loadProfiles = useCallback(async () => {
-    const localList = getLocalProfiles();
-    setProfiles(localList);
+    const request = ++profileRequest.current;
+    setLoading(true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
-      // Fast timeout for Supabase call
+      // Fetch independent data together. Never replace newer results with an older response.
+      const permissions = Promise.resolve(supabase.from('profiles').select('id, permissions'))
+        .catch(() => null);
       const rpcPromise = supabase.rpc('get_all_profiles');
       const timeoutPromise = new Promise<{ data: null; error: Error }>((resolve) =>
-        setTimeout(() => resolve({ data: null, error: new Error('timeout') }), 2000)
+        { timer = setTimeout(() => resolve({ data: null, error: new Error('timeout') }), 2000); }
       );
       const { data: rpcData, error: rpcError } = await Promise.race([rpcPromise, timeoutPromise]);
 
+      if (request !== profileRequest.current) return;
       if (!rpcError && rpcData && Array.isArray(rpcData) && rpcData.length > 0) {
         // Also fetch permissions column if available (get_all_profiles RPC may not include permissions yet)
         const permMap = new Map<string, UserPermissionsMap>();
         try {
-          const { data: permRows, error: permErr } = await supabase
-            .from('profiles')
-            .select('id, permissions');
+          const result = await permissions;
+          const permRows = result?.data;
+          const permErr = result?.error;
           if (!permErr && Array.isArray(permRows)) {
             permRows.forEach((r: Record<string, unknown>) => {
               if (typeof r.id === 'string') {
@@ -402,6 +409,7 @@ export default function UserManagementClient() {
             ])
           ).values()
         );
+        if (request !== profileRequest.current) return;
         setProfiles(dbList);
         saveLocalProfiles(dbList);
       } else {
@@ -435,23 +443,33 @@ export default function UserManagementClient() {
               ])
             ).values()
           );
+          if (request !== profileRequest.current) return;
           setProfiles(dbList);
           saveLocalProfiles(dbList);
         } else {
-          setProfiles(Array.from(new Map(localList.map(p => [p.id, p])).values()));
+          if (request !== profileRequest.current) return;
+          if (!error && Array.isArray(data)) {
+            setProfiles([]);
+            saveLocalProfiles([]);
+          } else {
+            setToast({ message: 'Không tải được tài khoản mới nhất. Hãy làm mới trước khi chỉnh sửa.', type: 'error' });
+          }
         }
       }
     } catch {
-      setProfiles(localList);
+      if (request === profileRequest.current) setToast({ message: 'Không thể đồng bộ tài khoản.', type: 'error' });
     } finally {
-      setLoading(false);
+      clearTimeout(timer);
+      if (request === profileRequest.current) setLoading(false);
     }
   }, [supabase]);
 
   useEffect(() => {
-    loadProfiles();
-    reloadKtxStructure();
-  }, [loadProfiles, reloadKtxStructure]);
+    if (authLoading || !isAdmin) return;
+    void loadProfiles();
+    const requests = profileRequest;
+    return () => { requests.current++; };
+  }, [loadProfiles, authLoading, isAdmin, currentUser?.id]);
 
   // Loading state while checking auth
   if (authLoading) {
@@ -1260,7 +1278,7 @@ export default function UserManagementClient() {
         </div>
 
         {/* Table & Mobile Account Cards */}
-        {loading ? (
+        {loading && profiles.length === 0 ? (
           <div className="py-16 text-center text-muted-foreground flex flex-col items-center gap-2">
             <RefreshCw size={24} className="animate-spin text-primary" />
             <p className="text-xs">Đang tải danh sách tài khoản...</p>

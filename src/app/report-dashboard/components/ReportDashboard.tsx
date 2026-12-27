@@ -14,7 +14,7 @@ import {
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
 import { SlidingTabs } from '@/components/ui/MotionPrimitives';
 import { toast } from 'sonner';
-import { exportMultiSheetExcel } from '@/lib/exportExcel';
+import { exportMultiSheetExcel } from '@/lib/lazyExcel';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAuth } from '@/context/AuthContext';
 import { useOperations } from '@/context/OperationsContext';
@@ -493,7 +493,7 @@ export default function ReportDashboard() {
     return [...filteredDailyAsc].sort((a, b) => b.ngay.localeCompare(a.ngay));
   }, [filteredDailyAsc]);
 
-  const handleExportFluctuation = useCallback(() => {
+  const handleExportFluctuation = useCallback(async () => {
     if (filteredDailyData.length === 0) {
       toast.warning('Không có dữ liệu biến động trong khoảng lọc để xuất Excel.');
       return;
@@ -588,7 +588,7 @@ export default function ReportDashboard() {
     });
 
     const fileName = `BienDong_KTX_${flFilter.dateFrom}_den_${flFilter.dateTo}.xlsx`;
-    const ok = exportMultiSheetExcel(
+    const ok = await exportMultiSheetExcel(
       [
         { name: 'Tổng hợp theo ngày', data: summaryRows },
         {
@@ -936,7 +936,7 @@ export default function ReportDashboard() {
     return map;
   }, [filtered, getRoomCap, facilitiesList, capacityMode]);
 
-  const handleExportOverview = useCallback(() => {
+  const handleExportOverview = useCallback(async () => {
     if (filtered.length === 0 && activeKtxList.length === 0) {
       toast.warning('Không có dữ liệu phù hợp bộ lọc để xuất Excel.');
       return;
@@ -1055,7 +1055,7 @@ export default function ReportDashboard() {
       });
     }
 
-    const ok = exportMultiSheetExcel(
+    const ok = await exportMultiSheetExcel(
       sheets,
       `BaoCao_TongQuan_KTX_${scopeTag}_${today}.xlsx`
     );
@@ -1103,6 +1103,20 @@ export default function ReportDashboard() {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' }));
   }, [workers, filters.ktx, filters.building, activeFacilities]);
 
+  const exportPanel = useRef<HTMLDetailsElement>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  useEffect(() => {
+    if (!exportOpen) return;
+    function closeOutside(e: PointerEvent) {
+      if (exportPanel.current && !exportPanel.current.contains(e.target as Node)) exportPanel.current.open = false;
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [exportOpen]);
+  const filterSummary = [filters.gender === 'male' ? 'Nam' : filters.gender === 'female' ? 'Nữ' : '',
+    { all: '', xd: 'XD', me: 'ME', vincons: 'Vincons', other: 'Đơn vị khác' }[filters.unit],
+    { all: '', registered: 'Đã đăng ký', unregistered: 'Chưa đăng ký', overdue: 'Quá hạn' }[filters.tamTru],
+    filters.building, filters.room].filter(Boolean).join(' · ');
   const hasActiveFilter =
     filters.gender !== 'all' || filters.unit !== 'all' || filters.tamTru !== 'all' ||
     filters.ktx !== 'all' || filters.building !== '' || filters.room !== '';
@@ -1123,7 +1137,7 @@ export default function ReportDashboard() {
               <div className="h-9 w-28 rounded-xl skeleton-pulse" />
             </div>
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+          <div className="pvt-report-kpi grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
             {[1, 2, 3, 4].map(i => (
               <div key={i} className="h-24 rounded-2xl border border-bdr bg-surf p-4 space-y-2">
                 <div className="h-3 w-24 rounded skeleton-pulse" />
@@ -1146,7 +1160,7 @@ export default function ReportDashboard() {
 
 
         {/* ── Compact Module Header ── */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-bdr">
+        <div className="pvt-module flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-bdr">
           <div className="flex items-center gap-3">
             <CraftIconBadge icon={BarChart2} badgeIcon={TrendingUp} tone="blue" size="md" />
             <div className="flex items-center gap-2.5 flex-wrap">
@@ -1162,49 +1176,63 @@ export default function ReportDashboard() {
 
           {/* Quick Refresh & Export Status */}
           <div className={activeTab==='archive'?'hidden':'flex items-center gap-2 flex-wrap'}>
-            <button
-              type="button"
-              onClick={() => {
-                void loadSupportCounts();
-                setBriefingOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surf border border-bdr2 hover:bg-act text-xs font-bold text-tx shadow-sm transition-colors cursor-pointer"
-              title="Mở Bản tin Giao ban cuối ngày (Copy Zalo / In PDF 1 trang)"
-            >
-              <FileText size={13} className="text-lnk" />
-              <span>Bản tin Giao ban</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTamTruModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surf border border-bdr2 hover:bg-act text-xs font-bold text-tx shadow-sm transition-colors cursor-pointer"
-              title="Xuất danh sách Khai báo Tạm trú theo nhóm nộp Công an xã"
-            >
-              <FileSpreadsheet size={13} className="text-ok" />
-              <span>Xuất Tạm Trú</span>
-            </button>
-            {activeTab === 'tong-quan' && (
-              <button
-                onClick={handleExportOverview}
-                disabled={filtered.length === 0}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl btn-glow-primary text-xs font-bold disabled:opacity-50 cursor-pointer"
-                title="Xuất Excel gồm 2 sheet: Tổng hợp theo KTX và Chi tiết công nhân theo bộ lọc"
-              >
-                <Download size={13} />
-                <span>Xuất Excel Tổng Quan</span>
-              </button>
-            )}
-            {activeTab === 'bien-dong' && (
-              <button
-                onClick={handleExportFluctuation}
-                disabled={flLoading || filteredDailyData.length === 0}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl btn-glow-primary text-xs font-bold disabled:opacity-50 cursor-pointer"
-                title="Xuất Excel gồm 2 sheet: Tổng hợp theo ngày và Chi tiết từng công nhân vào/ra"
-              >
-                <Download size={13} />
-                <span>Xuất Excel Biến Động</span>
-              </button>
-            )}
+            <details className="pvt-export" ref={exportPanel}
+              onToggle={e => setExportOpen(e.currentTarget.open)}
+              onKeyDown={e => {
+                if(e.key === 'Escape') {
+                  e.currentTarget.open = false;
+                  e.currentTarget.querySelector('summary')?.focus();
+                }
+              }}>
+              <summary><Download size={15}/>Xuất báo cáo<ChevronDown size={14}/></summary>
+              <div onClickCapture={e => {
+                if ((e.target as Element).closest('button:not(:disabled)') && exportPanel.current) exportPanel.current.open = false;
+              }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadSupportCounts();
+                    setBriefingOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surf border border-bdr2 hover:bg-act text-xs font-bold text-tx shadow-sm transition-colors cursor-pointer"
+                  title="Mở Bản tin Giao ban cuối ngày (Copy Zalo / In PDF 1 trang)"
+                >
+                  <FileText size={13} className="text-lnk" />
+                  <span>Bản tin Giao ban</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTamTruModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surf border border-bdr2 hover:bg-act text-xs font-bold text-tx shadow-sm transition-colors cursor-pointer"
+                  title="Xuất danh sách Khai báo Tạm trú theo nhóm nộp Công an xã"
+                >
+                  <FileSpreadsheet size={13} className="text-ok" />
+                  <span>Xuất Tạm Trú</span>
+                </button>
+                {activeTab === 'tong-quan' && (
+                  <button
+                    onClick={handleExportOverview}
+                    disabled={filtered.length === 0}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    title="Xuất Excel gồm 2 sheet: Tổng hợp theo KTX và Chi tiết công nhân theo bộ lọc"
+                  >
+                    <Download size={13} />
+                    <span>Xuất Excel Tổng Quan</span>
+                  </button>
+                )}
+                {activeTab === 'bien-dong' && (
+                  <button
+                    onClick={handleExportFluctuation}
+                    disabled={flLoading || filteredDailyData.length === 0}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    title="Xuất Excel gồm 2 sheet: Tổng hợp theo ngày và Chi tiết từng công nhân vào/ra"
+                  >
+                    <Download size={13} />
+                    <span>Xuất Excel Biến Động</span>
+                  </button>
+                )}
+              </div>
+            </details>
             {activeTab !== 'bien-dong' && <button
               onClick={async () => {
                 await Promise.all([refreshWorkers(), loadFacilities(), loadSupportCounts()]);
@@ -1248,8 +1276,15 @@ export default function ReportDashboard() {
         {/* ══════════════════════════════════════════════════════════════════════ */}
         <div className={activeTab === 'tong-quan' ? 'space-y-6 block' : 'hidden'}>
             {/* Filter Bar */}
-            <div className="bg-surf rounded-2xl border border-bdr/60 p-4 sm:p-5 shadow-xl">
-              <div className="flex flex-wrap gap-3 items-end">
+            <details className="pvt-report-filter bg-surf rounded-2xl border border-bdr p-4">
+              <summary className="flex items-center gap-2 cursor-pointer text-sm font-bold text-tx">
+                Bộ lọc
+                <span className="flex-1 text-xs font-medium text-mu">
+                  {filterSummary && filterSummary + ' · '}{filtered.length.toLocaleString('vi-VN')} công nhân · {capacityMode === 'design' ? 'Định mức 20/P' : 'Giường CSVC'}
+                </span>
+                <ChevronDown size={16}/>
+              </summary>
+              <div className="flex flex-wrap gap-3 items-end pt-4">
                 <div className="flex flex-col gap-1 min-w-[130px] flex-1 sm:flex-initial">
                   <label className="text-xs font-bold text-mu uppercase tracking-wider">Giới tính</label>
                   <select
@@ -1363,10 +1398,10 @@ export default function ReportDashboard() {
                   </button>
                 )}
               </div>
-            </div>
+            </details>
 
             {/* KPI Cards — 4 in a row */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+            <div className="pvt-report-kpi grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
               <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold text-mu uppercase tracking-wider">CÔNG NHÂN</p>
@@ -1885,7 +1920,7 @@ export default function ReportDashboard() {
             )}
 
             {/* ── KPI Summary Cards (Green/Orange/Emerald Accents) ── */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+            <div className="pvt-report-kpi grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
               {/* Tăng thực tế (Green) */}
               <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl hover:border-ok2 transition-colors">
                 <div className="flex items-center justify-between mb-2">

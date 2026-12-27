@@ -1,4 +1,4 @@
-export type ThemeMode = 'midnight' | 'light' | 'executive';
+export type ThemeMode = 'midnight' | 'light' | 'minimal' | 'executive';
 
 export const THEME_STORAGE_KEY = 'ktx-theme';
 export const THEME_CHANGED_EVENT = 'ktx:theme-changed';
@@ -20,7 +20,7 @@ export interface ThemeOption {
 export const THEME_OPTIONS: readonly ThemeOption[] = [
   {
     id: 'midnight',
-    label: 'Tối (Midnight)',
+    label: 'Midnight',
     shortLabel: 'Tối',
     description: 'Trực ca đêm, xanh navy sâu',
     canvasHex: '#090E1B',
@@ -31,7 +31,7 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
   },
   {
     id: 'light',
-    label: 'Sáng (Light)',
+    label: 'Corporate Blue',
     shortLabel: 'Sáng',
     description: 'Trắng sáng toàn màn hình',
     canvasHex: '#F5F7FB',
@@ -42,7 +42,7 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
   },
   {
     id: 'executive',
-    label: 'Hai Tông (Executive)',
+    label: 'Emerald Pro',
     shortLabel: 'Hai tông',
     description: 'Sidebar xanh thông tối + nền sáng',
     canvasHex: '#EAEFED',
@@ -52,17 +52,23 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
     themeColor: '#0E1F1C',
     isLightSurface: true,
   },
+  {
+    id: 'minimal', label: 'Minimal', shortLabel: 'Tối giản',
+    description: 'Trắng và ghi, ưu tiên dữ liệu',
+    canvasHex: '#f8f9fa', surfaceHex: '#ffffff', accentHex: '#374151',
+    themeColor: '#f8f9fa', isLightSurface: true,
+  },
 ] as const;
 
 export function normalizeThemeValue(value: string | null | undefined): ThemeMode | null {
-  if (value === 'midnight' || value === 'light' || value === 'executive') return value;
+  if (value === 'midnight' || value === 'light' || value === 'minimal' || value === 'executive') return value;
   // Auto-migrate deprecated 'paper' selection to 'executive'
   if (value === 'paper') return 'executive';
   return null;
 }
 
 export function isValidTheme(value: string | null | undefined): value is ThemeMode {
-  return value === 'midnight' || value === 'light' || value === 'executive';
+  return value === 'midnight' || value === 'light' || value === 'minimal' || value === 'executive';
 }
 
 export function getThemeMeta(theme: ThemeMode): ThemeOption {
@@ -70,7 +76,7 @@ export function getThemeMeta(theme: ThemeMode): ThemeOption {
 }
 
 export function isLightSurfaceTheme(theme: ThemeMode): boolean {
-  return theme === 'light' || theme === 'executive';
+  return theme === 'light' || theme === 'minimal' || theme === 'executive';
 }
 
 export function getCurrentTheme(): ThemeMode {
@@ -97,13 +103,14 @@ function updateMetaThemeColor(color: string) {
   meta.content = color;
 }
 
-export function applyTheme(next: ThemeMode): void {
+export function applyTheme(next: ThemeMode, followDevice = false): void {
   if (typeof document === 'undefined') return;
   const safeTheme: ThemeMode = normalizeThemeValue(next) ?? 'midnight';
   document.documentElement.setAttribute('data-theme', safeTheme);
+  document.documentElement.dataset.follow = String(followDevice);
   updateMetaThemeColor(getThemeMeta(safeTheme).themeColor);
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, safeTheme);
+    window.localStorage.setItem(THEME_STORAGE_KEY, followDevice ? 'auto' : safeTheme);
   } catch {
     // ignore storage errors
   }
@@ -119,7 +126,9 @@ export function subscribeThemeChange(callback: (theme: ThemeMode) => void): () =
 
   const handleStorage = (event: StorageEvent) => {
     if (event.key !== THEME_STORAGE_KEY) return;
-    const normalized = normalizeThemeValue(event.newValue);
+    const auto = event.newValue === 'auto';
+    document.documentElement.dataset.follow = String(auto);
+    const normalized = auto ? deviceTheme() : normalizeThemeValue(event.newValue);
     if (normalized) {
       document.documentElement.setAttribute('data-theme', normalized);
       updateMetaThemeColor(getThemeMeta(normalized).themeColor);
@@ -133,4 +142,8 @@ export function subscribeThemeChange(callback: (theme: ThemeMode) => void): () =
     window.removeEventListener(THEME_CHANGED_EVENT, handleLocal);
     window.removeEventListener('storage', handleStorage);
   };
+}
+
+export function deviceTheme(): ThemeMode {
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'midnight' : 'executive';
 }

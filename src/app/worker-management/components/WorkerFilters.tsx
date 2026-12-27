@@ -277,7 +277,7 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
     });
 
   return (
-    <div className="bg-surf border border-bdr rounded-2xl p-3 sm:p-5 shadow-xl mb-4 sm:mb-5 space-y-3 sm:space-y-4">
+    <div className="pvt-search bg-surf border border-bdr rounded-2xl p-3 sm:p-5 shadow-xl mb-4 sm:mb-5 space-y-3 sm:space-y-4">
       {/* ── Top Search Bar + Mobile Filter Toggle ── */}
       <div className="relative w-full">
         <label className="hidden md:flex text-xs font-bold text-tx uppercase tracking-wider mb-1.5 items-center gap-1.5">
@@ -396,7 +396,7 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
       <div
         className={`${
           mobileFiltersOpen ? 'grid' : 'hidden'
-        } grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-8 gap-2.5 sm:gap-3 items-end pt-2 border-t border-bdr3`}
+        } grid-cols-2 sm:grid-cols-3 md:grid-cols-4 2xl:grid-cols-8 gap-2.5 sm:gap-3 items-end pt-2 border-t border-bdr3`}
       >
         {/* KTX */}
         <div className="flex flex-col gap-1">

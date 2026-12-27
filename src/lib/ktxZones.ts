@@ -153,6 +153,7 @@ export interface KtxDeleteImpactPreview {
   activeReservations: number;
   profiles: number;
   settingsKeysCount: number;
+  protection?: { id: string; enabled: boolean; configurable: boolean };
   isHubDefault: boolean;
   isLastActiveZone: boolean;
   blockReasons: string[];
@@ -551,7 +552,7 @@ function writeLocalZonesCache(zones: KtxZoneRecord[]) {
   }
 }
 
-function notifyZoneListeners(zones: KtxZoneRecord[]) {
+function notifyZoneListeners(zones: KtxZoneRecord[], mutated = false) {
   _zoneListeners.forEach(fn => {
     try {
       fn(zones);
@@ -559,7 +560,8 @@ function notifyZoneListeners(zones: KtxZoneRecord[]) {
       // ignore listener errors
     }
   });
-  if (typeof window !== 'undefined') {
+  // Reads update subscribers only. Broadcasting every fetch triggers a structure reload loop.
+  if (mutated && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('ktx_zones_updated', { detail: zones }));
   }
 }
@@ -610,9 +612,11 @@ export async function fetchKtxZones(forceRefresh = false): Promise<KtxZoneRecord
     const supabase = createClient();
     try {
       // 1. Primary table: public.ktx_zones (extended per-zone config + Phase 2 + anon-safe fallback)
+      const {data: {session}} = await supabase.auth.getSession();
+      const columns = 'id, name, code, address, status, layout_style, render_profile, accent_color, aliases, hotline, manager_name, curfew_hour, tam_tru_limit_days, sort_order, created_at, updated_at, hub_default';
       let res = await supabase
         .from('ktx_zones')
-        .select('id, name, code, address, status, layout_style, render_profile, accent_color, aliases, manager_note, hotline, manager_name, curfew_hour, tam_tru_limit_days, sort_order, created_at, updated_at, hub_default')
+        .select(session ? columns + ', manager_note' : columns)
         .order('sort_order', { ascending: true })
         .order('name', { ascending: true });
 
@@ -916,7 +920,7 @@ export async function upsertKtxZone(input: {
   _cachedZones = nextList;
   _cachedZonesAt = Date.now();
   writeLocalZonesCache(nextList);
-  notifyZoneListeners(nextList);
+  notifyZoneListeners(nextList, true);
   invalidateKtxStructureCache();
 
   return { zone: nextZone, savedToTable };
@@ -947,7 +951,7 @@ export async function deleteKtxZone(ktxName: string): Promise<void> {
   _cachedZones = nextList;
   _cachedZonesAt = Date.now();
   writeLocalZonesCache(nextList);
-  notifyZoneListeners(nextList);
+  notifyZoneListeners(nextList, true);
   invalidateKtxStructureCache();
 }
 
@@ -1491,6 +1495,8 @@ export async function mergeKtxZonesAtomic(params: {
   let counts: Record<string, number> = {};
   let totalUpdated = 0;
 
+  const source = (await fetchKtxZones(true)).find(zone => zone.name === cleanSrc);
+  if (source && (source.hub_default || (await readZoneProtection(cleanSrc)).enabled)) throw new Error('Khu nguồn đang được bảo vệ hoặc là khu mặc định.');
   const rpcRes = await supabase.rpc('merge_ktx_zones_atomic', {
     p_source_name: cleanSrc,
     p_target_name: cleanTgt,
@@ -1805,6 +1811,25 @@ export async function cascadeRemoveSystemSettingsKeys(ktxName: string): Promise<
  * Previews exact records that will be cleaned up when safely deleting a KTX zone.
  * Deletion is strictly blocked whenever `activeWorkers > 0`.
  */
+async function readZoneProtection(name: string) {
+  const {data, error} = await createClient().from('ktx_zones').select('*').eq('name', name).single();
+  if (error || !data?.id) throw new Error('Không xác minh được khóa bảo vệ của khu.');
+  const configurable = typeof data.delete_protected === 'boolean';
+  return {
+    id: String(data.id), configurable,
+    enabled: configurable ? Boolean(data.delete_protected) :
+      data.render_profile === 'vincons_bespoke' || isOfficialVinconsCampus(name),
+  };
+}
+
+export async function setZoneProtection(id: string, name: string, enabled: boolean) {
+  const {error} = await createClient().rpc('set_ktx_delete_protection', {
+    p_id: id, p_name: name, p_enabled: enabled,
+  });
+  if (error) throw new Error(error.message);
+  invalidateKtxZonesCache();
+}
+
 export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDeleteImpactPreview> {
   const clean = normalizeKtxLabel(ktxName);
   if (!clean) {
@@ -1968,6 +1993,7 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
     activeReservations,
     profiles,
     settingsKeysCount,
+    protection,
   ] = await Promise.all([
     fetchKtxZones(false),
     fetchWorkerStats(),
@@ -1981,6 +2007,7 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
     safeCount('bed_reservations', 'active'),
     countProfiles(),
     countSettingsKeys(),
+    readZoneProtection(clean),
   ]);
 
   const targetMeta = zonesList.find(z => z.name.toLowerCase() === targetLower);
@@ -1989,6 +2016,8 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
   const isLastActiveZone = targetMeta?.status === 'active' && activeZonesCount <= 1;
 
   const blockReasons: string[] = [];
+  if (targetMeta?.status === 'hidden') blockReasons.push('Hãy hiện lại khu đang tạm ẩn trước khi xóa.');
+  if (protection.enabled) blockReasons.push('Đang bật khóa bảo vệ khu');
   if (isHubDefault) blockReasons.push('Đang là khu mặc định của hệ thống — hãy chọn khu mặc định khác trước');
   if (isLastActiveZone) blockReasons.push('Cần giữ lại ít nhất 1 khu KTX đang hoạt động');
   if (workerStats.active > 0) blockReasons.push(`${workerStats.active} công nhân đang lưu trú`);
@@ -2011,6 +2040,7 @@ export async function previewKtxDeleteImpact(ktxName: string): Promise<KtxDelete
     activeReservations,
     profiles,
     settingsKeysCount,
+    protection,
     isHubDefault,
     isLastActiveZone,
     blockReasons,
@@ -2027,13 +2057,6 @@ export async function deleteKtxZoneSafeAtomic(ktxName: string): Promise<KtxDelet
   const cleanName = normalizeKtxLabel(ktxName);
   if (!cleanName) {
     throw new Error('Không xác định được tên khu KTX cần xóa.');
-  }
-
-  const currentZones = await fetchKtxZones(false);
-  if (isVinconsZone(cleanName, currentZones)) {
-    throw new Error(
-      'Không thể xóa khu KTX trung tâm chuẩn Vincons. Nếu ngừng vận hành, hãy chuyển trạng thái sang Lưu trữ.'
-    );
   }
 
   // Fresh full guard before executing (prevents race condition with another tab)
@@ -2064,81 +2087,7 @@ export async function deleteKtxZoneSafeAtomic(ktxName: string): Promise<KtxDelet
   } else if (rpcRes.error && !isRpcMissingError(rpcRes.error)) {
     throw new Error(rpcRes.error.message || 'Không thể xóa khu KTX.');
   } else {
-    // Client-side multi-step safe cleanup fallback (when SQL RPC not yet run)
-    const cleanupTables = [
-      'bed_reservations',
-      'beds',
-      'room_locks',
-      'room_leaders',
-      'facilities',
-    ];
-    for (const tbl of cleanupTables) {
-      try {
-        const { count } = await supabase
-          .from(tbl)
-          .delete({ count: 'exact' })
-          .ilike('ktx', cleanName);
-        if (count && count > 0) {
-          counts[tbl] = count;
-          totalDeleted += count;
-        }
-      } catch {
-        // ignore optional table error
-      }
-    }
-
-    // room_units (never touch __SYSTEM__)
-    try {
-      const { count } = await supabase
-        .from('room_units')
-        .delete({ count: 'exact' })
-        .ilike('ktx', cleanName)
-        .neq('ktx', '__SYSTEM__');
-      if (count && count > 0) {
-        counts.room_units = count;
-        totalDeleted += count;
-      }
-    } catch {
-      // ignore if table not deployed
-    }
-
-    // Remove zone bindings from profiles.assigned_blocks
-    try {
-      const { data: profiles } = await supabase.from('profiles').select('id, assigned_blocks');
-      if (Array.isArray(profiles)) {
-        const lower = cleanName.toLowerCase();
-        let profCleaned = 0;
-        for (const p of profiles) {
-          if (!Array.isArray(p.assigned_blocks) || p.assigned_blocks.length === 0) continue;
-          const nextBlocks = p.assigned_blocks.filter((blk: string) => {
-            const str = String(blk || '');
-            const pipeIdx = str.indexOf('||');
-            const idx = pipeIdx > 0 ? pipeIdx : str.indexOf(' - ');
-            if (idx > 0) {
-              return str.slice(0, idx).trim().toLowerCase() !== lower;
-            }
-            return str.trim().toLowerCase() !== lower;
-          });
-          if (nextBlocks.length !== p.assigned_blocks.length) {
-            await supabase
-              .from('profiles')
-              .update({ assigned_blocks: nextBlocks })
-              .eq('id', p.id);
-            profCleaned++;
-          }
-        }
-        if (profCleaned > 0) {
-          counts.profiles_unbound = profCleaned;
-        }
-      }
-    } catch {
-      // ignore optional profile cleanup error
-    }
-
-    // Delete from ktx_zones table & fallback settings list
-    await deleteKtxZone(cleanName);
-    counts.ktx_zones = 1;
-    totalDeleted += 1;
+    throw new Error('Chưa có quy trình xóa an toàn trên Supabase. Đã dừng thao tác.');
   }
 
   // Always clean JSON system_settings keys + caches
