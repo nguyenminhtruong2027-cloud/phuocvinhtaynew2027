@@ -59,6 +59,7 @@
   --sidebar-collapsed: 68px;
 }
 
+:root[data-theme='minimal'],
 :root[data-theme='light'] {
   --bg: #F5F7FB; --bg-rgb: 245 247 251;
   --side: #FFFFFF; --side-rgb: 255 255 255;
@@ -691,7 +692,7 @@
 }
 /* Shared workspace styling. Print layouts and public QR pages retain their own palette. */
 @media screen {
-  :root:not([data-theme="light"]):not([data-theme="executive"]) .pvt-workspace {
+  :root[data-theme="midnight"] .pvt-workspace {
     --bg: #091321; --bg-rgb: 9 19 33;
     --side: #0d1a2c; --side-rgb: 13 26 44;
     --surf: #132338; --surf-rgb: 19 35 56;

@@ -1,4 +1,5 @@
 'use client';
+import { toast } from 'sonner';
 import {useHubFilter} from '@/lib/useHubView';
 import { inventory } from '@/lib/inventory';
 import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from 'react';
@@ -62,7 +63,7 @@ import {
 } from '@/lib/systemMetrics';
 import { useKtxStructure } from '@/lib/ktxStructure';
 import { matchesAssignedBlock } from '@/lib/blockScope';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { buildFullWorkerExportRows } from '@/lib/tamTruExport';
 import { fetchWorkerFluctuationReport, getVNDateString } from '@/lib/workerFluctuation';
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
@@ -611,9 +612,11 @@ export default function OccupancyDashboardPage() {
   const [selectedBuilding, setSelectedBuilding] = useState<string | null>(null);
   const cachedDashboardSupport = getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT);
   const cachedDashboardFacilities = getCachedData<FacilityItem[]>(CACHE_KEYS.DASHBOARD_FACILITIES, 15 * 60 * 1000, { persist: true });
-  const [todayStats, setTodayStats] = useState<{ entered: number; left: number }>(
-    () => getCachedData<{ entered: number; left: number }>(CACHE_KEYS.DASHBOARD_TODAY_STATS, 15 * 60 * 1000, { persist: true }) ?? { entered: 0, left: 0 }
-  );
+  const [todayStats, setTodayStats] = useState({ entered: 0, left: 0 });
+  const [statsScope, setStatsScope] = useState('');
+  const statsKey = JSON.stringify([selectedKTX, selectedBuilding, currentUser?.id, getVNDateString()]);
+  const [statsFailed, setStatsFailed] = useState(false);
+  const statsVerified = statsScope === statsKey && !loading && !statsFailed;
   const [blockAssignments, setBlockAssignments] = useState<BlockAssignment[]>([]);
   const [specialists, setSpecialists] = useState<{ id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }[]>([]);
   const [dutyRoster, setDutyRoster] = useState<SpecialistWithDuty[]>([]);
@@ -899,7 +902,16 @@ export default function OccupancyDashboardPage() {
     selectedKTX,
   ]);
 
+  const openBriefing = () => {
+    if (statsVerified) setShowBriefingModal(true);
+    else toast.warning('Chưa có số liệu biến động cho phạm vi này. Vui lòng thử lại sau.');
+  };
+
   const handlePrintExecutiveA4 = useCallback(() => {
+    if (!statsVerified) {
+      toast.warning('Chưa có số liệu biến động cho phạm vi này. Vui lòng thử lại sau.');
+      return;
+    }
     const scopeFacilities = (facilitiesList || []).filter(
       f =>
         (f.room_type || 'accommodation') === 'accommodation' &&
@@ -1040,6 +1052,7 @@ export default function OccupancyDashboardPage() {
     currentUser?.email,
     todayStats.entered,
     todayStats.left,
+    statsVerified,
     allMaintenanceTickets,
     riskReport,
   ]);
@@ -1182,14 +1195,15 @@ export default function OccupancyDashboardPage() {
     setSpecialists(Array.from(listById.values()));
   }, []);
 
-  const bootstrapStatsAtRef = useRef<number>(0);
+  // The global bootstrap must not overwrite figures for a selected hub or building.
 
   useEffect(() => {
     let active = true;
     const bootstrapDashboard = async () => {
       try {
         const res = await fetchDashboardBootstrap();
-        if (!active || res.rpcMissing || !res.snapshot) {
+        if (!active) return;
+        if (res.rpcMissing || !res.snapshot) {
           const profs = await fetchProfilesCached(false);
           if (active) applyProfilesToState(profs);
           return;
@@ -1201,16 +1215,8 @@ export default function OccupancyDashboardPage() {
         if (Array.isArray(snap.maintenance_beds)) {
           setMaintenanceBeds(snap.maintenance_beds as MaintenanceBedItem[]);
         }
-        if (snap.today_fluctuation) {
-          const nextStats = {
-            entered: Number(snap.today_fluctuation.entered || 0),
-            left: Number(snap.today_fluctuation.left || 0),
-          };
-          bootstrapStatsAtRef.current = Date.now();
-          setTodayStats(nextStats);
-          setCachedData(CACHE_KEYS.DASHBOARD_TODAY_STATS, nextStats, { persist: true });
-        }
       } catch {
+        if (!active) return;
         const profs = await fetchProfilesCached(false);
         if (active) applyProfilesToState(profs);
       }
@@ -1353,7 +1359,9 @@ export default function OccupancyDashboardPage() {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
+    let sequence = 0;
     const loadTodayStats = async () => {
+      const request = ++sequence;
       try {
         const todayVN = getVNDateString();
         const report = await fetchWorkerFluctuationReport({
@@ -1364,38 +1372,30 @@ export default function OccupancyDashboardPage() {
           cutoffMode: 'realtime',
           preloadedWorkerRows: preloadedFluctuationRows,
         });
-        if (active) {
+        if (active && request === sequence) {
           const nextStats = {
             entered: report.today.so_tang,
             left: report.today.so_giam,
           };
-          if (selectedKTX === 'all' && !selectedBuilding) {
-            setCachedData(CACHE_KEYS.DASHBOARD_TODAY_STATS, nextStats);
-          }
+          setStatsScope(statsKey);
+          setStatsFailed(false);
           setTodayStats(nextStats);
         }
       } catch (err) {
+        if (active && request === sequence) { setStatsFailed(true); setStatsScope(''); }
         console.warn('[Dashboard] load todayStats warning:', err);
       }
     };
 
-    const skipInitialFetch =
-      selectedKTX === 'all' &&
-      !selectedBuilding &&
-      bootstrapStatsAtRef.current > 0 &&
-      Date.now() - bootstrapStatsAtRef.current < 15_000;
-
-    if (!skipInitialFetch) {
-      void loadTodayStats();
-    }
-
     const scheduleReload = () => {
+      sequence++;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         if (active) void loadTodayStats();
       }, 600);
     };
 
+    timer = setTimeout(() => { if (active) void loadTodayStats(); }, 90);
     const unsubscribe = subscribeTableChanges('worker_deletion_log', scheduleReload);
 
     window.addEventListener('ktx_fluctuation_baseline_updated', scheduleReload);
@@ -1406,7 +1406,7 @@ export default function OccupancyDashboardPage() {
       unsubscribe();
       window.removeEventListener('ktx_fluctuation_baseline_updated', scheduleReload);
     };
-  }, [loading, preloadedFluctuationRows, selectedKTX, selectedBuilding]);
+  }, [loading, preloadedFluctuationRows, selectedKTX, selectedBuilding, statsKey]);
 
   const ktxListForGrid = useMemo(() => {
     if (selectedKTX !== 'all') {
@@ -1543,12 +1543,12 @@ export default function OccupancyDashboardPage() {
     return heatmapIndex.roomWorkersMap.get(`${drawerRoom.ktx}||${drawerRoom.building}||${normR}`) || [];
   }, [drawerRoom, heatmapIndex]);
 
-  const handleExportReport = useCallback(() => {
+  const handleExportReport = useCallback(async () => {
     const today = new Date();
     const dateStr = `${today.getDate().toString().padStart(2, '0')}-${(today.getMonth() + 1).toString().padStart(2, '0')}-${today.getFullYear()}`;
     const rows = buildFullWorkerExportRows(filteredWorkers);
     const fileName = `BaoCao_${selectedKTX === 'all' ? 'TatCa' : selectedKTX.replace(/\s+/g, '')}_${dateStr}.xlsx`;
-    exportToExcel(rows, fileName, 'Báo Cáo');
+    if (!(await exportToExcel(rows, fileName, 'Báo Cáo'))) return;
   }, [filteredWorkers, selectedKTX]);
 
   const handleMissingDataClick = useCallback(() => {
@@ -2038,7 +2038,7 @@ export default function OccupancyDashboardPage() {
 
                 <button
                   type="button"
-                  onClick={() => setShowBriefingModal(true)}
+                  onClick={() => openBriefing()}
                   className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-nav hover:text-tx hover:bg-act hover:border-bdr2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   title="Tạo bản tin giao ban cuối ngày gửi Zalo Ban Chỉ Huy hoặc in PDF 1 trang"
                 >
@@ -2081,7 +2081,7 @@ export default function OccupancyDashboardPage() {
                   >
                       <button
                         type="button"
-                        onClick={() => { setShowToolsMenu(false); setShowBriefingModal(true); }}
+                        onClick={() => { setShowToolsMenu(false); openBriefing(); }}
                         className="md:hidden w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-tx hover:bg-act transition-colors text-left cursor-pointer"
                       >
                         <FileText size={14} className="text-lnk shrink-0" />
@@ -2292,22 +2292,22 @@ export default function OccupancyDashboardPage() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-mu truncate">
-                    Biến động hôm nay
+                    {statsFailed ? 'Lỗi tải biến động' : 'Biến động hôm nay'}
                   </span>
                   <Layers size={15} className="text-ok shrink-0" />
                 </div>
                 <div>
                   <div className="flex items-baseline gap-3 font-mono tabular-nums leading-none">
                     <span className="inline-flex items-center gap-1 text-[26px] font-extrabold text-ok">
-                      <TrendingUp size={16} />+{todayStats.entered}
+                      <TrendingUp size={16} />+{statsVerified ? todayStats.entered : '…'}
                     </span>
                     <span className="inline-flex items-center gap-1 text-lg font-bold text-wn">
-                      <TrendingDown size={14} />-{todayStats.left}
+                      <TrendingDown size={14} />-{statsVerified ? todayStats.left : '…'}
                     </span>
                   </div>
                   <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate font-tabular">
                     Vào mới · Rời KTX hôm nay
-                    {todayStats.entered !== todayStats.left && (
+                    {statsVerified && todayStats.entered !== todayStats.left && (
                       <strong className={todayStats.entered > todayStats.left ? 'text-ok' : 'text-wn'}>
                         {' '}· Ròng {todayStats.entered > todayStats.left ? '+' : ''}{todayStats.entered - todayStats.left}
                       </strong>
@@ -2350,6 +2350,7 @@ export default function OccupancyDashboardPage() {
                         ? router.push('/worker-management?hub=tam_tru')
                         : router.push('/qr-portal')
                     }
+                    data-priority={isDanger ? "danger" : urgentTotal > 0 ? "warning" : "clear"}
                     className={`w-full text-left pvt-metric surface-elevated rounded-[var(--radius)] p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2.5 cursor-pointer ${
                       isDanger ? '!border-dgr/45' : urgentTotal > 0 ? '!border-wn/45' : ''
                     }`}
@@ -3279,7 +3280,7 @@ export default function OccupancyDashboardPage() {
         )}
 
         {/* Executive Daily Briefing Modal (Zalo / PDF) */}
-        {showBriefingModal && (
+        {showBriefingModal && statsVerified && (
           <DailyBriefingModal
             data={dailyBriefingData}
             onClose={() => setShowBriefingModal(false)}

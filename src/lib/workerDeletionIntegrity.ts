@@ -561,6 +561,8 @@ export async function fetchAuthoritativeDeletedTombstones(
     const merged = getLocalDeletedTombstones();
     const sinceIso = new Date(Date.now() - sinceHours * 60 * 60 * 1000).toISOString();
 
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) return merged;
     if (rpcTombstonesAvailable !== false) {
       try {
         const { data, error } = await supabase.rpc('get_deleted_worker_tombstones', {

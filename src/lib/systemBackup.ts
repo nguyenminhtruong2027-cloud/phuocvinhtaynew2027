@@ -2,7 +2,7 @@
 
 import { mapLimited, readPages } from './verifiedPages';
 import { createClient } from '@/lib/supabase/client';
-import { exportMultiSheetExcel, ExcelSheetInput } from '@/lib/exportExcel';
+import type { ExcelSheetInput } from '@/lib/exportExcel';
 import { invalidateDomainCaches } from '@/lib/clientCache';
 import { reconcileBedsWithWorkers } from '@/lib/bedSync';
 
@@ -263,6 +263,7 @@ export async function exportFullSystemExcelBackup(
     })),
   ];
 
+  const { exportMultiSheetExcel } = await import('@/lib/exportExcel');
   if (!exportMultiSheetExcel(sheets, `${buildBackupScopeSlug(ktxScope)}_${stamp}.xlsx`, false)) throw new Error('Không tạo được tệp Excel đầy đủ.');
   return snapshot;
 }

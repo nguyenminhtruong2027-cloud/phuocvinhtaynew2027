@@ -37,7 +37,7 @@ import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { Worker, isActiveResident } from '@/data/workers';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { getVNDateString } from '@/lib/vnDate';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
@@ -1021,7 +1021,7 @@ export default function SecurityDisciplineClient() {
     }
   };
 
-  const handleExportCurrentTab = () => {
+  const handleExportCurrentTab = async () => {
     const today = getVNDateString().replace(/-/g, '');
     if (activeTab === 'disciplines') {
       const rows = filteredDisciplines.map((d, idx) => {
@@ -1048,7 +1048,7 @@ export default function SecurityDisciplineClient() {
           'Người lập': d.recorded_by,
         };
       });
-      exportToExcel(rows, `So_Vi_Pham_Ky_Luat_KTX_${today}.xlsx`, 'Vi_Pham_Ky_Luat');
+      if (!(await exportToExcel(rows, `So_Vi_Pham_Ky_Luat_KTX_${today}.xlsx`, 'Vi_Pham_Ky_Luat'))) return;
       toast.success(`Đã xuất ${rows.length} biên bản vi phạm.`);
     } else if (activeTab === 'regulations') {
       const rows = ALL_REGULATION_SITUATIONS.map(item => ({
@@ -1062,7 +1062,7 @@ export default function SecurityDisciplineClient() {
         'Xử lý lần đầu': item.article.firstOffensePenalty,
         'Xử lý tái phạm': item.article.repeatOffensePenalty,
       }));
-      exportToExcel(rows, `Quy_Dinh_Noi_Bo_Chung_Vincons_${today}.xlsx`, 'Quy_Dinh_NBC');
+      if (!(await exportToExcel(rows, `Quy_Dinh_Noi_Bo_Chung_Vincons_${today}.xlsx`, 'Quy_Dinh_NBC'))) return;
       toast.success(`Đã xuất ${rows.length} tình huống Quy định Nội bộ chung.`);
     } else if (activeTab === 'blacklist') {
       const rows = filteredBlacklist.map((b, idx) => ({
@@ -1077,7 +1077,7 @@ export default function SecurityDisciplineClient() {
         'Người đưa vào': b.banned_by,
         'Người gỡ': b.revoked_by || '',
       }));
-      exportToExcel(rows, `Danh_Sach_Den_KTX_${today}.xlsx`, 'Blacklist_KTX');
+      if (!(await exportToExcel(rows, `Danh_Sach_Den_KTX_${today}.xlsx`, 'Blacklist_KTX'))) return;
       toast.success(`Đã xuất ${rows.length} bản ghi Danh sách Đen.`);
     } else {
       const rows = ghostCandidates.map((g, idx) => ({
@@ -1095,7 +1095,7 @@ export default function SecurityDisciplineClient() {
         'Tổng phiên vắng': `${g.missedCount}/${g.totalSessionsInScope}`,
         'Lần điểm danh gần nhất': g.lastPresentDate || 'Chưa ghi nhận',
       }));
-      exportToExcel(rows, `Ra_Soat_Cong_Nhan_Ao_${today}.xlsx`, 'Cong_Nhan_Ao');
+      if (!(await exportToExcel(rows, `Ra_Soat_Cong_Nhan_Ao_${today}.xlsx`, 'Cong_Nhan_Ao'))) return;
       toast.success(`Đã xuất ${rows.length} hồ sơ cần rà soát.`);
     }
   };

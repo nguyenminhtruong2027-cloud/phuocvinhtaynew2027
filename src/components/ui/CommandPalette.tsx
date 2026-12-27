@@ -587,7 +587,7 @@ export default function CommandPalette() {
           themeMode === opt.id
             ? `Đang sử dụng · ${opt.description}`
             : opt.description,
-        icon: opt.id === 'light' ? Sun : opt.id === 'executive' ? PanelLeft : Moon,
+        icon: opt.isLightSurface && opt.id !== 'executive' ? Sun : opt.id === 'executive' ? PanelLeft : Moon,
         onSelect: () => {
           selectTheme(opt.id);
           setOpen(false);

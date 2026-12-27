@@ -46,6 +46,15 @@ const FALLBACK_LOGS_SETTING_KEY = 'room_attendance_logs_fallback_v1';
 const FALLBACK_LOGS_LOCAL_KEY = 'ktx_room_attendance_logs_fallback_v1';
 
 let _tableMissing: boolean | null = null;
+const missingUntilKey = 'ktx:room-attendance:missing-until';
+function skipMissingTable() {
+  try {
+    const until = Number(sessionStorage.getItem(missingUntilKey));
+    if (until > Date.now()) return true;
+    if (until) { sessionStorage.removeItem(missingUntilKey); _tableMissing = null; }
+  } catch { /* Storage can be unavailable. */ }
+  return _tableMissing === true;
+}
 
 export function buildAttendanceRoomKey(ktx: string, day: string, room: string): string {
   return `${(ktx || '').trim()}||${(day || '').trim()}||${normalizeRoomLabel(room || '')}`;
@@ -262,7 +271,7 @@ export async function fetchRoomAttendanceLogs(daysBack = 7, referenceDate?: stri
   const minWindow = Math.max(daysBack, loadOperationalPolicy().absenceAlertNights + 2, 4);
   const minDate = shiftDateYMD(base, -(minWindow - 1));
 
-  if (_tableMissing !== true) {
+  if (!skipMissingTable()) {
     try {
       const supabase = createClient();
       const ROOM_ATTENDANCE_COLS =
@@ -298,6 +307,7 @@ export async function fetchRoomAttendanceLogs(daysBack = 7, referenceDate?: stri
     } catch(error) {
       if (!isMissingTableErr(error as {message:string;code?:string})) throw error;
       _tableMissing = true;
+      try { sessionStorage.setItem(missingUntilKey, String(Date.now() + 300000)); } catch {}
     }
   }
 

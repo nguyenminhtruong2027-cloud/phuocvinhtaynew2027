@@ -152,9 +152,9 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
     [selectedList, template]
   );
 
-  const handleExport = () => {
+  const handleExport = async () => {
     if(fromDate && toDate && fromDate>toDate){toast.error('Ngày kết thúc phải từ ngày bắt đầu trở đi.');return;}
-    const res = exportTamTruDeclaration(workers, scope, ktxFilter, template, {
+    const res = await exportTamTruDeclaration(workers, scope, ktxFilter, template, {
       includeFormalHeader,
       fromDate,
       toDate,
@@ -162,7 +162,7 @@ export default function TamTruExportModal({ workers, ktxFilter, onClose }: Props
       customTitle,
     });
     if (!res.ok) {
-      toast.warning('Không có công nhân nào phù hợp trong nhóm đã chọn để xuất file.');
+      if (res.count === 0) toast.warning('Không có công nhân nào phù hợp trong nhóm đã chọn để xuất file.');
       return;
     }
     toast.success(

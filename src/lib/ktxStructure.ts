@@ -298,10 +298,33 @@ function notifyStructureListeners(groups: KtxBlockGroup[]) {
   });
 }
 
+let pendingStructureChange = false;
+let recentReloads: number[] = [];
+let lastWarning = 0;
+function resumeStructureReload() {
+  if (pendingStructureChange && !document.hidden) scheduleSharedStructureReload();
+}
+
 function scheduleSharedStructureReload() {
+  pendingStructureChange = true;
+  if (typeof document !== 'undefined' && document.hidden) return;
   if (_reloadDebounceTimer) clearTimeout(_reloadDebounceTimer);
   _reloadDebounceTimer = setTimeout(async () => {
     _reloadDebounceTimer = null;
+    if (document.hidden) return;
+    if (_inflightPromise) {
+      await _inflightPromise;
+      if (pendingStructureChange && _structureListeners.size) scheduleSharedStructureReload();
+      return;
+    }
+    const now = Date.now();
+    recentReloads = recentReloads.filter(t => now - t < 60000);
+    recentReloads.push(now);
+    if (recentReloads.length >= 15 && now - lastWarning > 300000) {
+      lastWarning = now;
+      void import('sonner').then(({toast}) => toast.warning('Danh mục KTX đang tải lại liên tục. Hãy kiểm tra đồng bộ.'));
+    }
+    pendingStructureChange = false;
     const data = await fetchDynamicKtxStructure(true);
     notifyStructureListeners(data || []);
   }, 400);
@@ -370,6 +393,9 @@ function ensureSharedRealtimeSubscription() {
   if (typeof window !== 'undefined') {
     window.addEventListener('ktx_facilities_updated', onFacilitiesUpdated);
     window.addEventListener('ktx_zones_updated', onFacilitiesUpdated);
+    window.addEventListener('ktx_zone_renamed', onFacilitiesUpdated);
+    document.addEventListener('visibilitychange', resumeStructureReload);
+    resumeStructureReload();
   }
 
   _sharedRealtimeCleanup = () => {
@@ -385,6 +411,8 @@ function ensureSharedRealtimeSubscription() {
     if (typeof window !== 'undefined') {
       window.removeEventListener('ktx_facilities_updated', onFacilitiesUpdated);
       window.removeEventListener('ktx_zones_updated', onFacilitiesUpdated);
+      window.removeEventListener('ktx_zone_renamed', onFacilitiesUpdated);
+      document.removeEventListener('visibilitychange', resumeStructureReload);
     }
     _sharedRealtimeCleanup = null;
   };

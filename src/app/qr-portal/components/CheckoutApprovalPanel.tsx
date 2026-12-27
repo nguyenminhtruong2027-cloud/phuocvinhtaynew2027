@@ -30,7 +30,7 @@ import {
   normalizeRoomLabel,
   extractRoomNumber,
 } from '@/lib/facilityCapacity';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { toast } from 'sonner';
 import {
@@ -1022,7 +1022,7 @@ export default function CheckoutApprovalPanel({
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (filteredCheckouts.length === 0) {
       toast.info('Không có yêu cầu check-out nào trong bộ lọc hiện tại để xuất.');
       return;
@@ -1045,7 +1045,7 @@ export default function CheckoutApprovalPanel({
         'Thời gian duyệt': c.reviewed_at ? new Date(c.reviewed_at).toLocaleString('vi-VN') : '',
       };
     });
-    const ok = exportToExcel(rows, `DanhSachCheckOut_${getVNDateString()}.xlsx`, 'Duyệt Check-out');
+    const ok = await exportToExcel(rows, `DanhSachCheckOut_${getVNDateString()}.xlsx`, 'Duyệt Check-out');
     if (ok) toast.success(`Đã xuất ${rows.length} bản ghi check-out ra Excel.`);
   };
 

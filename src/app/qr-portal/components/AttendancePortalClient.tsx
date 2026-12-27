@@ -20,7 +20,7 @@ interface AttendanceSession {
   id: string;
   session_date: string;
   opened_by: string | null;
-  opened_at: string;
+  created_at: string;
   is_active: boolean;
   zone_ktx: string;
   zone_day: string;
@@ -417,9 +417,9 @@ export default function AttendancePortalClient() {
     try {
       const { data: sessRows, error } = await supabase
         .from('attendance_sessions')
-        .select('id, session_date, opened_by, opened_at, is_active, zone_ktx, zone_day, zone_phong')
+        .select('id, session_date, opened_by, created_at, is_active, zone_ktx, zone_day, zone_phong')
         .order('session_date', { ascending: false })
-        .order('opened_at', { ascending: false })
+        .order('created_at', { ascending: false })
         .limit(5);
       if (error || !sessRows) return;
       const ids = sessRows.map((s: any) => s.id).filter(Boolean);
@@ -474,9 +474,9 @@ export default function AttendancePortalClient() {
     try {
       const { data, error } = await supabase
         .from('attendance_sessions')
-        .select('id, session_date, opened_by, opened_at, is_active, zone_ktx, zone_day, zone_phong')
+        .select('id, session_date, opened_by, created_at, is_active, zone_ktx, zone_day, zone_phong')
         .eq('session_date', date)
-        .order('opened_at', { ascending: true });
+        .order('created_at', { ascending: true });
       if (!error) {
         const deduped = Array.from(
           new Map(((data || []) as AttendanceSession[]).map(s => [s.id, s])).values()
@@ -672,12 +672,13 @@ export default function AttendancePortalClient() {
       const { data, error } = await supabase
         .from('attendance_sessions')
         .upsert(
-          { session_date: selectedDate, opened_by: currentUser?.id ?? null, is_active: true, opened_at: new Date().toISOString(), zone_ktx: zoneKtx, zone_day: zoneDay, zone_phong: zonePhong },
+          { session_date: selectedDate, opened_by: currentUser?.id ?? null, is_active: true, created_at: new Date().toISOString(), zone_ktx: zoneKtx, zone_day: zoneDay, zone_phong: zonePhong },
           { onConflict: 'session_date,zone_ktx,zone_day,zone_phong' }
         )
         .select()
         .single();
-      if (!error && data) {
+      if (error) throw error;
+      if (data) {
         const opened = data as AttendanceSession;
         try {
           addLog(
@@ -691,7 +692,7 @@ export default function AttendancePortalClient() {
         setActiveTab('records');
       }
     } catch (e: any) {
-      console.error('openSession error:', e.message);
+      toast.error(e.code === '42P10' ? 'Cần cập nhật ràng buộc phiên điểm danh trên Supabase.' : 'Không mở được phiên điểm danh. Hãy tải lại và kiểm tra.');
     } finally {
       setOpeningSession(false);
     }
@@ -1344,7 +1345,7 @@ export default function AttendancePortalClient() {
                           </span>
                         </div>
                         <p className="text-[11px] text-mu font-tabular">
-                          Mở lúc {new Date(rs.opened_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                          Tạo lúc {new Date(rs.created_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
                           {' · '}
                           <strong className="text-ok">{rs.checkedInCount.toLocaleString('vi-VN')}</strong> công nhân đã điểm danh
                         </p>

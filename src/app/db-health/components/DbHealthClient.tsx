@@ -250,6 +250,7 @@ export default function DbHealthClient() {
   const [report, setReport] = useState<DatabaseHealthAuditReport | null>(null);
   const [telemetry, setTelemetry] = useState<DatabaseStorageTelemetry | null>(null);
   const [snapshots, setSnapshots] = useState<DailyOccupancySnapshot[]>([]);
+  const [initialHistory, setInitialHistory] = useState<WorkerStayHistoryRow[]>([]);
   const [stayHistory, setStayHistory] = useState<WorkerStayHistoryRow[]>([]);
   const [usingTrigramSearch, setUsingTrigramSearch] = useState(false);
   const [searchingHistory, setSearchingHistory] = useState(false);
@@ -318,12 +319,11 @@ export default function DbHealthClient() {
     setErrorMsg(null);
     resetPhase4RpcFlags();
     try {
-      const [auditRes, telRes, snapRes, histRes, latencyMetrics, roomLocksExtRes] = await Promise.all([
+      const [auditRes, telRes, snapRes, histRes, roomLocksExtRes] = await Promise.all([
         runDatabaseHealthAudit(),
         fetchDatabaseStorageTelemetry(),
         fetchDailyOccupancySnapshots(90),
         searchWorkerStayHistoryFast('', 120),
-        measureDatabaseQueryLatencies(),
         createClient().from('room_locks').select('lock_mode,unlock_at').limit(1),
       ]);
       if (!roomLocksExtRes.error) {
@@ -363,9 +363,10 @@ export default function DbHealthClient() {
       setReport(auditRes.report);
       setTelemetry(telRes.telemetry);
       setSnapshots(snapRes.data || []);
+      setInitialHistory(histRes.data || []);
       setStayHistory(histRes.data || []);
       setUsingTrigramSearch(histRes.usedServerTrigram);
-      setLatencies(latencyMetrics);
+      setLatencies([]);
       setActiveRealtimeChannels(getActiveRealtimeChannelCount());
 
       if (showToast && !auditRes.migrationMissing && !auditRes.error) {
@@ -384,9 +385,30 @@ export default function DbHealthClient() {
     }
   }, [authLoading, isAdmin, loadAll]);
 
+  // Diagnostics must not block the security panel or slow ordinary admin navigation.
+  useEffect(() => {
+    if (authLoading || !isAdmin || loading || activeTab !== 'storage' || latencies.length) return;
+    let active = true;
+    setMeasuringLatency(true);
+    void measureDatabaseQueryLatencies().then(metrics => {
+      if (active) {
+        setLatencies(metrics);
+        setActiveRealtimeChannels(getActiveRealtimeChannelCount());
+      }
+    }).catch(() => {
+      if (active) toast.error('Không thể đo tốc độ truy vấn.');
+    }).finally(() => { if (active) setMeasuringLatency(false); });
+    return () => { active = false; };
+  }, [activeTab, authLoading, isAdmin, loading, latencies.length]);
+
   // Debounced server-side trigram search for stay history when Phase 2 is active
   useEffect(() => {
-    if (!isAdmin || migrationMissing || !usingTrigramSearch) return;
+    if (!isAdmin || migrationMissing || !usingTrigramSearch || activeTab !== 'history') return;
+    if (!historySearch.trim()) {
+      setStayHistory(initialHistory);
+      setSearchingHistory(false);
+      return;
+    }
     let active = true;
     const timer = setTimeout(async () => {
       setSearchingHistory(true);
@@ -403,7 +425,7 @@ export default function DbHealthClient() {
       active = false;
       clearTimeout(timer);
     };
-  }, [historySearch, isAdmin, migrationMissing, usingTrigramSearch]);
+  }, [activeTab, initialHistory, historySearch, isAdmin, migrationMissing, usingTrigramSearch]);
 
   const handleCopyPath = async (filePath: string) => {
     try {
@@ -1509,7 +1531,7 @@ export default function DbHealthClient() {
                 </StatusTag>
                 <button
                   type="button"
-                  disabled={measuringLatency}
+                  disabled={loading || measuringLatency}
                   onClick={() => void handleMeasureLatency()}
                   className="px-3 py-1.5 rounded-xl bg-act hover:bg-page border border-bdr2 text-xs font-bold text-tx inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                 >

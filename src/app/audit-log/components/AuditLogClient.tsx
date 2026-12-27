@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { subscribeTableChanges } from '@/lib/realtimeHub';
-import { exportToExcel } from '@/lib/exportExcel';
+import { exportToExcel } from '@/lib/lazyExcel';
 import { getVNDateString } from '@/lib/vnDate';
 import { toast } from 'sonner';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
@@ -595,14 +595,14 @@ export default function AuditLogClient() {
     }
   }, [refetchLogs]);
 
-  const handleExportLogs = () => {
+  const handleExportLogs = async () => {
     const exportSource = filteredEntries.filter(e => !(hideTechnical && getActionMeta(e.action).isTechnical));
     if (exportSource.length === 0) {
       toast.warning('Không có bản ghi nào để xuất Excel.');
       return;
     }
     const rows = buildStructuredExportRows(exportSource, resolveActor);
-    exportToExcel(rows, `NhatKyHeThong_${getVNDateString()}.xlsx`, 'Nhật ký');
+    if (!(await exportToExcel(rows, `NhatKyHeThong_${getVNDateString()}.xlsx`, 'Nhật ký'))) return;
     toast.success(`Đã xuất ${rows.length.toLocaleString('vi-VN')} bản ghi (đã bóc tách cột).`);
   };
 

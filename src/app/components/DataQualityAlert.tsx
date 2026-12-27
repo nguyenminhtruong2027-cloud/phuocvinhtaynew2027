@@ -29,7 +29,7 @@ import {
   RoomCapacityMap,
 } from '@/lib/facilityCapacity';
 import { normalizeBedLabel, reconcileBedsWithWorkers } from '@/lib/bedSync';
-import { exportMultiSheetExcel } from '@/lib/exportExcel';
+import { exportMultiSheetExcel } from '@/lib/lazyExcel';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 
 interface GenderConflictRoom {
@@ -314,7 +314,7 @@ export default function DataQualityAlert({
     }
   };
 
-  const handleExportAlerts = () => {
+  const handleExportAlerts = async () => {
     const tamTruRows = metrics.unregisteredList.map((item, idx) => ({
       'STT': idx + 1,
       'Họ và tên': item.worker.hoVaTen || '—',
@@ -353,7 +353,7 @@ export default function DataQualityAlert({
 
     const scopeLabel = selectedKtx !== 'all' ? selectedKtx.replace(/\s+/g, '_') : 'TatCa_KTX';
     const today = getVNDateString();
-    const ok = exportMultiSheetExcel(
+    const ok = await exportMultiSheetExcel(
       [
         {
           name: 'Chưa ĐK Tạm Trú',

@@ -436,7 +436,7 @@ export default function Ktx3DTestClient() {
   // Sync sceneTheme live with app's active Midnight / Light / Executive mode
   useEffect(() => {
     const mapAppToScene = (t: ThemeMode): SceneTheme =>
-      t === 'executive' ? 'executive' : t === 'light' ? 'light' : 'dark';
+      t === 'executive' ? 'executive' : t === 'midnight' ? 'dark' : 'light';
     setSceneTheme(mapAppToScene(getCurrentTheme()));
     return subscribeThemeChange((nextTheme) => {
       setSceneTheme(mapAppToScene(nextTheme));

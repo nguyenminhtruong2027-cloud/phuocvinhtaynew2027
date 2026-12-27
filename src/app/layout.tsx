@@ -4,6 +4,7 @@ import { Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
 import ResponsiveToaster from '@/components/ResponsiveToaster';
 import '../styles/tailwind.css';
 import '@/styles/index.css';
+import '@/styles/workspace.css';
 import { AuthProvider } from '@/context/AuthContext';
 import { AuditProvider } from '@/context/AuditContext';
 import { WorkerProvider } from '@/context/WorkerContext';
@@ -53,10 +54,34 @@ export const metadata: Metadata = {
   },
 };
 
-export const dynamic = 'force-dynamic';
+// Only the shell is prerendered. Authenticated data loads in client providers.
 
 // Áp data-theme trước khi render để không bị nháy sai màu (no-flash).
-const THEME_NO_FLASH_SCRIPT = `(function(){try{var raw=localStorage.getItem('ktx-theme');if(raw==='paper')raw='executive';var t=(raw==='light'||raw==='midnight'||raw==='executive')?raw:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'midnight');if(raw&&raw!==t||localStorage.getItem('ktx-theme')==='paper'){localStorage.setItem('ktx-theme',t);}document.documentElement.setAttribute('data-theme',t);var mc={midnight:'#090E1B',light:'#F5F7FB',executive:'#0E1F1C'}[t]||'#090E1B';var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',mc);}catch(e){document.documentElement.setAttribute('data-theme','midnight');}})();`;
+const THEME_NO_FLASH_SCRIPT = `(function(){
+  var root=document.documentElement;
+  try {
+    var raw=localStorage.getItem('ktx-theme');
+    var colors={executive:'#0E1F1C',light:'#F5F7FB',midnight:'#090E1B',minimal:'#f8f9fa'};
+    var media=window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.follow=String(raw==='auto');
+    function paint(theme){
+      root.dataset.theme=theme;
+      var meta=document.querySelector('meta[name="theme-color"]');
+      if(meta)meta.content=colors[theme];
+    }
+    function follow(){
+      if(root.dataset.follow!=='true')return;
+      paint(media.matches?'midnight':'executive');
+      window.dispatchEvent(new CustomEvent('ktx:theme-changed',{detail:{theme:root.dataset.theme}}));
+    }
+    if(raw==='auto')follow();
+    else paint(Object.prototype.hasOwnProperty.call(colors,raw)?raw:'executive');
+    ['density','scale','layout'].forEach(function(k){
+      root.dataset[k]=localStorage.getItem('ktx-ui-'+k)||'standard';
+    });
+    media.addEventListener('change',follow);
+  }catch(e){if(!root.dataset.theme)root.dataset.theme='executive';}
+})();`;
 
 export default function RootLayout({
   children,

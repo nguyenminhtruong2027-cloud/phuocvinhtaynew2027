@@ -178,7 +178,7 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
       </span>
 
       {!collapsed && (
-        <span className="relative z-10 flex-1 leading-snug truncate">
+        <span className="relative z-10 flex-1 min-w-0 leading-snug whitespace-normal">
           {item.label}
         </span>
       )}
@@ -219,6 +219,9 @@ const SidebarNavLink = React.memo(function SidebarNavLink({
 
 export default function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try { setCollapsed(localStorage.getItem('ktx-ui-menu') === 'compact'); } catch {}
+  }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [mobileKtxOpen, setMobileKtxOpen] = useState(false);
   const [mobileDockOpen, setMobileDockOpen] = useState(false);
@@ -452,13 +455,16 @@ export default function Sidebar() {
                   <RefreshCw size={15} className={refreshing ? 'animate-spin text-pri2' : ''} />
                 </button>
               )}
-              <ThemeSwitcher compact placement="up" align="left" />
+              <ThemeSwitcher compact={collapsed} />
               <PWAInstallButton compact />
             </div>
 
             <button
               type="button"
-              onClick={() => setCollapsed(!collapsed)}
+              onClick={() => {
+                setCollapsed(!collapsed);
+                try { localStorage.setItem('ktx-ui-menu', collapsed ? 'standard' : 'compact'); } catch {}
+              }}
               title={collapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
               aria-label={collapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
               className="p-2 rounded-xl text-mu hover:text-tx hover:bg-act border border-transparent hover:border-bdr2 transition-colors cursor-pointer"
@@ -880,6 +886,7 @@ export default function Sidebar() {
                     <span className="text-[11px] text-lnk font-semibold tracking-wider truncate block">{brandSubtitle}</span>
                   </div>
                 </div>
+                <ThemeSwitcher compact />
                 <button
                   type="button"
                   onClick={() => setMobileOpen(false)}
@@ -940,10 +947,6 @@ export default function Sidebar() {
                       )}
                     </button>
                   )}
-                  <div className="p-2.5 rounded-xl bg-surf/60 border border-bdr space-y-2">
-                    <span className="block text-xs font-semibold text-nav px-0.5">Giao diện hiển thị</span>
-                    <ThemeSwitcher variant="segmented" />
-                  </div>
                   <PWAInstallButton />
                   {!isTechnician && (
                     <button

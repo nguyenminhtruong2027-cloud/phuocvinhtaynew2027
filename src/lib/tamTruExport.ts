@@ -4,7 +4,7 @@ import {
   exportFormattedSheetToExcel,
   type ExcelFormalDocumentOptions,
   type ExcelSignatureSlot,
-} from '@/lib/exportExcel';
+} from '@/lib/lazyExcel';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import {
@@ -371,13 +371,13 @@ export function buildFullTamTruExportRows(
  * - template = 'ct01': Full CT01 / Local Police submission sheet
  * - template = 'asm': ASM / Cổng DVC Cư trú import-ready sheet (with complete CCCD & residence fields)
  */
-export function exportTamTruDeclaration(
+export async function exportTamTruDeclaration(
   workers: Worker[],
   scope: TamTruExportScope,
   ktxFilter?: string,
   template: TamTruExportTemplate = 'ct01',
   docMeta?: TamTruDocumentMeta
-): TamTruExportResult {
+): Promise<TamTruExportResult> {
   const todayVN = getVNDateString();
   const overdueLimit = loadOperationalPolicy().tamTruOverdueDays;
   const list = filterWorkersForTamTru(workers, scope, ktxFilter, overdueLimit);
@@ -451,15 +451,15 @@ export function exportTamTruDeclaration(
       };
     });
     const ok = formalOptions
-      ? exportFormattedSheetToExcel(asmRows, fileName, 'ASM_LuuTru', formalOptions)
-      : exportToExcel(asmRows, fileName, 'ASM_LuuTru');
+      ? await exportFormattedSheetToExcel(asmRows, fileName, 'ASM_LuuTru', formalOptions)
+      : await exportToExcel(asmRows, fileName, 'ASM_LuuTru');
     return { ok, count: list.length, fileName };
   }
 
   const ct01Rows = buildFullTamTruExportRows(list);
 
   const ok = formalOptions
-    ? exportFormattedSheetToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01', formalOptions)
-    : exportToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01');
+    ? await exportFormattedSheetToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01', formalOptions)
+    : await exportToExcel(ct01Rows, fileName, 'KhaiBaoTamTru_CT01');
   return { ok, count: list.length, fileName };
 }
