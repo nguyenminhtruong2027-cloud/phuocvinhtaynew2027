@@ -8,7 +8,7 @@ import {
   ClipboardCheck, UserCog, RefreshCw, Building2, QrCode, Menu, X, BedDouble, ShieldCheck, Search, ArrowRightLeft,
   Pin, Clock, User, Trash2, Check, Inbox,
 } from 'lucide-react';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth,getRoleDisplayLabel } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useOperations } from '@/context/OperationsContext';
 import { useWorkspace } from '@/context/WorkspaceContext';
@@ -227,7 +227,7 @@ export default function Sidebar() {
   const [mobileDockOpen, setMobileDockOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
-  const { currentUser, isAdmin, isTechnician, signOut } = useAuth();
+  const { currentUser, isAdmin, canManageAccounts, isTechnician, signOut } = useAuth();
   const { workers: allWorkers, workerCount, refreshWorkers, refreshing } = useWorkers();
   const {
     reviewDepartureCount: departedCount,
@@ -346,7 +346,7 @@ export default function Sidebar() {
 
   const visibleNavItems = NAV_ITEMS.filter(item => {
     if (isTechnician) return TECHNICIAN_NAV_IDS.has(item.id);
-    return !item.adminOnly || isAdmin;
+    return !item.adminOnly || canManageAccounts;
   });
   const groupedNavSections = NAV_GROUPS.map(g => ({
     ...g,
@@ -362,14 +362,7 @@ export default function Sidebar() {
   if (!currentUser) return null;
 
   const displayName = currentUser.name || currentUser.email || 'Người dùng';
-  const roleLabel =
-    currentUser.role === 'super_admin'
-      ? 'Quản trị tối cao'
-      : currentUser.role === 'admin'
-      ? 'Quản trị viên'
-      : currentUser.role === 'technician'
-      ? 'Kỹ thuật viên'
-      : 'Chuyên viên';
+  const roleLabel=getRoleDisplayLabel(currentUser.role);
   const avatarColor =
     currentUser.role === 'super_admin'
       ? 'bg-gradient-to-tr from-amber-500 via-orange-500 to-rose-600'

@@ -32,9 +32,14 @@ const DbHealthClient = dynamic(
   }
 );
 
+import {useAuth} from '@/context/AuthContext';
+
+const ScopedLog=dynamic(()=>import('./ScopedLog'),{ssr:false});
+
 type AdminTab = 'accounts' | 'audit' | 'db-health';
 
 export default function AdminHubClient() {
+  const {canManageAccounts:isAdmin,isSuperAdmin}=useAuth();
   const searchParams = useSearchParams();
 
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
@@ -47,6 +52,8 @@ export default function AdminHubClient() {
     const t = searchParams?.get('tab');
     if (t === 'audit' || t === 'db-health' || t === 'accounts') {
       setActiveTab(t);
+    } else {
+      setActiveTab('accounts');
     }
   }, [searchParams]);
 
@@ -68,9 +75,9 @@ export default function AdminHubClient() {
         <div className="max-w-screen-2xl mx-auto flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surf border border-bdr overflow-x-auto max-w-full scrollbar-thin">
             {[
-              { id: 'accounts' as AdminTab, label: 'Tài khoản', icon: UserCog },
+              { id: 'accounts' as AdminTab, label: 'Tài khoản & phân quyền', icon: UserCog },
               { id: 'audit' as AdminTab, label: 'Nhật ký', icon: ClipboardList },
-              { id: 'db-health' as AdminTab, label: 'CSDL & Sao lưu', icon: Database },
+              ...(isSuperAdmin?[{ id: 'db-health' as AdminTab, label: 'CSDL & Sao lưu', icon: Database }]:[]),
             ].map(tab => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -94,11 +101,11 @@ export default function AdminHubClient() {
 
       {activeTab === 'accounts' && (
         <div className="px-3 sm:px-6 py-4 sm:py-5 max-w-6xl mx-auto w-full">
-          <UserManagementClient />
+          <UserManagementClient initialTrial={searchParams?.get("tab") === "v5"} />
         </div>
       )}
-      {activeTab === 'audit' && <AuditLogClient />}
-      {activeTab === 'db-health' && <DbHealthClient />}
+      {activeTab === 'audit' && isAdmin && (isSuperAdmin?<AuditLogClient />:<ScopedLog />)}
+      {activeTab === 'db-health' && isSuperAdmin && <DbHealthClient />}
     </div>
   );
 }

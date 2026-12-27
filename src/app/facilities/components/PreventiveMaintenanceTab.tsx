@@ -37,7 +37,7 @@ import {
 } from '@/lib/preventiveMaintenance';
 
 export default function PreventiveMaintenanceTab() {
-  const { currentUser, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock } = useAuth();
+  const { currentUser, isAdmin, canOperateMaintenance, canAccessMaintenanceBlock } = useAuth();
   const { addLog } = useAudit();
   const { selectedKtxScope } = useOperations();
   const { zones: ktxZones } = useKtxZones();
@@ -111,13 +111,12 @@ export default function PreventiveMaintenanceTab() {
         if (!hubVisible(t.ktx)) return false;
         if (selectedKtxScope !== 'all' && t.ktx && t.ktx !== selectedKtxScope) return false;
         if (!isAdmin && t.day && t.day !== 'Toàn khu') {
-          if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
-          return canWriteBlock(t.day, t.ktx);
+          return canOperateMaintenance && canAccessMaintenanceBlock(t.day, t.ktx);
         }
         return true;
       })
       .sort((a, b) => (a.next_due_date || '').localeCompare(b.next_due_date || ''));
-  }, [hubVisible, tasks, selectedKtxScope, isAdmin, isTechnician, canAccessMaintenanceBlock, canWriteBlock]);
+  }, [hubVisible, tasks, selectedKtxScope, isAdmin, canOperateMaintenance, canAccessMaintenanceBlock]);
 
   const summary = useMemo(() => {
     let overdue = 0;

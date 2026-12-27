@@ -2,10 +2,11 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { useAuth, UserRole } from '@/context/AuthContext';
+import { useAuth, UserRole, getRoleDisplayLabel } from '@/context/AuthContext';
+import { manages, scopeContains, positions, titles, type Position } from '@/lib/ktxV5';
 import { useAudit } from '@/context/AuditContext';
 import { createClient, getSupabaseConfig } from '@/lib/supabase/client';
-import { UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, AlertCircle, CheckCircle, Building2, Search, Database, Check, Copy, KeyRound, UserCog, Wrench, HardDriveDownload, FileSpreadsheet, FileJson, RotateCcw, UtensilsCrossed, ChevronDown, ChevronUp } from 'lucide-react';
+import { Columns2, UserPlus, Pencil, Trash2, Shield, ShieldCheck, Crown, Lock, RefreshCw, AlertCircle, CheckCircle, Building2, Search, Database, Check, Copy, KeyRound, UserCog, Wrench, HardDriveDownload, FileSpreadsheet, FileJson, RotateCcw, UtensilsCrossed, ChevronDown, ChevronUp } from 'lucide-react';
 import { useKtxStructure, KtxBlockGroup } from '@/lib/ktxStructure';
 import { fetchFacilitiesList } from '@/lib/facilityCapacity';
 import { naturalSortCompare } from '@/data/workers';
@@ -18,7 +19,7 @@ import {
   splitAssignedBlockEntry,
 } from '@/lib/blockScope';
 import { CraftIconBadge } from '@/components/ui/CraftIcon';
-import { SlidingTabs } from '@/components/ui/MotionPrimitives';
+import styles from './AccountLayout.module.css';
 import { StatusTag } from '@/components/ui/StatusTag';
 import {
   BACKUP_TABLES_COUNT,
@@ -41,6 +42,7 @@ import dynamic from 'next/dynamic';
 const BackupRestoreModal = dynamic(() => import('./BackupRestoreModal'), { ssr: false });
 
 interface ProfileRecord {
+  locked?:boolean;
   id: string;
   email: string;
   full_name: string;
@@ -89,33 +91,88 @@ function Toast({ message, type, onClose }: { message: string; type: 'success' | 
   );
 }
 
-function getLocalProfiles(): ProfileRecord[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem('ktx_local_profiles');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map((p: any) => ({ ...p, assigned_blocks: p.assigned_blocks ?? [] }));
-      }
-    }
-  } catch {}
-  return [];
+function saveLocalProfiles(_profiles:ProfileRecord[]){window.dispatchEvent(new Event('ktx_profiles_updated'))}
+const v5Ready=process.env.NEXT_PUBLIC_KTX_RBAC_V5==='enabled';
+const OperationsV5 = dynamic(() => import('./OperationsV5'), { ssr: false });
+const roleLabels: Record<Position, string> = {
+  super_admin: 'Quản trị tối cao', admin: 'Admin cấp 1', coordinator: 'Admin cấp 2',
+  staff: 'Chuyên viên', medical: 'Y tế',
+};
+const pendingRole = (role: Position) => !v5Ready && (role === 'coordinator' || role === 'medical');
+
+function AccountRole({profile}: {profile: ProfileRecord}) {
+  const {role, permissions} = profile;
+  const custom = countCustomOverrides(role, permissions);
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <StatusTag
+        tone={role === 'super_admin' ? 'amber' : role === 'admin' ? 'rose' : role === 'coordinator' ? 'teal' : 'blue'}
+        icon={role === 'super_admin' ? Crown : role === 'admin' ? ShieldCheck : role === 'technician' ? Wrench : Shield}
+        className="!whitespace-normal"
+      >
+        {getRoleDisplayLabel(role)}
+      </StatusTag>
+      {custom > 0 && <span className="text-[11px] text-pri2">{custom} quyền tùy chỉnh</span>}
+      {profile.locked && <span className="text-[11px] text-dgr">Đã khóa đăng nhập</span>}
+    </div>
+  );
 }
 
-function saveLocalProfiles(profs: ProfileRecord[]) {
-  if (typeof window === 'undefined') return;
-  try {
-    const serialized = JSON.stringify(profs);
-    if (localStorage.getItem('ktx_local_profiles') === serialized) return;
-    localStorage.setItem('ktx_local_profiles', serialized);
-    window.dispatchEvent(new Event('ktx_profiles_updated'));
-  } catch {}
+function RoleSummary({role}: {role: Position}) {
+  const defaults = resolveEffectiveCapabilities(role);
+  const granted = CAPABILITY_DEFINITIONS.filter(cap => defaults[cap.key]);
+  return (
+    <div className="border-b border-bdr px-4 py-3 bg-act/40 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <strong className="text-tx">{titles[role]}</strong>
+        {pendingRole(role) && <span className="text-wn">Chờ kích hoạt Supabase V5</span>}
+      </div>
+      {role === 'medical' ? <p className="mt-1 text-mu">Sổ y tế và vật tư trong khu được giao.</p> :
+        <details key={role} className="mt-1 text-mu">
+          <summary className="cursor-pointer w-fit">Quyền mặc định · {granted.length}/{CAPABILITY_DEFINITIONS.length} nhóm nghiệp vụ</summary>
+          <ul className="grid gap-2 mt-3 sm:grid-cols-2 lg:grid-cols-3">
+            {granted.map(cap => <li key={cap.key} title={cap.description} className="flex items-center gap-2 text-tx">
+              <Check size={14} className="text-ok shrink-0" />{cap.label}
+            </li>)}
+          </ul>
+        </details>}
+    </div>
+  );
 }
 
-export default function UserManagementClient() {
+function PermissionComparison({profiles}: {profiles: ProfileRecord[]}) {
+  const accounts = profiles.map(p => ({...p, rights: resolveEffectiveCapabilities(p.role, sanitizePermissionsMap(p.permissions))}));
+  if (!accounts.length) return <p className="py-10 text-center text-sm text-mu">Không có tài khoản phù hợp để so sánh.</p>;
+  return (
+    <section aria-label="So sánh quyền" className="text-xs">
+      <p className="px-4 py-3 text-mu">Quyền ứng dụng sau tùy chỉnh · {accounts.length} tài khoản. Phạm vi khu, dãy và quyền trên máy chủ vẫn áp dụng.</p>
+      <div className="overflow-auto max-h-[60vh]">
+        <table className="w-full text-left">
+          <thead className="sticky top-0 z-10 bg-surf">
+            <tr><th className="sticky left-0 z-10 bg-surf p-3 min-w-32">Nhóm quyền</th>
+              {accounts.map(p => <th key={p.id} className="p-3 min-w-44 max-w-64 align-top break-words">
+                {p.full_name || p.email}
+                <p className="text-pri2 mt-1">{getRoleDisplayLabel(p.role)}</p>
+                <p className="text-mu font-normal mt-1">{p.assigned_blocks?.join(', ') || 'Theo chức danh'}</p>
+              </th>)}
+            </tr>
+          </thead>
+          <tbody>{CAPABILITY_DEFINITIONS.map(cap => <tr key={cap.key} className="border-t border-bdr">
+            <th scope="row" title={cap.description} className="sticky left-0 bg-surf p-3 font-medium">{cap.label}</th>
+            {accounts.map(p => <td key={p.id} className={p.rights[cap.key] ? 'p-3 text-ok font-semibold' : 'p-3 text-mu'}>
+              {p.rights[cap.key] ? 'Có' : 'Không'}
+            </td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+export default function UserManagementClient({initialTrial = false}: {initialTrial?: boolean}) {
   const {
-    isAdmin,
+    canManageAccounts:isAdmin,
+    effectiveCapabilities,
     isSuperAdmin,
     canManageAdmins,
     canRunMigrations,
@@ -214,7 +271,7 @@ export default function UserManagementClient() {
     return set;
   }, [permissionKtxGroups]);
 
-  const [profiles, setProfiles] = useState<ProfileRecord[]>(() => getLocalProfiles());
+  const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [showModal, setShowModal] = useState(false);
@@ -225,7 +282,9 @@ export default function UserManagementClient() {
   const [resetError, setResetError] = useState('');
   const [form, setForm] = useState<UserFormData>(emptyForm);
   const [formError, setFormError] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'super_admin' | 'admin' | 'staff' | 'technician'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | Position>('all');
+  const [trial, setTrial] = useState<Position | null>(initialTrial ? 'coordinator' : null);
+  const [comparing, setComparing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [checkingMigrations, setCheckingMigrations] = useState(false);
@@ -371,6 +430,13 @@ export default function UserManagementClient() {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
+      if(v5Ready){
+        const {data,error}=await supabase.rpc('ktx_v5_accounts');
+        if(request!==profileRequest.current)return;
+        if(error||!Array.isArray(data)){setProfiles([]);throw Error('scope')}
+        setProfiles(data);
+        return;
+      }
       // Fetch independent data together. Never replace newer results with an older response.
       const permissions = Promise.resolve(supabase.from('profiles').select('id, permissions'))
         .catch(() => null);
@@ -491,7 +557,7 @@ export default function UserManagementClient() {
         <div className="space-y-1 max-w-md">
           <h2 className="text-lg font-bold text-foreground">Khu vực dành cho Quản trị viên</h2>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            Bạn đang đăng nhập với tài khoản <strong>{currentUser?.name || currentUser?.email || 'Chuyên viên'}</strong>. Chỉ Quản trị tối cao (Super Admin) hoặc Quản trị viên (Admin) mới có quyền truy cập trang phân quyền tài khoản.
+            Bạn đang đăng nhập với tài khoản <strong>{currentUser?.name || currentUser?.email || 'Chuyên viên'}</strong>. Bạn cần quyền quản lý tài khoản để truy cập mục này.
           </p>
         </div>
         <div className="flex items-center gap-3 pt-2 flex-wrap justify-center">
@@ -518,6 +584,18 @@ export default function UserManagementClient() {
     );
   }
 
+  async function toggleAccess(profile:ProfileRecord){
+    if(!v5Ready||!getAccountPermissions(profile.role,profile.id).canEdit||profile.id===currentUser?.id||submitting)return;
+    const action=profile.locked?'Mở khóa':'Khóa đăng nhập';
+    if(!window.confirm(action+' cho '+profile.full_name+'? Phiên đã cấp có thể còn hiệu lực đến khi hết hạn.'))return;
+    setSubmitting(true);
+    try{
+      const {error,data}=await supabase.functions.invoke('create-user',{body:{lock_id:profile.id,locked:!profile.locked}});
+      if(error||!data?.success)throw Error();
+      addLog(currentUser?.email||'system','UPDATE',action+' · '+profile.id);
+      await loadProfiles();
+    }catch{showToast('Không thể cập nhật khóa đăng nhập.','error')}finally{setSubmitting(false)}
+  }
   const filteredProfiles = profiles.filter(p => {
     if (activeTab !== 'all' && p.role !== activeTab) return false;
     if (searchQuery.trim()) {
@@ -599,7 +677,7 @@ export default function UserManagementClient() {
 
   const applyRolePreset = (presetId: string) => {
     const preset = ROLE_PRESET_TEMPLATES.find(t => t.id === presetId);
-    if (!preset) return;
+    if (!preset || (!v5Ready && ['medical','coordinator'].includes(preset.recommendedBaseRole))) return;
     setForm(f => ({
       ...f,
       role: canManageAdmins || preset.recommendedBaseRole !== 'admin' ? preset.recommendedBaseRole : f.role,
@@ -672,9 +750,13 @@ export default function UserManagementClient() {
     // Client-side RBAC guard before hitting database
     const requestedRole: UserRole = editTarget
       ? (getAccountPermissions(editTarget.role, editTarget.id).canChangeRole ? form.role : editTarget.role)
-      : (canManageAdmins ? form.role : (form.role === 'technician' ? 'technician' : 'staff'));
+      : form.role;
 
-    if (!canManageAdmins && requestedRole !== 'staff' && requestedRole !== 'technician') {
+    if(!currentUser||requestedRole==='technician'||currentUser.role==='technician'||(!manages(currentUser.role,requestedRole)&&!(isSuperAdmin&&editTarget?.id===currentUser.id&&requestedRole==='super_admin'))){
+      setFormError('Không được quản lý tài khoản ngang cấp hoặc cấp cao hơn.');return;
+    }
+    if(!v5Ready&&['medical','coordinator'].includes(requestedRole)){setFormError('Cần kích hoạt Supabase V5.');return}
+    if (!canManageAdmins && ['admin','super_admin'].includes(requestedRole)) {
       setFormError('Chỉ Quản trị tối cao (Super Admin) mới có quyền tạo hoặc gán tài khoản Admin.');
       return;
     }
@@ -691,15 +773,21 @@ export default function UserManagementClient() {
     }
 
     const effectiveBlocks =
-      requestedRole === 'staff' || requestedRole === 'technician' ? form.assigned_blocks : [];
+      requestedRole!=='super_admin'&&(v5Ready||requestedRole!=='admin') ? form.assigned_blocks : [];
     const effectivePermissions: UserPermissionsMap =
-      requestedRole === 'super_admin' ? {} : sanitizePermissionsMap(form.permissions);
+      ['super_admin','medical'].includes(requestedRole) ? {} : sanitizePermissionsMap(form.permissions);
 
+    if(v5Ready&&requestedRole!=='super_admin'&&(!effectiveBlocks.length||(!isSuperAdmin&&!scopeContains(currentUser.assignedBlocks,effectiveBlocks)))){setFormError('Chọn khu và dãy nằm trong phạm vi phụ trách.');return}
+    if(!isSuperAdmin&&CAPABILITY_DEFINITIONS.some(({key})=>effectivePermissions[key]===true&&!effectiveCapabilities[key])){setFormError('Không được cấp quyền vượt quá quyền của mình.');return}
     setSubmitting(true);
     setFormError('');
 
     try {
       if (editTarget) {
+        if(v5Ready&&requestedRole!=='super_admin'){
+          const {error}=await supabase.rpc('ktx_v5_edit_account',{target:editTarget.id,new_role:requestedRole,blocks:effectiveBlocks,display_name:form.full_name.trim(),caps:effectivePermissions});
+          if(error){setFormError('Không thể cập nhật. Kiểm tra cấp quản trị và phạm vi.');return}
+        }else{
         let updateRes = await supabase
           .from('profiles')
           .update({
@@ -725,12 +813,13 @@ export default function UserManagementClient() {
 
         if (updateErr) {
           const hint = updateErr.message.includes('profiles_role_check')
-            ? ' (Vui lòng chạy SQL khởi tạo quyền Kỹ thuật viên trong trang Kỹ Thuật & Bảo Trì trước)'
+            ? ' (Kiểm tra phiên bản phân quyền Supabase)'
             : '';
           setFormError(`Không thể cập nhật trên Supabase: ${updateErr.message}${hint}`);
           return;
         }
 
+        }
         const updatedList = profiles.map(p =>
           p.id === editTarget.id
             ? {
@@ -739,7 +828,6 @@ export default function UserManagementClient() {
                 role: requestedRole,
                 assigned_blocks: effectiveBlocks,
                 permissions: effectivePermissions,
-                ...(form.password.trim() ? { password: form.password.trim() } : {}),
               }
             : p
         );
@@ -781,6 +869,7 @@ export default function UserManagementClient() {
                   password: form.password,
                   full_name: form.full_name.trim(),
                   role: roleToSend,
+                  permissions:effectivePermissions,
                   assigned_blocks: effectiveBlocks,
                 }),
               });
@@ -791,42 +880,8 @@ export default function UserManagementClient() {
             const { res: response, data: result } = await callCreateUserEdge(requestedRole);
             if (response.ok && !result.error) {
               createdUserId = result.user?.id || null;
-            } else if (
-              requestedRole === 'technician' &&
-              typeof result?.error === 'string' &&
-              /admin.*staff/i.test(result.error)
-            ) {
-              // Legacy deployed create-user Edge Function only allows 'admin' | 'staff'.
-              // Automatically create Auth user via 'staff', then switch profile role to 'technician'.
-              const fallback = await callCreateUserEdge('staff');
-              if (fallback.res.ok && !fallback.data?.error && fallback.data?.user?.id) {
-                createdUserId = fallback.data.user.id;
-                const { error: promoteTechErr } = await supabase
-                  .from('profiles')
-                  .update({
-                    full_name: form.full_name.trim(),
-                    role: 'technician',
-                    assigned_blocks: effectiveBlocks,
-                  })
-                  .eq('id', createdUserId);
-
-                if (promoteTechErr) {
-                  await loadProfiles();
-                  const hint = promoteTechErr.message.includes('profiles_role_check')
-                    ? ' Vui lòng chạy file SQL migration 20261129000000_technician_rbac_and_maintenance_tickets.sql trên Supabase SQL Editor rồi bấm Sửa tài khoản để chuyển sang Kỹ thuật viên.'
-                    : '';
-                  edgeError = `Đã tạo tài khoản đăng nhập nhưng chưa chuyển được sang vai trò Kỹ thuật viên (${promoteTechErr.message}).${hint}`;
-                }
-              } else if (fallback.data?.error) {
-                edgeError = fallback.data.error;
-              } else {
-                edgeError = `Lỗi Edge Function (${fallback.res.status}).`;
-              }
             } else if (result?.error) {
-              const hint = String(result.error).includes('profiles_role_check')
-                ? ' (Vui lòng chạy SQL khởi tạo phân quyền Kỹ thuật viên trong Supabase SQL Editor trước)'
-                : '';
-              edgeError = `${result.error}${hint}`;
+              edgeError=String(result.error);
             } else if (!response.ok) {
               edgeError = `Lỗi Edge Function (${response.status}).`;
             }
@@ -835,6 +890,7 @@ export default function UserManagementClient() {
           // Offline or Edge Function unreachable — fall back to profile record below
         }
 
+        if (!createdUserId&&!edgeError)edgeError='Không xác nhận được tài khoản mới. Vui lòng làm mới danh sách.';
         if (edgeError) {
           setFormError(edgeError);
           return;
@@ -847,11 +903,10 @@ export default function UserManagementClient() {
           role: requestedRole,
           assigned_blocks: effectiveBlocks,
           permissions: effectivePermissions,
-          password: form.password.trim(),
           created_at: new Date().toISOString(),
         };
 
-        if (createdUserId && Object.keys(effectivePermissions).length > 0) {
+        if (!v5Ready && createdUserId && Object.keys(effectivePermissions).length > 0) {
           // Persist granular permissions onto newly created auth profile (safe if column exists)
           const { error: permErr } = await supabase
             .from('profiles')
@@ -860,30 +915,7 @@ export default function UserManagementClient() {
           if (permErr && !isMissingColumnError(permErr)) {
             console.warn('Could not persist initial permissions:', permErr.message);
           }
-        } else if (!createdUserId) {
-          let insertRes = await supabase.from('profiles').insert({
-            id: newRecord.id,
-            email: newRecord.email,
-            full_name: newRecord.full_name,
-            role: newRecord.role,
-            assigned_blocks: newRecord.assigned_blocks,
-            permissions: effectivePermissions,
-          });
-          if (insertRes.error && isMissingColumnError(insertRes.error)) {
-            insertRes = await supabase.from('profiles').insert({
-              id: newRecord.id,
-              email: newRecord.email,
-              full_name: newRecord.full_name,
-              role: newRecord.role,
-              assigned_blocks: newRecord.assigned_blocks,
-            });
-          }
-          if (insertRes.error) {
-            setFormError(`Không thể lưu tài khoản: ${insertRes.error.message}`);
-            return;
-          }
         }
-
         const nextProfiles = [newRecord, ...profiles];
         setProfiles(nextProfiles);
         saveLocalProfiles(nextProfiles);
@@ -992,19 +1024,7 @@ export default function UserManagementClient() {
     try {
       let { data: { session } } = await supabase.auth.getSession();
       if (!session || session.access_token === 'mock-access-token-ktx') {
-        const nextProfiles = profiles.map(p =>
-          p.id === resetTarget.id ? { ...p, password: resetPassword } : p
-        );
-        setProfiles(nextProfiles);
-        saveLocalProfiles(nextProfiles);
-        addLog(
-          currentUser?.email || 'system',
-          'USER_PASSWORD_RESET',
-          `Đặt lại mật khẩu cục bộ cho tài khoản ${resetTarget.email} (${resetTarget.full_name})`
-        );
-        showToast(`Đã đặt lại mật khẩu cho ${resetTarget.full_name}.`, 'success');
-        setResetTarget(null);
-        setResetPassword('');
+        setResetError('Cần phiên đăng nhập hợp lệ để đổi mật khẩu.');
         return;
       }
 
@@ -1173,19 +1193,23 @@ export default function UserManagementClient() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-bdr">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <CraftIconBadge icon={UserCog} badgeIcon={ShieldCheck} tone="blue" size="md" />
           <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-tx tracking-tight">Quản lý Tài khoản</h1>
-            <p className="text-xs sm:text-sm text-mu mt-0.5">Tạo tài khoản, gán vai trò và phân quyền phụ trách KTX + Dãy</p>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-tx tracking-tight">Tài khoản &amp; phân quyền</h1>
+            <p className="text-xs sm:text-sm text-mu mt-0.5">{profiles.length} tài khoản · Bạn là {getRoleDisplayLabel(currentUser?.role)}</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setTrial(activeTab === 'all' ? 'coordinator' : activeTab)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-act text-pri2 text-xs sm:text-sm font-semibold hover:underline">
+            <ShieldCheck size={15} />Thử quyền
+          </button>
           <button
             onClick={() => {
               loadProfiles();
@@ -1204,78 +1228,45 @@ export default function UserManagementClient() {
             className="btn-glow-primary px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <UserPlus size={15} />
-            <span>Tạo tài khoản mới</span>
+            <span>Tạo tài khoản</span>
           </button>
         </div>
       </div>
 
-      {isSuperAdmin&&<details className="rounded-xl border border-bdr bg-surf p-4">
- <summary className="cursor-pointer font-semibold">So sánh quyền ứng dụng · {filteredProfiles.length} tài khoản theo bộ lọc</summary>
- <p className="text-sm my-3">Quyền tính từ vai trò và tùy chỉnh của từng tài khoản. Phạm vi dãy và quyền cơ sở dữ liệu vẫn áp dụng riêng.</p>
- <div className="overflow-auto max-h-96"><table className="text-sm w-full text-left"><thead className="sticky top-0 bg-surf"><tr><th className="p-2">Tài khoản / phạm vi</th>{CAPABILITY_DEFINITIONS.map(c=><th key={c.key} title={c.description} className="p-2 min-w-28">{c.label}</th>)}</tr></thead>
- <tbody>{filteredProfiles.map(p=>{const rights=resolveEffectiveCapabilities(p.role,sanitizePermissionsMap(p.permissions));return <tr key={p.id} className="border-t border-bdr"><th className="sticky left-0 bg-surf p-2 min-w-48">{p.full_name||p.email}<p className="font-normal">{p.role} · {p.assigned_blocks?.join(', ')||'Theo vai trò'}</p></th>{CAPABILITY_DEFINITIONS.map(c=><td key={c.key} className={rights[c.key]?'p-2 text-ok':'p-2 text-mu'}>{rights[c.key]?'Có':'Không'}</td>)}</tr>})}</tbody></table></div>
- </details>}
- {/* Tier Authority Summary Banner */}
-      <div className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-        isSuperAdmin ? 'tint-wn border-wn/40' : 'surface-elevated'
-      }`}>
-        <div className="flex items-start gap-3">
-          <CraftIconBadge icon={isSuperAdmin ? Crown : ShieldCheck} tone={isSuperAdmin ? 'amber' : 'blue'} size="md" interactive={false} />
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-tx">
-              {isSuperAdmin
-                ? 'Cấp 1 — Quản trị tối cao (Super Admin)'
-                : 'Cấp 2 — Quản trị viên vận hành (Admin)'}
-            </p>
-            <p className="text-xs text-mu mt-0.5 leading-relaxed">
-              {isSuperAdmin
-                ? 'Toàn quyền hệ thống: tạo/sửa/xóa tài khoản Admin, Chuyên viên (Staff) và Kỹ thuật viên, thực hiện thao tác xóa dữ liệu lớn và được bảo vệ tuyệt đối.'
-                : 'Toàn quyền vận hành KTX và quản lý tài khoản Chuyên viên (Staff) & Kỹ thuật viên. Tài khoản Super Admin và các Admin khác được bảo vệ.'}
-            </p>
-          </div>
-        </div>
-        <StatusTag tone={isSuperAdmin ? 'amber' : 'blue'} size="sm" icon={isSuperAdmin ? Crown : ShieldCheck} className="shrink-0 self-start sm:self-center">
-          {isSuperAdmin ? 'Quản lý Admin + Staff + Kỹ thuật' : 'Quản lý Staff + Kỹ thuật'}
-        </StatusTag>
-      </div>
-
-      {/* Main Card */}
-      <div className="surface-elevated rounded-2xl overflow-hidden">
-        {/* Filter Tabs and Search Bar */}
-        <div className="px-4 sm:px-6 pt-3.5 pb-3 border-b border-bdr flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <SlidingTabs<'all' | 'super_admin' | 'admin' | 'staff' | 'technician'>
-            layoutId="user-mgmt-role-tabs"
-            compact
-            value={activeTab}
-            onChange={setActiveTab}
-            tabs={[
-              { id: 'all', label: 'Tất cả', count: profiles.length },
-              { id: 'super_admin', label: 'Chủ HT', count: profiles.filter(p => p.role === 'super_admin').length },
-              { id: 'admin', label: 'Admin', count: profiles.filter(p => p.role === 'admin').length },
-              { id: 'staff', label: 'Staff', count: profiles.filter(p => p.role === 'staff').length },
-              { id: 'technician', label: 'Kỹ thuật viên', count: profiles.filter(p => p.role === 'technician').length },
-            ]}
-          />
-
-          <div className="relative w-full sm:w-64">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-            <input
-              type="text"
-              placeholder="Tìm theo tên, email, dãy..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-background border border-border rounded-lg text-foreground focus:outline-none focus:ring-1 focus:ring-primary/40"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground text-xs"
-              >
-                ✕
+      {trial && <OperationsV5 initialRole={trial} onClose={() => {
+        setTrial(null);
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('tab') === 'v5') {
+          url.searchParams.set('tab','accounts');
+          window.history.replaceState(null, '', url.toString());
+        }
+      }} />}
+      <div className={styles.accounts + " surface-elevated rounded-2xl overflow-hidden"}>
+        <div className="flex flex-wrap items-center justify-between gap-2 p-3 border-b border-bdr">
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Lọc theo chức danh">
+            {(['all', ...positions] as const).map(role => (
+              <button key={role} type="button" aria-pressed={activeTab === role}
+                onClick={() => setActiveTab(role)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors ${activeTab === role ? 'bg-pri text-white' : 'hover:bg-act text-mu'}`}>
+                {role === 'all' ? 'Tất cả' : roleLabels[role]}
+                <span className="text-[11px] tabular-nums opacity-80">{role === 'all' ? profiles.length : profiles.filter(p => p.role === role).length}</span>
               </button>
-            )}
+            ))}
+          </div>
+          <div className="flex gap-2 flex-wrap items-center grow">
+            <form role="search" autoComplete="off" onSubmit={e => e.preventDefault()} className="relative flex-1 min-w-40">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
+              <input type="search" name="account-filter" autoComplete="off" disabled={showModal || !!resetTarget} aria-label="Tìm tài khoản" placeholder="Tên, email, dãy…" value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="w-full pl-8 pr-2 py-2 text-xs bg-background border border-bdr rounded-lg text-tx focus:ring-1 focus:ring-pri" />
+            </form>
+            {isSuperAdmin && <button type="button" aria-pressed={comparing} onClick={() => setComparing(c => !c)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-bdr text-pri2 hover:bg-act">
+              <Columns2 size={14}/>{comparing ? 'Về danh sách' : 'So sánh quyền'}
+            </button>}
           </div>
         </div>
+        {activeTab !== 'all' && <RoleSummary role={activeTab} />}
 
         {/* Table & Mobile Account Cards */}
         {loading && profiles.length === 0 ? (
@@ -1283,13 +1274,15 @@ export default function UserManagementClient() {
             <RefreshCw size={24} className="animate-spin text-primary" />
             <p className="text-xs">Đang tải danh sách tài khoản...</p>
           </div>
+        ) : isSuperAdmin && comparing ? (
+          <PermissionComparison profiles={filteredProfiles} />
         ) : (
           <>
-            {/* Mobile Account Cards (< md) */}
-            <div className="md:hidden divide-y divide-border">
+            {/* Mobile Account Cards */}
+            <div className={styles.cards + " divide-y divide-border"}>
               {filteredProfiles.length === 0 ? (
                 <div className="px-4 py-12 text-center text-muted-foreground text-xs">
-                  Không có tài khoản nào.
+                  {searchQuery.trim() ? 'Không tìm thấy tài khoản khớp từ khóa.' : 'Chưa có tài khoản trong nhóm này.'}
                 </div>
               ) : (
                 filteredProfiles.map(profile => {
@@ -1298,8 +1291,8 @@ export default function UserManagementClient() {
 
                   return (
                     <div key={profile.id} className="p-3.5 space-y-2.5 bg-surf">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 max-w-full">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-sm font-bold text-foreground">
                               {profile.full_name || '—'}
@@ -1315,17 +1308,7 @@ export default function UserManagementClient() {
                           </div>
                         </div>
 
-                        <div className="shrink-0">
-                          {profile.role === 'super_admin' ? (
-                            <StatusTag tone="amber" size="sm" icon={Crown}>Super Admin</StatusTag>
-                          ) : profile.role === 'admin' ? (
-                            <StatusTag tone="rose" size="sm" icon={ShieldCheck}>Admin</StatusTag>
-                          ) : profile.role === 'technician' ? (
-                            <StatusTag tone="amber" size="sm" icon={Wrench}>Kỹ thuật viên</StatusTag>
-                          ) : (
-                            <StatusTag tone="blue" size="sm" icon={Shield}>Staff</StatusTag>
-                          )}
-                        </div>
+                        <AccountRole profile={profile} />
                       </div>
 
                       <div className="text-xs space-y-1">
@@ -1333,7 +1316,7 @@ export default function UserManagementClient() {
                         <div>
                           {profile.role === 'super_admin' ? (
                             <span className="text-xs text-wn font-medium">Toàn quyền hệ thống • Toàn bộ KTX</span>
-                          ) : profile.role === 'admin' ? (
+                          ) : profile.role === 'admin' && !v5Ready ? (
                             <span className="text-xs text-muted-foreground italic font-medium">Toàn bộ KTX (Vận hành)</span>
                           ) : profile.role === 'technician' && (!profile.assigned_blocks || profile.assigned_blocks.length === 0) ? (
                             <span className="text-xs text-ok font-medium">Toàn bộ KTX (Bảo trì & 3D)</span>
@@ -1343,7 +1326,7 @@ export default function UserManagementClient() {
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-bdr">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-bdr">
                         <span className="text-[11px] text-muted-foreground font-tabular">
                           Tạo: {profile.created_at ? new Date(profile.created_at).toLocaleDateString('vi-VN') : '—'}
                         </span>
@@ -1353,17 +1336,18 @@ export default function UserManagementClient() {
                             <Lock size={11} /> Được bảo vệ
                           </span>
                         ) : (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {perms.canEdit && (
                               <button
                                 onClick={() => openEdit(profile)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr bg-surf text-tx hover:bg-act text-xs font-medium cursor-pointer"
                               >
                                 <Pencil size={12} />
-                                <span>Sửa</span>
+                                <span>{isSelf ? "Sửa" : "Sửa & phân quyền"}</span>
                               </button>
                             )}
-                            {perms.canEdit && !isSelf && (
+                            {v5Ready&&perms.canEdit&&!isSelf&&<button className="btn-secondary text-xs px-2 py-1" disabled={submitting} onClick={()=>void toggleAccess(profile)}>{profile.locked?'Mở khóa':'Khóa đăng nhập'}</button>}
+                            {isSuperAdmin&&perms.canEdit && !isSelf && (
                               <button
                                 onClick={() => {
                                   setResetTarget(profile);
@@ -1376,7 +1360,7 @@ export default function UserManagementClient() {
                                 <span>MK</span>
                               </button>
                             )}
-                            {perms.canDelete && (
+                            {isSuperAdmin&&perms.canDelete && (
                               <button
                                 onClick={() => setDeleteTarget(profile)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-bdr text-dgr hover:bg-dgrbg text-xs font-medium cursor-pointer"
@@ -1394,24 +1378,23 @@ export default function UserManagementClient() {
               )}
             </div>
 
-            {/* Desktop Table (md+) */}
-            <div className="hidden md:block overflow-x-auto">
+            {/* Desktop Table */}
+            <div className={styles.table + " overflow-x-auto"}>
             <table className="w-full text-left text-sm">
               <thead className="bg-act text-mu text-[11px] uppercase tracking-wider font-bold border-b border-bdr2 sticky top-0 z-10">
                 <tr>
-                  <th className="px-4 py-3">Họ và tên</th>
-                  <th className="px-4 py-3">Email</th>
-                  <th className="px-4 py-3">Cấp phân quyền</th>
+                  <th className="px-4 py-3">Tài khoản</th>
+                  <th className="px-4 py-3">Chức danh</th>
                   <th className="px-4 py-3">KTX + Dãy phụ trách</th>
                   <th className="px-4 py-3">Ngày tạo</th>
-                  <th className="px-4 py-3 w-28">Thao tác</th>
+                  <th className="px-4 py-3 w-56">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {filteredProfiles.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-12 text-center text-muted-foreground text-xs">
-                      Không có tài khoản nào.
+                    <td colSpan={5} className="px-4 py-12 text-center text-muted-foreground text-xs">
+                      {searchQuery.trim() ? 'Không tìm thấy tài khoản khớp từ khóa.' : 'Chưa có tài khoản trong nhóm này.'}
                     </td>
                   </tr>
                 ) : (
@@ -1430,33 +1413,15 @@ export default function UserManagementClient() {
                               </span>
                             )}
                           </div>
-                        </td>
-                        <td className="px-4 py-3 text-muted-foreground text-xs font-mono">
-                          {profile.email}
+                          <p className="text-mu text-xs font-normal break-all mt-1">{profile.email}</p>
                         </td>
                         <td className="px-4 py-3">
-                          {profile.role === 'super_admin' ? (
-                            <StatusTag tone="amber" icon={Crown}>
-                              Chủ HT (Super Admin)
-                            </StatusTag>
-                          ) : profile.role === 'admin' ? (
-                            <StatusTag tone="rose" icon={ShieldCheck}>
-                              Admin
-                            </StatusTag>
-                          ) : profile.role === 'technician' ? (
-                            <StatusTag tone="amber" icon={Wrench}>
-                              Kỹ thuật viên
-                            </StatusTag>
-                          ) : (
-                            <StatusTag tone="blue" icon={Shield}>
-                              Staff
-                            </StatusTag>
-                          )}
+                          <AccountRole profile={profile} />
                         </td>
                         <td className="px-4 py-3">
                           {profile.role === 'super_admin' ? (
                             <span className="text-xs text-wn font-medium">Toàn quyền hệ thống • Toàn bộ KTX</span>
-                          ) : profile.role === 'admin' ? (
+                          ) : profile.role === 'admin' && !v5Ready ? (
                             <span className="text-xs text-muted-foreground italic font-medium">Toàn bộ KTX (Vận hành)</span>
                           ) : profile.role === 'technician' && (!profile.assigned_blocks || profile.assigned_blocks.length === 0) ? (
                             <span className="text-xs text-ok font-medium">Toàn bộ KTX (Bảo trì & 3D)</span>
@@ -1476,17 +1441,18 @@ export default function UserManagementClient() {
                               <Lock size={11} /> Được bảo vệ
                             </span>
                           ) : (
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
                               {perms.canEdit && (
                                 <button
                                   onClick={() => openEdit(profile)}
-                                  title="Sửa tài khoản"
-                                  className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground cursor-pointer"
+                                  title="Sửa tài khoản và phân quyền"
+                                  className="inline-flex items-center gap-1 px-2 py-1.5 text-xs whitespace-nowrap font-semibold rounded-lg text-pri2 hover:bg-act"
                                 >
-                                  <Pencil size={14} />
+                                  <Pencil size={14} />{isSelf ? "Sửa" : "Sửa & phân quyền"}
                                 </button>
                               )}
-                              {perms.canEdit && !isSelf && (
+                              {v5Ready&&perms.canEdit&&!isSelf&&<button className="btn-secondary text-xs px-2 py-1" disabled={submitting} onClick={()=>void toggleAccess(profile)}>{profile.locked?'Mở khóa':'Khóa đăng nhập'}</button>}
+                            {isSuperAdmin&&perms.canEdit && !isSelf && (
                                 <button
                                   onClick={() => {
                                     setResetTarget(profile);
@@ -1499,7 +1465,7 @@ export default function UserManagementClient() {
                                   <KeyRound size={14} />
                                 </button>
                               )}
-                              {perms.canDelete && (
+                              {isSuperAdmin&&perms.canDelete && (
                                 <button
                                   onClick={() => setDeleteTarget(profile)}
                                   title="Xóa tài khoản"
@@ -1672,7 +1638,7 @@ export default function UserManagementClient() {
             },
             {
               file: 'supabase/migrations/20261117000000_add_super_admin_rbac.sql',
-              title: 'Phân quyền 3 cấp (Super Admin > Admin > Staff)',
+              title: 'Phân quyền tài khoản',
               status: migrationStatus.superAdminRbac,
               sqlText: undefined as string | undefined,
             },
@@ -1684,7 +1650,7 @@ export default function UserManagementClient() {
             },
             {
               file: 'supabase/migrations/20261129000000_technician_rbac_and_maintenance_tickets.sql',
-              title: 'Phân quyền Kỹ thuật viên & Phiếu báo hỏng QR',
+              title: 'Bảo trì và phiếu báo hỏng QR',
               status: migrationStatus.technicianMaintenance,
               sqlText: undefined as string | undefined,
             },
@@ -1774,7 +1740,7 @@ export default function UserManagementClient() {
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-border bg-muted/30 shrink-0">
               <h2 className="text-lg font-bold text-foreground">
-                {editTarget ? 'Sửa tài khoản' : 'Tạo tài khoản mới'}
+                {editTarget ? 'Sửa tài khoản và phân quyền' : 'Tạo tài khoản mới'}
               </h2>
               {!editTarget && (
                 <p className="text-xs text-muted-foreground mt-0.5">
@@ -1796,7 +1762,7 @@ export default function UserManagementClient() {
                 <label className="block text-xs font-semibold text-muted-foreground mb-1">Họ và tên *</label>
                 <input
                   className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                  placeholder="Nguyễn Văn A"
+                  autoComplete="off" placeholder="Nguyễn Văn A"
                   value={form.full_name}
                   onChange={e => setForm(f => ({ ...f, full_name: e.target.value }))}
                 />
@@ -1805,7 +1771,7 @@ export default function UserManagementClient() {
               <div>
                 <label className="block text-xs font-semibold text-muted-foreground mb-1">Email *</label>
                 <input
-                  type="email"
+                  type="email" autoComplete="off"
                   disabled={!!editTarget}
                   className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-60 disabled:cursor-not-allowed font-mono text-xs sm:text-sm"
                   placeholder="email@ktx.vn"
@@ -1815,12 +1781,12 @@ export default function UserManagementClient() {
                 {editTarget && <p className="text-xs text-muted-foreground mt-1">Email không thể thay đổi sau khi tạo.</p>}
               </div>
 
-              <div>
+              <div hidden={!!editTarget}>
                 <label className="block text-xs font-semibold text-muted-foreground mb-1">
                   {editTarget ? 'Đổi mật khẩu mới (để trống nếu giữ nguyên)' : 'Mật khẩu * (tối thiểu 6 ký tự)'}
                 </label>
                 <input
-                  type="password"
+                  type="password" autoComplete="new-password"
                   className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                   placeholder={editTarget ? 'Nhập mật khẩu mới nếu muốn đổi' : '••••••'}
                   value={form.password}
@@ -1829,7 +1795,7 @@ export default function UserManagementClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-muted-foreground mb-1">Vai trò phân quyền</label>
+                <label className="block text-xs font-semibold text-muted-foreground mb-1">Chức danh</label>
                 {editTarget?.role === 'super_admin' ? (
                   <div className="w-full border border-wn/60 tint-wn rounded-lg px-3 py-2 text-sm font-bold text-wn flex items-center gap-2">
                     <Crown size={14} />
@@ -1839,45 +1805,43 @@ export default function UserManagementClient() {
                   <div className="space-y-1">
                     <select
                       className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
-                      value={form.role === 'technician' ? 'technician' : 'staff'}
-                      onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole }))}
+                      value={form.role}
+                      onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole, permissions:{} }))}
                     >
-                      <option value="staff">Staff (Chuyên viên / Quản lý công nhân theo dãy)</option>
-                      <option value="technician">Kỹ thuật viên (Xử lý báo hỏng QR, bảo trì & 3D KTX)</option>
+                      <option value="staff">Chuyên viên quản lý · Lưu trú và kỹ thuật</option>
+                    <option disabled={!v5Ready||currentUser?.role==='coordinator'} value="coordinator">Cán bộ đầu mối · Admin cấp 2{!v5Ready?' · Chờ V5':''}</option>
+                    <option disabled={!v5Ready} value="medical">Nhân viên y tế{!v5Ready?' · Chờ V5':''}</option>
                     </select>
                     <p className="text-[11px] text-muted-foreground">
-                      Chỉ Quản trị tối cao (Super Admin) mới có quyền tạo hoặc thay đổi vai trò Admin.
+                      Chỉ quản lý cấp dưới trong phạm vi được giao.
                     </p>
                   </div>
                 ) : (
                   <select
                     className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
                     value={form.role}
-                    onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole }))}
+                    onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole, permissions:{} }))}
                   >
-                    <option value="staff">Staff (Chuyên viên / Quản lý công nhân theo dãy)</option>
-                    <option value="technician">Kỹ thuật viên (Xử lý báo hỏng QR, bảo trì & 3D KTX)</option>
-                    <option value="admin">Admin (Quản lý vận hành toàn KTX — dưới quyền Super Admin)</option>
+                    <option value="staff">Chuyên viên quản lý · Lưu trú và kỹ thuật</option>
+                    <option disabled={!v5Ready||currentUser?.role==='coordinator'} value="coordinator">Cán bộ đầu mối · Admin cấp 2{!v5Ready?' · Chờ V5':''}</option>
+                    <option disabled={!v5Ready} value="medical">Nhân viên y tế{!v5Ready?' · Chờ V5':''}</option>
+                    <option value="admin">Trưởng ban quản lý · Admin cấp 1</option>
                   </select>
                 )}
               </div>
 
               {/* Dynamic Assigned Blocks Section — grouped by all dynamic KTXs */}
-              {(form.role === 'staff' || form.role === 'technician') && (
+              {(form.role!=='super_admin'&&(form.role!=='admin'||v5Ready)) && (
                 <div className="pt-2 border-t border-border">
                   <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
                     <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                       <Building2 size={14} className="text-primary" />
                       <span>
-                        {form.role === 'technician'
-                          ? 'Phạm vi dãy phụ trách bảo trì (Tùy chọn)'
-                          : 'Phân quyền phụ trách KTX + Dãy'}
+                        Phân quyền phụ trách KTX + Dãy
                       </span>
                     </label>
                     <span className="text-[11px] text-muted-foreground">
-                      {form.role === 'technician'
-                        ? '(Để trống = phụ trách toàn bộ KTX; chọn dãy để giới hạn phạm vi)'
-                        : '(Staff chỉ Thêm/Sửa/Xóa công nhân ở tổ hợp được chọn)'}
+                      Chỉ trong phạm vi được giao
                     </span>
                   </div>
 
@@ -2036,11 +2000,7 @@ export default function UserManagementClient() {
                   )}
 
                   {(form.assigned_blocks ?? []).length === 0 && (
-                    <p className={`text-xs mt-2 font-medium ${form.role === 'technician' ? 'text-ok' : 'text-wn'}`}>
-                      {form.role === 'technician'
-                        ? '✓ Để trống — Kỹ thuật viên này sẽ tiếp nhận và xử lý bảo trì toàn bộ các dãy trong KTX.'
-                        : '⚠ Chưa gán dãy — Staff này sẽ không thể Thêm/Sửa/Xóa công nhân nào.'}
-                    </p>
+                    <p className="text-xs text-wn">Chưa gán khu và dãy.</p>
                   )}
                   {(form.assigned_blocks ?? []).length > 0 && (
                     <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-2 font-medium">
@@ -2051,12 +2011,12 @@ export default function UserManagementClient() {
               )}
 
               {/* Hybrid RBAC: 1-Click Versatile Presets + 12-Capability Matrix */}
-              {form.role !== 'super_admin' && (
+              {form.role !== 'super_admin' && form.role !== 'medical' && (
                 <div className="pt-3 border-t border-border space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                       <ShieldCheck size={14} className="text-primary" />
-                      <span>Ma trận quyền đa năng (12 năng lực chi tiết)</span>
+                      <span>Quyền chi tiết · {CAPABILITY_DEFINITIONS.length} nhóm</span>
                     </label>
                     <button
                       type="button"
@@ -2069,9 +2029,9 @@ export default function UserManagementClient() {
 
                   {/* Quick Role Preset Templates */}
                   <div className="space-y-1.5">
-                    <p className="text-[11px] text-muted-foreground">Áp nhanh mẫu tài khoản đa năng:</p>
+                    <p className="text-[11px] text-muted-foreground">Mẫu quyền theo nghiệp vụ</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {ROLE_PRESET_TEMPLATES.map(preset => (
+                      {ROLE_PRESET_TEMPLATES.filter(p=>!['coordinator','medical'].includes(p.id)||(v5Ready&&(p.id!=='coordinator'||currentUser?.role!=='coordinator'))).map(preset => (
                         <button
                           key={preset.id}
                           type="button"
@@ -2103,7 +2063,7 @@ export default function UserManagementClient() {
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                                 {caps.map(cap => {
                                   const checked = Boolean(effective[cap.key]);
-                                  const locked = Boolean(cap.adminOnlyGrant && !isSuperAdmin && !isAdmin);
+                                  const locked = !isSuperAdmin && (!effectiveCapabilities[cap.key] || !!cap.adminOnlyGrant);
                                   const isCustom =
                                     typeof form.permissions?.[cap.key] === 'boolean';
                                   return (
@@ -2231,7 +2191,7 @@ export default function UserManagementClient() {
                 Mật khẩu mới (tối thiểu 6 ký tự)
               </label>
               <input
-                type="password"
+                type="password" autoComplete="new-password"
                 value={resetPassword}
                 onChange={e => setResetPassword(e.target.value)}
                 placeholder="Nhập mật khẩu mới..."
