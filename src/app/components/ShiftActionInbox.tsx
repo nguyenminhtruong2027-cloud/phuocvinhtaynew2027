@@ -31,7 +31,7 @@ import {
   fetchRoomAttendanceLogs,
   type ThreeNightAbsenceAlert,
 } from '@/lib/roomAttendance';
-import { daysSinceVN } from '@/lib/vnDate';
+import { residenceDaysVN } from '@/lib/vnDate';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
 import {
   isActiveResident,
@@ -148,8 +148,8 @@ export default function ShiftActionInbox({
     const overdueTamTruWorkers = activeWorkers
       .filter((w) => isOverdueTamTru(w, policy.tamTruOverdueDays))
       .sort((a, b) => {
-        const da = daysSinceVN(a.ngayVaoKTX || a.createdAt || '') ?? 0;
-        const db = daysSinceVN(b.ngayVaoKTX || b.createdAt || '') ?? 0;
+        const da = residenceDaysVN(a.ngayVaoKTX) ?? 0;
+        const db = residenceDaysVN(b.ngayVaoKTX) ?? 0;
         return db - da;
       });
 
@@ -433,7 +433,7 @@ export default function ShiftActionInbox({
         <div className="bg-page/70 border-t border-bdr px-3.5 py-2.5 space-y-2">
           <div className="divide-y divide-bdr/70 rounded-lg border border-bdr bg-surf overflow-hidden">
             {topBatch.map((w) => {
-              const days = daysSinceVN(w.ngayVaoKTX || w.createdAt || '') ?? 0;
+              const days = residenceDaysVN(w.ngayVaoKTX) ?? 0;
               const isBusy = busyKey === `tamtru:${w.id}`;
               return (
                 <div

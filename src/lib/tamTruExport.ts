@@ -6,7 +6,7 @@ import {
   type ExcelSignatureSlot,
 } from '@/lib/lazyExcel';
 import { formatRoomDisplay } from '@/lib/facilityCapacity';
-import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import { residenceDaysVN, daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import {
   getDateExpiryStatus,
   getTamTruLoaiLabel,
@@ -186,7 +186,7 @@ export function filterWorkersForTamTru(
   } else if (scope === 'overdue') {
     filtered = active.filter(w => {
       if (w.tamTruStatus === 'registered') return false;
-      const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+      const days = residenceDaysVN(w.ngayVaoKTX);
       return days !== null && days > overdueLimit;
     });
   } else if (scope === 'expiring') {
@@ -310,7 +310,7 @@ export function buildFullTamTruExportRows(
 ): Record<string, string | number>[] {
   const overdueLimit = overdueDaysOverride ?? loadOperationalPolicy().tamTruOverdueDays;
   return list.map((w, idx) => {
-    const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+    const stayDays = residenceDaysVN(w.ngayVaoKTX);
     const isOverdue = w.tamTruStatus !== 'registered' && stayDays !== null && stayDays > overdueLimit;
     const tamTruExpiry = w.tamTruStatus === 'registered' ? getDateExpiryStatus(w.tamTruHetHan, 15) : null;
 

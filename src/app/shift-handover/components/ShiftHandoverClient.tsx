@@ -29,7 +29,7 @@ import {
   Sparkles,
   Database,
 } from 'lucide-react';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, getRoleDisplayLabel } from '@/context/AuthContext';
 import { useWorkers } from '@/context/WorkerContext';
 import { useAudit } from '@/context/AuditContext';
 import { useOperations } from '@/context/OperationsContext';
@@ -311,7 +311,7 @@ export default function ShiftHandoverClient() {
               name: String(p.full_name || p.email?.split('@')[0] || '').trim(),
               role: String(p.role || 'staff'),
             }))
-            .filter(p => Boolean(p.name))
+            .filter(p => Boolean(p.name) && p.role !== 'medical')
         );
       }
       if (fluctRes.status === 'fulfilled' && fluctRes.value?.today) {
@@ -1198,7 +1198,7 @@ export default function ShiftHandoverClient() {
                       <option value="">-- Để ca sau tự ký nhận --</option>
                       {staffOptions.map(s => (
                         <option key={s.id} value={s.id}>
-                          {s.name} ({s.role === 'technician' ? 'Kỹ thuật' : s.role === 'staff' ? 'Chuyên viên' : 'Quản trị'})
+                          {s.name} ({getRoleDisplayLabel(s.role)})
                         </option>
                       ))}
                     </select>

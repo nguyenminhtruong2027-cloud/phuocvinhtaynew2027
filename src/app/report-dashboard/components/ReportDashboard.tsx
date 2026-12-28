@@ -49,7 +49,7 @@ import {
   getVNDateString,
   loadLocalFluctuationBaseline,
 } from '@/lib/workerFluctuation';
-import { daysSinceVN, formatDateVNDisplay as formatDateVN } from '@/lib/vnDate';
+import { residenceDaysVN, formatDateVNDisplay as formatDateVN } from '@/lib/vnDate';
 import dynamic from 'next/dynamic';
 import { History } from 'lucide-react';
 const DailyArchive=dynamic(()=>import('./DailyArchive'));
@@ -127,7 +127,7 @@ function matchesTamTru(w: Worker, t: TamTruFilter, overdueDays: number): boolean
   if (t === 'overdue') {
     if (w.tamTruStatus === 'registered') return false;
     if (!isActiveResident(w)) return false;
-    const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+    const days = residenceDaysVN(w.ngayVaoKTX);
     return days !== null && days > overdueDays;
   }
   return true;
@@ -649,7 +649,7 @@ export default function ReportDashboard() {
       } else {
         tamTruUnregistered++;
         if (isActiveResident(w)) {
-          const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+          const days = residenceDaysVN(w.ngayVaoKTX);
           if (days !== null && days > overdueDays) {
             tamTruOverdue++;
           }
@@ -777,7 +777,7 @@ export default function ReportDashboard() {
       if (w.tamTruStatus !== 'registered') {
         unreg++;
         if (isActiveResident(w)) {
-          const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+          const days = residenceDaysVN(w.ngayVaoKTX);
           if (days !== null && days > overdueDays) overdue++;
         }
       }

@@ -188,3 +188,41 @@ test('room and bed lookups share normalized hub and block keys', () => {
   assert.notEqual(bedSync.buildCanonicalBedKey('KTX 1','3','14','1'),
     bedSync.buildCanonicalBedKey('KTX 2','3','14','1'));
 });
+
+const integrity = unit('residentIntegrity', {
+  './verifiedPages': unit('verifiedPages'),
+  './bedSync': bedSync,
+  './vnDate': unit('vnDate'),
+  './operationalTruth': {isActiveResident: w => !w.ngayRaKTX},
+})
+const resident = {id:'a',hoVaTen:'Test',maNV:'NV1',ngayVaoKTX:'2024-01-02',ktx:'KTX 1',day:'3',phongSo:'14',giuong:'1'}
+const second = {...resident,id:'b',maNV:'NV2',giuong:'G.01'}
+test('Canonical bed conflicts in batch and single insert, independent campuses',()=>{
+  assert.throws(()=>integrity.checkResidents([], [resident,second]),/Giường/)
+  assert.throws(()=>integrity.checkResidents([resident],[second],true),/Giường/)
+  integrity.checkResidents([resident],[{...second,ktx:'KTX 2'}])
+  integrity.checkResidents([{...resident,ngayRaKTX:'2024-01-03'}],[second])
+})
+test('Reject duplicate IDs, employee codes and identity numbers',()=>{
+  assert.throws(()=>integrity.checkResidents([resident],[resident],true),/mã hồ sơ/)
+  assert.throws(()=>integrity.checkResidents([resident],[{...second,maNV:' nv1 '}]),/Mã nhân viên/)
+  assert.throws(()=>integrity.checkResidents([{...resident,cccd:'000000001'}],[{...second,cccd:'000 000 001'}]),/Giấy tờ/)
+})
+test('Legacy unknown entry can be corrected without blocking unrelated edits',()=>{
+  const old = {...resident,ngayVaoKTX:''}
+  integrity.checkResidents([old],[{...old,hoVaTen:'Test B'}])
+  integrity.checkResidents([old],[resident])
+  assert.throws(()=>integrity.checkResidents([], [old]),/ngày vào/)
+  assert.throws(()=>integrity.checkResidents([], [{...resident,day:''}]),/Chọn đủ/)
+})
+test('Batch exit must not predate any known arrival',()=>{
+  assert.throws(()=>integrity.checkExitDates([resident, {...second,ngayVaoKTX:'03/01/2024'}],'2024-01-02'),/trước/)
+  integrity.checkExitDates([resident],'02/01/2024')
+})
+
+test('Bed audit follows smaller server pages and rejects repeated ids',async()=>{
+  const {readPages} = unit('verifiedPages')
+  const load = async start => ({data:[{id:String(start)}],count:3,error:null})
+  assert.equal((await readPages(load,100000,r=>r.id,1000)).length,3)
+  await assert.rejects(readPages(()=>load(0),100000,r=>r.id,1000),/trùng/)
+})

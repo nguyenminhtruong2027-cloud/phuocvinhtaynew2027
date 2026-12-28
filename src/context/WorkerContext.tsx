@@ -2,6 +2,9 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { usePathname } from 'next/navigation';
 import { Worker } from '@/data/workers';
+import { readPages } from '@/lib/verifiedPages';
+import type { BlacklistRecord } from '@/lib/disciplineService';
+import { saveExcelFile } from '@/lib/excelTransaction';
 import { createClient } from '@/lib/supabase/client';
 import { preserveDeletedWorkerEntries } from '@/lib/workerFluctuation';
 import {
@@ -12,7 +15,6 @@ import {
   subscribeCrossTabTombstones,
 } from '@/lib/workerDeletionIntegrity';
 import {
-  reconcileBedsWithWorkers,
   releaseBedsForWorkers,
   syncBedForWorkerSave,
 } from '@/lib/bedSync';
@@ -30,6 +32,7 @@ import {
 import { setKnownWorkersForStructure } from '@/lib/ktxStructure';
 import { syncV3, invalidateDepartedCache, DEPARTED_WORKERS_UPDATED_EVENT, type DepartureReason } from '@/lib/departedWorkers';
 type ExitInfo = {reason: DepartureReason; departedDate:string; note?:string; versions:Map<string,string|undefined>};
+import { checkResidents, checkExitDates } from '@/lib/residentIntegrity';
 import { deleteWorkersAtomic, saveWorkerAtomic } from '@/lib/databaseUpgrade';
 import {
   embedAddress2025InNote,
@@ -234,7 +237,7 @@ interface WorkerContextValue {
   deleteWorker: (id: string) => Promise<void>;
   deleteWorkers: (ids: string[], exit?: ExitInfo) => Promise<void>;
   deleteAllWorkers: () => Promise<void>;
-  importWorkers: (rows: Worker[]) => Promise<void>;
+  importWorkers: (rows: Worker[]) => Promise<boolean>;
   updateTamTruStatus: (id: string, status: 'registered' | 'unregistered') => Promise<void>;
   updateTamTruDetails: (
     id: string,
@@ -537,6 +540,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       advanceServerCursor(allRows, true);
       persistWorkersSnapshot(uniqueRows);
       setWorkers(uniqueRows);
+      return true;
     } catch (err: any) {
       console.warn('Load workers warning:', err?.message || err);
       if (seq === fetchSeqRef.current && !isRefresh && !hasWarmHydratedRef.current) {
@@ -932,6 +936,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
   }, [fetchWorkers, fetchWorkersDelta]);
 
   const addWorker = useCallback(async (worker: Worker) => {
+    checkResidents(workersRef.current, [worker], true);
     const fullRow = workerToDbRow(worker, {
       includeEmptyAvatar: true,
       embedAddressInNote: !supportsAddress2025SchemaRef.current,
@@ -942,6 +947,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     // Fast path: Phase 4 single-transaction atomic RPC (validates bed lock + normalizes + syncs beds)
     const atomicRow = supportsAddress2025SchemaRef.current ? fullRow : stripAddress2025Columns(fullRow, true);
     const atomicRes = await saveWorkerAtomic('insert', atomicRow);
+    if (atomicRes.rpcMissing && syncV3) throw new Error('Không thể xác nhận giao dịch đồng bộ giường. Đã dừng lưu, vui lòng tải lại.');
     if (!atomicRes.rpcMissing) {
       if (!atomicRes.ok) {
         throw new Error(atomicRes.error || 'Không thể thêm công nhân.');
@@ -1082,6 +1088,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     const prevWorker = workerMetaByIdRef.current.get(worker.id) || workersRef.current.find(w => w.id === worker.id);
     const isCheckingOut = (worker.ngayRaKTX || '').trim() !== '';
     const effectiveWorker: Worker = isCheckingOut ? { ...worker, giuong: '' } : worker;
+    checkResidents(workersRef.current, [effectiveWorker]);
+    if (isCheckingOut && prevWorker && prevWorker.ngayRaKTX !== worker.ngayRaKTX) checkExitDates([prevWorker], worker.ngayRaKTX!);
     const fullRow = workerToDbRow(effectiveWorker, {
       embedAddressInNote: !supportsAddress2025SchemaRef.current,
     });
@@ -1090,6 +1098,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     const expectedUpdatedAt = effectiveWorker.updatedAt || prevWorker?.updatedAt || null;
     const atomicRow = supportsAddress2025SchemaRef.current ? fullRow : stripAddress2025Columns(fullRow, true);
     const atomicRes = await saveWorkerAtomic('update', atomicRow, expectedUpdatedAt);
+    if (atomicRes.rpcMissing && syncV3) throw new Error('Không thể xác nhận giao dịch đồng bộ giường. Đã dừng lưu, vui lòng tải lại.');
     if (!atomicRes.rpcMissing) {
       if (!atomicRes.ok) {
         if (atomicRes.notFound) {
@@ -1251,6 +1260,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
        targets.some(w=>!isAdmin&&!canWriteBlock(w.day,w.ktx)))throw new Error('Danh sách hoặc quyền đã thay đổi. Vui lòng chọn lại.')
     const actor=currentUser?.name||currentUser?.email||'Admin'
     if (exit) {
+      checkExitDates(targets, exit.departedDate);
       if (!syncV3 || targets.some(w=>!exit.versions.get(w.id) || exit.versions.get(w.id)!==w.updatedAt))
         throw new Error('Cần tải lại phiên bản hồ sơ trước khi chuyển ra.');
       const {data,error}=await supabase.rpc('ktx_depart_atomic',{
@@ -1281,8 +1291,8 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
     await deleteWorkers(workersRef.current.map(w=>w.id))
   },[deleteWorkers,isAdmin])
 
-  const importWorkers = useCallback(async (rows: Worker[]) => {
-    if (rows.length === 0) return;
+  const performImport = useCallback(async (rows: Worker[]) => {
+    if (rows.length === 0) throw new Error("Không có dữ liệu để nhập.");
     const currentWorkers = workersRef.current;
     // Block stale sessions/imports from resurrecting worker_ids with a WORKER_HARD_DELETE tombstone
     const tombstones = await fetchAuthoritativeDeletedTombstones(supabase, 72);
@@ -1292,6 +1302,7 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       throw new Error("Tệp chứa hồ sơ đã xóa. Cần kiểm tra lại trước khi nhập.");
     }
 
+    checkResidents(currentWorkers, safeRows);
     // Pre-validate duplicate active CCCD (against current active residents & within uploaded batch)
     // so the manager gets exact offending names/CCCDs instead of a generic 500-row batch failure.
     const normalizeCccdDigits = (val?: string) => String(val || '').replace(/\D/g, '');
@@ -1330,76 +1341,49 @@ export function WorkerProvider({ children }: { children: React.ReactNode }) {
       return { ...r, stt: nextStt };
     });
 
-    // Track which IDs are brand-new so we also record them in worker_entry_log
-    const existingIds = new Set(currentWorkers.map(w => w.id));
     const dbRows = rowsWithStt.map(w => {
       const row = workerToDbRow(w);
       if (!row.id) row.id = generateWorkerId();
       return row;
     });
 
-    const importTag = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const sendBatch = (rows: Record<string, unknown>[]) => {
-      const req = supabase.from('workers').upsert(rows, { onConflict: 'id' });
-      return req.setHeader('x-client-info', 'pvt-excel/' + importTag);
-    };
-    // Batch size of 500 rows using upsert on the primary key
-    const BATCH = 500;
-    for (let i = 0; i < dbRows.length; i += BATCH) {
-      const rawBatch = dbRows.slice(i, i + BATCH);
-      const batch = supportsAddress2025SchemaRef.current
-        ? rawBatch
-        : supportsExtendedSchemaRef.current
-        ? rawBatch.map(r => stripAddress2025Columns(r, true))
-        : rawBatch.map(stripExtendedColumns);
-      let { error } = await sendBatch(batch);
-      if (error && supportsAddress2025SchemaRef.current && isMissingColumnError(error)) {
-        supportsAddress2025SchemaRef.current = false;
-        const fallback2025 = await sendBatch(rawBatch.map(r => stripAddress2025Columns(r, true)));
-        error = fallback2025.error;
-      }
-      if (error && isMissingColumnError(error)) {
-        supportsExtendedSchemaRef.current = false;
-        const fallback = await sendBatch(rawBatch.map(stripExtendedColumns));
-        error = fallback.error;
-      }
-      if (error) throw new Error(error.message);
+    const payload = supportsAddress2025SchemaRef.current ? dbRows
+      : supportsExtendedSchemaRef.current ? dbRows.map(r => stripAddress2025Columns(r, true))
+      : dbRows.map(stripExtendedColumns);
+    // Recheck after preview. Never fall back to the local blacklist on a read error.
+    const { matchBlacklistInMemory } = await import('@/lib/disciplineService');
+    const blocked = await readPages<BlacklistRecord>((start,end) => supabase
+      .from('worker_blacklist').select('id,cccd,ma_nv,is_active,banned_until,severity', { count: 'exact' })
+      .eq('is_active', true).order('id').range(start,end).returns<BlacklistRecord[]>(),
+      100000, row => String(row.id)).catch(() => {
+        throw new Error('Không thể xác minh danh sách chặn. Chưa nhập dữ liệu.');
+      });
+    if (safeRows.some(w => matchBlacklistInMemory(blocked, w.cccd, w.maNV).isBanned))
+      throw new Error('Có hồ sơ trong danh sách chặn. Chưa nhập dữ liệu.');
+    const result = await saveExcelFile(supabase, payload, crypto.randomUUID()).catch(err => {
+      invalidateDomainCaches('workers');
+      throw err;
+    });
+    if (result.rejected) throw new Error('Không ghi dòng nào. ' + result.reason);
+    // Entry logs and beds are written by database triggers in the same transaction.
+    try {
+      invalidateDomainCaches('workers');
+      return (await fetchWorkers(true)) === true;
+    } catch {
+      return false;
     }
+  }, [fetchWorkers, supabase]);
 
-    // Best-effort persist entry logs for brand-new imported workers (same-day fluctuation accuracy)
-    const nowIso = new Date().toISOString();
-    const newEntryLogs = dbRows
-      .filter(r => r.id && !existingIds.has(String(r.id)))
-      .map(r => ({
-        worker_id: String(r.id),
-        ho_va_ten: String(r.ho_va_ten || ''),
-        ma_nv: r.ma_nv ? String(r.ma_nv) : null,
-        ktx: String(r.ktx || ''),
-        day: String(r.day || ''),
-        entered_at: nowIso,
-      }));
-    if (newEntryLogs.length > 0) {
-      for (let i = 0; i < newEntryLogs.length; i += 250) {
-        try {
-          await supabase
-            .from('worker_entry_log')
-            .upsert(newEntryLogs.slice(i, i + 250), { onConflict: 'worker_id', ignoreDuplicates: true });
-        } catch {
-          // non-blocking if table not created yet
-        }
-      }
+  const importBusy = useRef(false);
+  const importWorkers = useCallback(async (rows: Worker[]) => {
+    if (importBusy.current) throw new Error('Đang nhập tệp. Vui lòng chờ kết quả.');
+    importBusy.current = true;
+    try {
+      return await performImport(rows);
+    } finally {
+      importBusy.current = false;
     }
-
-    if (safeRows.some(r => (r.giuong || '').trim() !== '' || existingIds.has(r.id))) {
-      try {
-        await reconcileBedsWithWorkers(supabase, { isAdmin, canWriteBlock });
-      } catch (syncErr) {
-        console.warn('[WorkerContext] Post-import bed reconcile warning:', syncErr);
-      }
-    }
-    invalidateDomainCaches('workers');
-    await fetchWorkers(true);
-  }, [fetchWorkers, supabase, isAdmin, canWriteBlock]);
+  }, [performImport]);
 
   const updateTamTruStatus = useCallback(async (id: string, status: 'registered' | 'unregistered') => {
     const { error } = await supabase

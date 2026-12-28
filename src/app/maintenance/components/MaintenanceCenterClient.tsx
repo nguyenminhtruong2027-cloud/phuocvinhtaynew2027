@@ -533,6 +533,7 @@ export default function MaintenanceCenterClient() {
 
   const canDeleteSingleTicket = useCallback(
     (t: MaintenanceTicket): boolean => {
+      if (process.env.NEXT_PUBLIC_KTX_RBAC_V5 === 'enabled') return false;
       if (isAdmin) return true;
       if (isTechnician) {
         return t.status === 'resolved' && canAccessMaintenanceBlock(t.day, t.ktx);

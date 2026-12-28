@@ -67,7 +67,7 @@ import { exportToExcel } from '@/lib/lazyExcel';
 import { buildFullWorkerExportRows } from '@/lib/tamTruExport';
 import { fetchWorkerFluctuationReport, getVNDateString } from '@/lib/workerFluctuation';
 import { hasFacilityIssueNote } from '@/lib/smartRoomAssign';
-import { daysSinceVN } from '@/lib/vnDate';
+import { residenceDaysVN, daysSinceVN } from '@/lib/vnDate';
 import type { DailyBriefingInput } from '@/lib/dailyBriefing';
 import { fetchRoomLocks, isRoomLockOverdue, type RoomLockMap } from '@/lib/roomLocks';
 import {
@@ -618,7 +618,7 @@ export default function OccupancyDashboardPage() {
   const [statsFailed, setStatsFailed] = useState(false);
   const statsVerified = statsScope === statsKey && !loading && !statsFailed;
   const [blockAssignments, setBlockAssignments] = useState<BlockAssignment[]>([]);
-  const [specialists, setSpecialists] = useState<{ id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }[]>([]);
+  const [specialists, setSpecialists] = useState<{ id: string; name: string; email?: string; role: CachedProfileRow['role']; assignedBlocks?: string[] }[]>([]);
   const [dutyRoster, setDutyRoster] = useState<SpecialistWithDuty[]>([]);
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [roomGenderMap, setRoomGenderMap] = useState<Record<string, 'male' | 'female' | 'auto'>>({});
@@ -1167,7 +1167,7 @@ export default function OccupancyDashboardPage() {
   // ── Phase 4 Fast Bootstrap (1 RPC pre-warms system_settings, profiles, maintenance beds, QR & today stats) ──
   const applyProfilesToState = useCallback((rawProfiles: CachedProfileRow[]) => {
     const assignments: BlockAssignment[] = [];
-    const listById = new Map<string, { id: string; name: string; email?: string; role: 'super_admin' | 'admin' | 'staff' | 'technician'; assignedBlocks?: string[] }>();
+    const listById = new Map<string, { id: string; name: string; email?: string; role: CachedProfileRow['role']; assignedBlocks?: string[] }>();
     rawProfiles.forEach((profile, idx) => {
       const id = profile.id || `sp-${idx}`;
       const blocks = Array.isArray(profile.assigned_blocks) ? profile.assigned_blocks : [];
@@ -1766,7 +1766,7 @@ export default function OccupancyDashboardPage() {
       if (!isActiveResident(w)) continue;
       if (w.tamTruStatus !== 'registered') {
         unregistered++;
-        const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const d = residenceDaysVN(w.ngayVaoKTX);
         if (d !== null && d > policy.tamTruOverdueDays) overdue++;
       } else if (w.tamTruHetHan) {
         const elapsed = daysSinceVN(w.tamTruHetHan);

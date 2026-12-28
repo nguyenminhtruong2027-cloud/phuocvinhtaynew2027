@@ -6,12 +6,13 @@ export async function readPages<T>(
   ) => PromiseLike<{ data: T[] | null; error: { message: string } | null; count: number | null }>,
   max = 100000,
   key?: (row: T) => string,
+  pageSize = 500,
 ): Promise<T[]> {
   const rows: T[] = [];
   const seen = new Set<string>();
   let expected: number | null = null;
   do {
-    const { data, error, count } = await load(rows.length, Math.min(rows.length + 499, max - 1));
+    const { data, error, count } = await load(rows.length, Math.min(rows.length + pageSize - 1, max - 1));
     if (error) throw Object.assign(new Error(error.message), error);
     if (!data || count == null) throw new Error('Không xác minh được số bản ghi.');
     if (expected === null) expected = count;

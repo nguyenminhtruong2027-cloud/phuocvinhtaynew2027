@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Worker, removeAccents } from '@/data/workers';
-import { daysSinceVN } from '@/lib/vnDate';
+import { residenceDaysVN } from '@/lib/vnDate';
 import { loadOperationalPolicy } from '@/lib/operationalConfig';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { loadSavedRoomGenderMap, normalizeGender } from '@/lib/roomGender';
@@ -141,7 +141,7 @@ export function analyzeWorkerHygiene(
     }
 
     if (w.tamTruStatus !== 'registered') {
-      const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+      const d = residenceDaysVN(w.ngayVaoKTX);
       if (d !== null && d > tamTruOverdueDays) {
         overdueTamTru.push(w);
       }
@@ -722,7 +722,7 @@ export default function DataHygieneModal({
           ) : (
             activeList.slice(0, 150).map(w => {
               const canEdit = isAdmin || canWriteBlock(w.day, w.ktx);
-              const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+              const stayDays = residenceDaysVN(w.ngayVaoKTX);
               const missingTags: string[] = [];
               if (normDigits(w.cccd).length < 9) missingTags.push('Thiếu CCCD');
               if (normDigits(w.soDienThoai).length < 9) missingTags.push('Thiếu SĐT');

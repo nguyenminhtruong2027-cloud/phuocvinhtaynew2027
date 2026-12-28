@@ -3,7 +3,7 @@
 import { Worker, isActiveResident, naturalSortCompare } from '@/data/workers';
 import { exportToExcel } from '@/lib/exportExcel';
 import { formatRoomDisplay, normalizeRoomLabel } from '@/lib/facilityCapacity';
-import { daysSinceVN, getVNDateString, formatDateVNDisplay } from '@/lib/vnDate';
+import { residenceDaysVN, getVNDateString, formatDateVNDisplay } from '@/lib/vnDate';
 import { loadOperationalPolicy } from '@/lib/operationalConfig';
 
 export type TeamGroupDimension = 'toTruong' | 'tieuDoan' | 'donVi';
@@ -119,7 +119,7 @@ export function buildTeamGroups(
 
       if (w.tamTruStatus !== 'registered') {
         unregisteredTamTru.push(w);
-        const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const days = residenceDaysVN(w.ngayVaoKTX);
         if (days !== null && days > overdueDays) {
           overdueTamTru.push(w);
         }
@@ -268,7 +268,7 @@ export function buildTeamTamTruZaloMessage(group: TeamGroupSummary): string {
   ];
 
   list.forEach((w, idx) => {
-    const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+    const days = residenceDaysVN(w.ngayVaoKTX);
     const loc = w.day && w.phongSo ? `${w.day} - ${formatRoomDisplay(w.phongSo)}` : 'Chưa xếp phòng';
     const overdueTag = days !== null && days > overdueDays ? ` [QUÁ HẠN ${days} NGÀY]` : days !== null ? ` (${days} ngày)` : '';
     lines.push(`${idx + 1}. ${w.hoVaTen} · ${loc}${overdueTag}`);
@@ -356,7 +356,7 @@ export function buildBlockSummaryZaloMessage(
     if (w.tamTruStatus !== 'registered') {
       stat.unregistered += 1;
       totalUnreg += 1;
-      const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+      const days = residenceDaysVN(w.ngayVaoKTX);
       if (days !== null && days > overdueDays) totalOverdue += 1;
     }
   }

@@ -71,7 +71,7 @@ import {
   type DepartureReason,
 } from '@/lib/departedWorkers';
 import { normalizeGender } from '@/lib/roomGender';
-import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import { residenceDaysVN, getVNDateString } from '@/lib/vnDate';
 import {
   getEffectivePostMergerAddress,
   type AddressStandardizationStatus,
@@ -959,7 +959,7 @@ export default function GlobalInspectorDrawer() {
               <>
                 {(() => {
                   const soNgay = calcSoNgay(currentWorker.ngayVaoKTX, currentWorker.ngayRaKTX);
-                  const daysSinceIn = daysSinceVN(currentWorker.ngayVaoKTX || currentWorker.createdAt || '');
+                  const daysSinceIn = residenceDaysVN(currentWorker.ngayVaoKTX);
                   const isTamTruOk = currentWorker.tamTruStatus === 'registered';
                   const isOverdueTamTru = !isTamTruOk && daysSinceIn !== null && daysSinceIn > policy.tamTruOverdueDays;
                   const bedLabel = currentWorker.giuong

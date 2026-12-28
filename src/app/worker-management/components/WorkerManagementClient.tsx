@@ -7,6 +7,7 @@ import React, { useState, useMemo, useCallback, useRef, useEffect, useDeferredVa
 import dynamic from 'next/dynamic';
 const StayReview=dynamic(()=>import('@/components/StayReview'),{ssr:false});
 import { toast } from 'sonner';
+import { ImportUnconfirmed } from '@/lib/excelTransaction';
 import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import { Worker, getProfileStatus, calcSoNgay, DEFAULT_ROOM_CAPACITY, removeAccents } from '@/data/workers';
 import WorkerTable from './WorkerTable';
@@ -38,7 +39,7 @@ import { FacilityItem, fetchFacilitiesList, fetchRoomCapacities, resolveRoomCapa
 import { findActiveReservationForBed, fulfillReservationForBed } from '@/lib/bedReservations';
 import { loadSavedRoomGenderMap, fetchRoomLabelsAuthoritative, normalizeGender } from '@/lib/roomGender';
 import { BatchAssignmentPlanItem } from '@/lib/smartRoomAssign';
-import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import { residenceDaysVN, getVNDateString } from '@/lib/vnDate';
 import {
   fetchBlacklist,
   fetchDisciplineSummaryIndex,
@@ -430,6 +431,7 @@ function ExcelImportModal({
         const data = e.target?.result;
         const XLSX = await import('xlsx');
         const wb = XLSX.read(data, { type: 'array', cellText: true, cellDates: true });
+        if (wb.SheetNames.length !== 1) throw new Error('Vui lòng dùng tệp có đúng một trang tính để tránh bỏ sót dữ liệu.');
         const ws = wb.Sheets[wb.SheetNames[0]];
         const rawAoA: unknown[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as unknown[][];
 
@@ -500,6 +502,7 @@ function ExcelImportModal({
         for (let i = headerRowIndex + 1; i < rawAoA.length; i++) {
           const row = rawAoA[i] as unknown[];
           const hoTen = iHoTen >= 0 ? cellToString(row[iHoTen]) : '';
+          if (!hoTen && row.some(cell => cellToString(cell))) throw new Error('Thiếu họ tên ở dòng ' + (i + 1));
           if (!hoTen) continue;
 
           let cccdRaw = iCCCD >= 0 ? cellToString(row[iCCCD]) : '';
@@ -521,13 +524,18 @@ function ExcelImportModal({
             if (!val) return '';
             const s = cellToString(val);
             if (!s) return '';
-            const normalized = normalizeToDDMMYYYY(s);
-            if (normalized !== s) return normalized;
-            const d = new Date(s);
-            if (!isNaN(d.getTime())) {
-              return `${d.getDate().toString().padStart(2,'0')}/${(d.getMonth()+1).toString().padStart(2,'0')}/${d.getFullYear()}`;
+            if (val instanceof Date) {
+              if (Number.isNaN(val.getTime())) throw new Error('Ngày không hợp lệ ở dòng ' + (i + 1));
+              return [val.getDate(), val.getMonth()+1, val.getFullYear()].map(n=>String(n).padStart(2,'0')).join('/');
             }
-            return s;
+            if (!/^(?:\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{1,2}-\d{1,2})$/.test(s))
+              throw new Error('Ngày thiếu hoặc sai định dạng ở dòng ' + (i + 1));
+            const parts = s.split(/[./-]/).map(Number);
+            const [d,m,y] = s.indexOf('-') === 4 ? parts.reverse() : parts;
+            const date = new Date(Date.UTC(y,m-1,d));
+            if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m-1 || date.getUTCDate() !== d)
+              throw new Error('Ngày không tồn tại ở dòng ' + (i + 1));
+            return [d,m,y].map(n=>String(n).padStart(2,'0')).join('/');
           };
 
           const ktxFromExcel = foundKtxCol ? normalizeKtxValue(cellToString(row[iKtx])) : '';
@@ -876,6 +884,15 @@ function ExcelImportModal({
       toast.warning('Không có dòng hợp lệ nào để nhập theo chế độ xử lý trùng lặp hiện tại.');
       return;
     }
+    if (warningStats.blacklistCount || dupStats.fileDupCount) {
+      toast.error('Chưa nhập. Hãy xử lý dòng trùng trong tệp hoặc thuộc danh sách chặn trước.');
+      return;
+    }
+    if (effectiveImportIndices.length < parsedRows.length && !(await confirmDialog({
+      title: 'Xác nhận bỏ qua hồ sơ có sẵn',
+      message: 'Bỏ qua ' + (parsedRows.length-effectiveImportIndices.length) + ' hồ sơ đã có theo lựa chọn của bạn. Chỉ nhập ' + effectiveImportIndices.length + ' hồ sơ còn lại trong một giao dịch?',
+      confirmLabel: 'Tiếp tục', tone: 'warning'
+    }))) return;
     const batchTs = Date.now();
     const workersToCommit: Worker[] = effectiveImportIndices.map((idx, seq) => {
       const r = parsedRows[idx];
@@ -937,6 +954,7 @@ function ExcelImportModal({
       }
       onClose();
     } catch (error) {
+      if (error instanceof ImportUnconfirmed) onClose();
       toast.error(error instanceof Error?error.message:'Chưa xác nhận nhập dữ liệu. Hãy đối soát trước khi thử lại.');
     } finally {
       setImporting(false);
@@ -1047,7 +1065,7 @@ function ExcelImportModal({
                     )}
                     {warningStats.blacklistCount > 0 && (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-dgr text-white text-xs font-extrabold shadow-sm">
-                        <ShieldAlert size={12} /> Chặn Blacklist: {warningStats.blacklistCount} (tự động bỏ qua)
+                        <ShieldAlert size={12} /> Chặn Blacklist: {warningStats.blacklistCount} (dừng cả tệp)
                       </span>
                     )}
                     {warningStats.genderMismatchCount > 0 && (
@@ -1193,7 +1211,7 @@ function ExcelImportModal({
                               <div className="flex items-center gap-1 flex-wrap max-w-[230px]">
                                 {diag?.blacklistReason ? (
                                   <span className="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-dgr text-white" title={diag.blacklistReason}>
-                                    BLACKLIST · Bỏ qua
+                                    BLACKLIST · Dừng nhập
                                   </span>
                                 ) : analysis?.status === 'new' ? (
                                   <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-okbg text-ok border border-ok2/35">Mới</span>
@@ -1510,7 +1528,7 @@ function TamTruExportModal({
   const overdueList = useMemo(
     () =>
       unregisteredList.filter(w => {
-        const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const days = residenceDaysVN(w.ngayVaoKTX);
         return days !== null && days > overdueDays;
       }),
     [unregisteredList, overdueDays]
@@ -2791,7 +2809,7 @@ export function WorkerManagementClient() {
       list = list.filter(w => {
         if ((w.tamTruStatus || 'unregistered') === 'registered') return false;
         if (w.ngayRaKTX || w.ghiChu?.includes('[Đã Check-out') || w.ghiChu?.includes('[CHECKOUT]')) return false;
-        const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const days = residenceDaysVN(w.ngayVaoKTX);
         return days !== null && days > policy.tamTruOverdueDays;
       });
     } else if (filters.tamTruStatus) {
@@ -2800,7 +2818,7 @@ export function WorkerManagementClient() {
     if (hubTab === 'tam_tru' && tamTruCardFilter === 'overdue3') {
       list = list.filter(w => {
         if (w.ngayRaKTX || (w.tamTruStatus || 'unregistered') === 'registered') return false;
-        const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const days = residenceDaysVN(w.ngayVaoKTX);
         return days !== null && days > policy.tamTruOverdueDays;
       });
     } else if (hubTab === 'tam_tru' && (tamTruCardFilter === 'expiring' || tamTruCardFilter === 'expired')) {
@@ -2814,7 +2832,7 @@ export function WorkerManagementClient() {
     if (quickChip === 'overdue_tamtru') {
       list = list.filter(w => {
         if ((w.tamTruStatus || 'unregistered') === 'registered' || w.ngayRaKTX) return false;
-        const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const days = residenceDaysVN(w.ngayVaoKTX);
         return days !== null && days > policy.tamTruOverdueDays;
       });
     } else if (quickChip === 'missing_cccd_phone') {
@@ -2827,7 +2845,7 @@ export function WorkerManagementClient() {
     } else if (quickChip === 'entered_today') {
       list = list.filter(w => {
         if (w.ngayRaKTX) return false;
-        const days = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const days = residenceDaysVN(w.ngayVaoKTX);
         return days === 0;
       });
     } else if (quickChip === 'no_bed') {
@@ -2852,7 +2870,7 @@ export function WorkerManagementClient() {
     [workers, policy.tamTruOverdueDays]
   );
   const enteredTodayCount = useMemo(
-    () => workers.filter(w => isActiveResident(w) && daysSinceVN(w.ngayVaoKTX || w.createdAt) === 0).length,
+    () => workers.filter(w => isActiveResident(w) && residenceDaysVN(w.ngayVaoKTX) === 0).length,
     [workers]
   );
 
@@ -3367,7 +3385,7 @@ export function WorkerManagementClient() {
     });
 
     const permitted=proposed.filter(w=>isAdmin||canWriteBlock(w.day,w.ktx))
-    if(!permitted.length)throw new Error('Không có dòng trong phạm vi nhập.')
+    if(permitted.length !== proposed.length) throw new Error('Dừng nhập toàn bộ. Có ' + (proposed.length-permitted.length) + ' dòng ngoài phạm vi phụ trách.')
     const review=reviewImport(permitted,workers)
     if(review.errors.length)throw new Error(review.errors.slice(0,5).join(' · ')+(review.errors.length>5?' · Tổng '+review.errors.length+' lỗi':''))
     const normalizedRows=review.checked
@@ -3383,32 +3401,15 @@ export function WorkerManagementClient() {
       const {validateTargets,fetchRoomAllocationConstraints}=await import('@/lib/smartRoomAssign')
       validateTargets(plan,await fetchRoomAllocationConstraints())
     }
-    if(!(await confirmDialog({title:'Kiểm tra trước khi nhập',message:'Thêm mới: '+(normalizedRows.length-review.updates)+' · Cập nhật: '+review.updates+'\nGiữ lại '+review.preserved+' ô đã có dữ liệu · Bỏ qua '+(rows.length-permitted.length)+' dòng ngoài quyền.\nTiếp tục?',confirmLabel:'Nhập dữ liệu',tone:'warning'})))throw new Error('Đã dừng nhập trước khi ghi.')
-    if (!isAdmin) {
-      const authorizedRows = normalizedRows.filter(r => canWriteBlock(r.day, r.ktx));
-      const blockedCount = normalizedRows.length - authorizedRows.length;
-      if (authorizedRows.length === 0) {
-        const scopeHint = formatAssignedBlocksSummary(currentUser?.assignedBlocks);
-        throw new Error(
-          `Không thể nhập: tất cả ${normalizedRows.length} dòng đều ngoài phạm vi phụ trách (${scopeHint}).`
-        );
-      }
-      await importWorkers(authorizedRows);
-      writeAuditLog('IMPORT', `Import ${authorizedRows.length} công nhân từ file Excel/CSV`);
-      if (blockedCount > 0) {
-        toast.warning(
-          `Đã nhập ${authorizedRows.length} công nhân trong phạm vi phụ trách (bỏ qua ${blockedCount} dòng thuộc dãy khác).`
-        );
-      } else {
-        toast.success(`Đã nhập thành công ${authorizedRows.length} công nhân vào hệ thống`);
-      }
+    if(!(await confirmDialog({title:'Kiểm tra trước khi nhập',message:'Thêm mới: '+(normalizedRows.length-review.updates)+' · Cập nhật: '+review.updates+'\nGiữ lại '+review.preserved+' ô đã có dữ liệu · Lưu trong một giao dịch.\nTiếp tục?',confirmLabel:'Nhập dữ liệu',tone:'warning'})))throw new Error('Đã dừng nhập trước khi ghi.')
+    const refreshed = await importWorkers(normalizedRows);
+    if (!refreshed) {
+      toast.warning('Đã lưu toàn bộ. Hãy tải lại danh sách, không nhập lại tệp.');
       return;
     }
-
-    await importWorkers(normalizedRows);
     writeAuditLog('IMPORT', `Import ${normalizedRows.length} công nhân từ file Excel/CSV`);
     toast.success(`Đã nhập thành công ${normalizedRows.length} công nhân vào hệ thống`);
-  }, [writeAuditLog, importWorkers, isAdmin, canWriteBlock, currentUser?.assignedBlocks,workers,hubVisible]);
+  }, [writeAuditLog, importWorkers, isAdmin, canWriteBlock,workers,hubVisible]);
 
   const hubStats = useMemo(() => {
     const activeResidents = workers.filter(w => isActiveResident(w));
@@ -3425,7 +3426,7 @@ export function WorkerManagementClient() {
         else if (exp.state === 'expiring') tamTruExpiring++;
       } else {
         tamTruUnreg++;
-        const d = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+        const d = residenceDaysVN(w.ngayVaoKTX);
         if (d !== null && d > policy.tamTruOverdueDays) tamTruOverdue3++;
       }
     }

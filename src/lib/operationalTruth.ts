@@ -1,3 +1,4 @@
+import { readPages } from './verifiedPages';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Worker } from '@/data/workers';
 import { DEFAULT_ROOM_CAPACITY } from '@/data/workers';
@@ -12,7 +13,7 @@ import {
 import { normalizeRoomLabel, resolveRoomCapacity, type RoomCapacityMap } from '@/lib/facilityCapacity';
 import { normalizeGender } from '@/lib/roomGender';
 import {entryIssue} from './operationReview';
-import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import { residenceDaysVN, daysSinceVN, getVNDateString } from '@/lib/vnDate';
 import { analyzeVietnameseAddress } from '@/lib/vnAddress2025';
 import type { OperationalPolicy } from '@/lib/operationalConfig';
 
@@ -290,8 +291,8 @@ export function computeScopedOperationalTruth(params: {
 
   // Sort overdue Tam Tru by most overdue first
   overdueTamTruWorkers.sort((a, b) => {
-    const da = daysSinceVN(a.ngayVaoKTX || a.createdAt || '') ?? 0;
-    const db = daysSinceVN(b.ngayVaoKTX || b.createdAt || '') ?? 0;
+    const da = residenceDaysVN(a.ngayVaoKTX) ?? 0;
+    const db = residenceDaysVN(b.ngayVaoKTX) ?? 0;
     return db - da;
   });
 
@@ -357,66 +358,13 @@ export async function scanBedsConsistency(
   workers: Worker[],
   selectedKtx: string
 ): Promise<BedConsistencyScanResult> {
-  const PAGE_SIZE = 1000;
-  const BED_AUDIT_COLS = 'id, ktx, day, phong_so, giuong, status, worker_id, ma_nv, ho_va_ten';
-  const rawBeds: RawBedAuditRow[] = [];
-
-  const firstRes = await supabase
-    .from('beds')
-    .select(BED_AUDIT_COLS, { count: 'exact' })
-    .order('id', { ascending: true })
-    .range(0, PAGE_SIZE - 1);
-
-  if (firstRes.error) throw new Error(firstRes.error.message);
-  const firstList = (firstRes.data ?? []) as RawBedAuditRow[];
-  for (const row of firstList) {
-    if (matchesKtxScope(row.ktx, selectedKtx)) rawBeds.push(row);
-  }
-
-  if (firstList.length >= PAGE_SIZE) {
-    const totalExpected = typeof firstRes.count === 'number' ? firstRes.count : null;
-    if (totalExpected !== null && totalExpected > PAGE_SIZE) {
-      const offsets: number[] = [];
-      for (let off = PAGE_SIZE; off < totalExpected && offsets.length < 25; off += PAGE_SIZE) {
-        offsets.push(off);
-      }
-      const CONCURRENCY = 4;
-      for (let i = 0; i < offsets.length; i += CONCURRENCY) {
-        const wave = offsets.slice(i, i + CONCURRENCY);
-        const results = await Promise.all(
-          wave.map(off =>
-            supabase
-              .from('beds')
-              .select(BED_AUDIT_COLS)
-              .order('id', { ascending: true })
-              .range(off, off + PAGE_SIZE - 1)
-          )
-        );
-        for (const res of results) {
-          if (res.error) throw new Error(res.error.message);
-          for (const row of (res.data ?? []) as RawBedAuditRow[]) {
-            if (matchesKtxScope(row.ktx, selectedKtx)) rawBeds.push(row);
-          }
-        }
-      }
-    } else {
-      let from = PAGE_SIZE;
-      for (let p = 1; p < 25; p++) {
-        const { data, error } = await supabase
-          .from('beds')
-          .select(BED_AUDIT_COLS)
-          .order('id', { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
-        if (error) throw new Error(error.message);
-        const list = (data ?? []) as RawBedAuditRow[];
-        for (const row of list) {
-          if (matchesKtxScope(row.ktx, selectedKtx)) rawBeds.push(row);
-        }
-        if (list.length < PAGE_SIZE) break;
-        from += PAGE_SIZE;
-      }
-    }
-  }
+  const rows = await readPages<RawBedAuditRow>(
+    (from, to) => supabase.from('beds')
+      .select('id, ktx, day, phong_so, giuong, status, worker_id, ma_nv, ho_va_ten', { count: 'exact' })
+      .order('id', { ascending: true }).range(from, to),
+    100000, row => row.id, 1000
+  );
+  const rawBeds = rows.filter(row => matchesKtxScope(row.ktx, selectedKtx));
 
   const { kept: uniqueBeds, duplicateRows } = deduplicateBedRows(rawBeds);
   const samples: BedConsistencySample[] = [];

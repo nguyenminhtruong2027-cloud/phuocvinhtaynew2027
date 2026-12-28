@@ -11,7 +11,7 @@ import {
   RoomCapacityMap,
 } from '@/lib/facilityCapacity';
 import { getRoomGenderInfo, normalizeGender } from '@/lib/roomGender';
-import { daysSinceVN } from '@/lib/vnDate';
+import { residenceDaysVN } from '@/lib/vnDate';
 import type { MaintenanceTicket } from '@/lib/maintenanceTickets';
 import { getTicketSlaStatus } from '@/lib/maintenanceTickets';
 import type { BlacklistRecord, DisciplineRecord } from '@/lib/disciplineService';
@@ -123,7 +123,7 @@ export function computeOperationalRisks(input: {
   let female14d = 0;
 
   activeWorkers.forEach(w => {
-    const stayDays = daysSinceVN(w.ngayVaoKTX || w.createdAt);
+    const stayDays = residenceDaysVN(w.ngayVaoKTX);
     if (w.tamTruStatus !== 'registered' && stayDays !== null) {
       if (stayDays > overdueDays) overdueTamTruCount++;
       else if (stayDays >= warnDays) approachingTamTruCount++;

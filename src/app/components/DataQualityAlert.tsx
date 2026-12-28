@@ -30,7 +30,7 @@ import {
 } from '@/lib/facilityCapacity';
 import { normalizeBedLabel, reconcileBedsWithWorkers } from '@/lib/bedSync';
 import { exportMultiSheetExcel } from '@/lib/lazyExcel';
-import { daysSinceVN, getVNDateString } from '@/lib/vnDate';
+import { residenceDaysVN, getVNDateString } from '@/lib/vnDate';
 
 interface GenderConflictRoom {
   ktx: string;
@@ -145,7 +145,7 @@ export default function DataQualityAlert({
 
       if (w?.tamTruStatus !== 'registered') {
         unregisteredTamTru++;
-        const days = daysSinceVN(w?.ngayVaoKTX || w?.createdAt);
+        const days = residenceDaysVN(w?.ngayVaoKTX);
         if (days !== null && days > overdueDays) {
           overdueTamTru++;
         }
