@@ -685,7 +685,7 @@ const WorkerTable = React.memo(function WorkerTable({
           }`}
         >
           {compactView ? (
-            <table className={`w-full border-collapse ${tableMinW} text-left`}>
+            <table className={`v7-roster w-full border-collapse ${tableMinW} text-left`}>
               <thead>
                 <tr className="bg-act border-b border-bdr sticky top-0 z-20">
                   <th className={`pl-3 pr-2 ${headPy} w-14 bg-act`}>

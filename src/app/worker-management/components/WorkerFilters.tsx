@@ -280,15 +280,12 @@ export default function WorkerFilters({ filters, onChange, workers }: Props) {
     <div className="pvt-search bg-surf border border-bdr rounded-2xl p-3 sm:p-5 shadow-xl mb-4 sm:mb-5 space-y-3 sm:space-y-4">
       {/* ── Top Search Bar + Mobile Filter Toggle ── */}
       <div className="relative w-full">
-        <label className="hidden md:flex text-xs font-bold text-tx uppercase tracking-wider mb-1.5 items-center gap-1.5">
-          <Search size={14} className="text-blue-400" />
-          <span>Tìm kiếm nhanh công nhân</span>
-        </label>
         <div className="flex items-center gap-2">
           <div className="relative flex-1 min-w-0">
             <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-mu pointer-events-none" />
             <input
               type="text"
+              aria-label="Tìm kiếm nhanh công nhân"
               placeholder="Tìm họ tên, mã NV, tổ trưởng, CCCD, SĐT, phòng..."
               value={filters.search}
               onChange={e => set('search', e.target.value)}

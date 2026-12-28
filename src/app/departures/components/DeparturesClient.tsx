@@ -335,7 +335,7 @@ export default function DeparturesClient() {
               Điều chuyển · Nghỉ việc
             </h1>
             <p className="text-xs sm:text-sm text-mu mt-0.5">
-              Thống kê theo hồ sơ trong {DEPARTURE_RETENTION_DAYS} ngày. Một người có thể rời KTX nhiều lần. Nhật ký xóa riêng không tính vào tổng.
+              Lịch sử {DEPARTURE_RETENTION_DAYS} ngày · Tính theo lượt rời KTX, không tính nhật ký xóa.
             </p>
           </div>
         </div>
@@ -456,6 +456,7 @@ export default function DeparturesClient() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                style={{display: !selectedTargets.length && !bulkRestoring ? "none" : undefined}}
                 disabled={loadFailed || loading || refreshing || selectedTargets.length === 0 || bulkRestoring}
                 onClick={() => startReview(selectedTargets)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:pointer-events-none text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"

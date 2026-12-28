@@ -2177,7 +2177,7 @@ export default function OccupancyDashboardPage() {
                     {selectedKTX !== 'all' ? `${selectedKTX} · ${kpiBuildings} dãy` : `${totalKTXAll} KTX · ${kpiBuildings} dãy`}
                   </span>
                   <span className="font-mono tabular-nums text-tx font-semibold shrink-0">
-                    {kpiUninstalledRooms > 0 ? `${kpiReadyRooms}/${kpiRooms}P sẵn` : `${kpiRooms}P`}
+                    {kpiUninstalledRooms > 0 ? `${kpiReadyRooms}/${kpiRooms} phòng sẵn` : `${kpiRooms}P`}
                   </span>
                 </div>
               </div>
@@ -2250,8 +2250,8 @@ export default function OccupancyDashboardPage() {
                     {kpiDesignCapacity !== kpiReadyCapacity && (
                       <span className="opacity-80">
                         {capacityMode === 'actual'
-                          ? ` · TK ${kpiDesignCapacity.toLocaleString('vi-VN')}`
-                          : ` · VH ${kpiReadyCapacity.toLocaleString('vi-VN')}`}
+                          ? ` · Thiết kế ${kpiDesignCapacity.toLocaleString('vi-VN')}`
+                          : ` · Khả dụng ${kpiReadyCapacity.toLocaleString('vi-VN')}`}
                       </span>
                     )}
                   </span>
@@ -2265,7 +2265,7 @@ export default function OccupancyDashboardPage() {
                       className="text-wn font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0"
                       title={`${kpiUninstalledRooms} phòng chưa lắp giường (dự kiến thêm ${kpiPendingCapacity.toLocaleString('vi-VN')} chỗ)`}
                     >
-                      {kpiUninstalledRooms}P chưa lắp G
+                      {kpiUninstalledRooms} phòng chưa lắp giường
                     </button>
                   ) : kpiUnderEquippedRooms > 0 ? (
                     <button
@@ -2317,7 +2317,7 @@ export default function OccupancyDashboardPage() {
                 <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] text-mu gap-1 font-tabular">
                   <span className="truncate">
                     {kpiUninstalledRooms > 0
-                      ? `${kpiReadyEmptyRooms}/${kpiReadyRooms}P trống sẵn`
+                      ? `${kpiReadyEmptyRooms}/${kpiReadyRooms} phòng trống`
                       : `${systemMetrics.emptyRooms}/${kpiRooms}P trống (0 CN)`}
                   </span>
                   <span className="text-lnk font-semibold shrink-0">Báo cáo →</span>
@@ -2374,8 +2374,7 @@ export default function OccupancyDashboardPage() {
                         <AnimatedNumber value={urgentTotal} />
                       </div>
                       <p className="text-[11.5px] text-mu font-medium mt-1.5 truncate font-tabular">
-                        {totalMaintenanceCount} CSVC · {overloadedRooms} quá tải · {pendingQrTotal} QR
-                        {tamTruSummary.overdue > 0 ? ` · ${tamTruSummary.overdue} TT quá hạn` : ''}
+                        {[totalMaintenanceCount && `Bảo trì: ${totalMaintenanceCount}`, overloadedRooms && `Quá tải: ${overloadedRooms}`, pendingQrTotal && `QR: ${pendingQrTotal}`, tamTruSummary.overdue && `Tạm trú quá hạn: ${tamTruSummary.overdue}`].filter(Boolean).join(" · ") || "Không có việc tồn"}
                       </p>
                     </div>
                     <div className="pt-2 border-t border-bdr/80 flex items-center justify-between text-[11px] gap-1">
@@ -2393,7 +2392,7 @@ export default function OccupancyDashboardPage() {
                         {syncWarning
                           ? 'Chưa xác minh đủ'
                           : tamTruSummary.overdue > 0
-                            ? `Tạm trú: ${tamTruSummary.overdue} quá hạn`
+                            ? 'Cần rà soát tạm trú'
                             : isDanger
                               ? 'Có mục khẩn / quá tải'
                               : urgentTotal > 0

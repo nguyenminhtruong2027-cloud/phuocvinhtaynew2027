@@ -2450,7 +2450,8 @@ export default function BedManagementClient() {
           </div>
         </div>
 
-        {!!roomCoverage.total && <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-xl border border-bdr bg-surf px-3 py-2 text-xs text-mu">
+        <div className="v7-coverage flex flex-wrap items-center justify-between gap-2">
+        {!!roomCoverage.total && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-mu">
           <b className="text-tx">{roomCoverage.total} phòng lưu trú</b>
           <span>{roomCoverage.fitted} đã lắp giường</span>
           <span className={roomCoverage.missing ? 'text-wn' : ''}>{roomCoverage.missing} chưa lắp giường</span>
@@ -2469,6 +2470,7 @@ export default function BedManagementClient() {
             {arrivalPlan.allocations.map(a=><p key={a.key}>{a.key.split('||').join(' · ')} — {a.places} người</p>)}
           </>}</div>}
         </details>
+        </div>
         {/* Clean Stats Strip (2-col mobile / 3-col sm / 6-col desktop) */}
         <div className="pvt-bed-counts grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 sm:gap-2.5">
           {[

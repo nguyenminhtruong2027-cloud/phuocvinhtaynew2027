@@ -5,6 +5,7 @@ import ResponsiveToaster from '@/components/ResponsiveToaster';
 import '../styles/tailwind.css';
 import '@/styles/index.css';
 import '@/styles/workspace.css';
+import '@/styles/v7.css';
 import { AuthProvider } from '@/context/AuthContext';
 import { AuditProvider } from '@/context/AuditContext';
 import { WorkerProvider } from '@/context/WorkerContext';

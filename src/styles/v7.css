@@ -1,0 +1,54 @@
+/* Screen only: keep print layouts and classic density independent. */
+@media screen {
+  :root:not([data-layout=classic]) .pvt-workspace {
+    & aside nav a {border-radius:9px; font-variant-numeric:tabular-nums}
+    & aside nav a[aria-current=page] {box-shadow:inset 3px 0 var(--lnk)}
+    & .pvt-topbar button:not(.rounded-full) {border-radius:10px}
+    & aside nav a:focus-visible {outline:2px solid var(--lnk);outline-offset:-2px}
+  }
+  :root:not([data-layout=classic]) .pvt-workspace main {
+    --radius: 12px;
+    --panel-shadow: 0 1px 3px var(--sh);
+    & :is(.surface-elevated,.bg-surf.border.rounded-2xl,.pvt-search,.pvt-report-filter) {border-radius:var(--radius)}
+    & :is(.pvt-module,.pvt-titlebar) {padding-bottom:.6rem;gap:.65rem}
+    & :is(.pvt-report-kpi,.pvt-metrics) {gap:.8rem;font-variant-numeric:tabular-nums}
+    & .pvt-metrics .pvt-metric.surface-elevated {border-top-width:2px}
+    & .pvt-metric p.truncate {white-space:normal;overflow-wrap:anywhere}
+    & :is(button,a,summary):focus-visible {outline:2px solid var(--lnk);outline-offset:2px}
+    & .v7-coverage details[open] {flex-basis:100%;min-width:0}
+    & .v7-coverage summary {color:var(--lnk)}
+    & :is(.pvt-bed-counts,.pvt-departures) {
+      grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;
+      background:var(--bdr);border:1px solid var(--bdr);border-radius:12px;
+      font-variant-numeric:tabular-nums;
+    }
+    & :is(.pvt-bed-counts,.pvt-departures) > :is(button,div) {
+      padding:.55rem .7rem;border:0;border-radius:0;box-shadow:none;
+    }
+    & .pvt-departures button:is(:hover,[aria-pressed=true]) {background:var(--act)}
+    & .pvt-departures button[aria-pressed=true] {box-shadow:inset 0 -3px var(--lnk)}
+    & :is(.pvt-bed-counts,.pvt-departures) > :first-child {border-start-start-radius:11px}
+    & :is(.pvt-bed-counts,.pvt-departures) > :last-child {border-end-end-radius:11px}
+    & :is(.v7-roster,.pvt-leavers table) :is(th,td) {padding-inline:.4rem}
+    & .v7-roster {min-width:56rem}
+    & .v7-roster td:nth-child(3) {max-width:15rem;white-space:normal;overflow-wrap:anywhere}
+    & .v7-roster td:nth-child(3) p {display:flex}
+    & .pvt-metric > div:last-child {flex-wrap:wrap;row-gap:.25rem}
+    & .pvt-metric > div:last-child > span.truncate {white-space:normal}
+    & .pvt-metrics {align-items:stretch}
+    & .pvt-report-kpi > div {gap:.5rem}
+    & .pvt-report-kpi > div > div:first-child {min-width:0;overflow-wrap:anywhere}
+    & .pvt-leavers table td:nth-child(3) {min-width:8.5rem}
+    & .pvt-leavers table tbody td {padding-block:.65rem}
+    & :is(.pvt-leavers,.v7-roster) thead th {white-space:normal;letter-spacing:0}
+  }
+}
+@media screen and (min-width: 900px) {
+  :root[data-density=compact]:not([data-layout=classic]) .pvt-workspace main {--flow:.58rem}
+  :root:not([data-layout=classic]) .pvt-workspace main :is(.pvt-bed-counts,.pvt-departures) {grid-template-columns:repeat(6,minmax(0,1fr))}
+  :root:not([data-layout=classic]):not([data-density=airy]) .pvt-workspace main {
+    --flow:.8rem;
+    & :is(.max-w-screen-2xl,.pvt-leavers)[class*="space-y-"] {padding-inline:1.15rem;padding-top:1rem}
+    & :is(.pvt-search,.pvt-report-filter,div:has(> .pvt-bed-counts)) {padding:.8rem}
+  }
+}

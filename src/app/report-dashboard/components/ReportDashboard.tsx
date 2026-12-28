@@ -1421,8 +1421,8 @@ export default function ReportDashboard() {
                     {stats.uninstalledRooms > 0 || stats.designCapacity !== stats.readyCapacity
                       ? (() => {
                           const notes: string[] = [];
-                          if (stats.uninstalledRooms > 0) notes.push(`${stats.uninstalledRooms}P chưa lắp G`);
-                          if (stats.underEquippedRooms > 0) notes.push(`${stats.underEquippedRooms}P thiếu giường`);
+                          if (stats.uninstalledRooms > 0) notes.push(`${stats.uninstalledRooms} phòng chưa lắp giường`);
+                          if (stats.underEquippedRooms > 0) notes.push(`${stats.underEquippedRooms} phòng thiếu giường`);
                           const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
                           return capacityMode === 'design'
                             ? `Thiết kế: ${stats.designCapacity.toLocaleString('vi-VN')} · Khả dụng: ${stats.readyCapacity.toLocaleString('vi-VN')}${suffix}`
@@ -1456,11 +1456,11 @@ export default function ReportDashboard() {
 
               <div className="bg-surf rounded-2xl border border-bdr/60 p-5 shadow-xl flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-bold text-mu uppercase tracking-wider">THIẾU PHÒNG</p>
-                  <h3 className="text-3xl font-extrabold text-dgr font-tabular mt-1">{stats.missingData}</h3>
+                  <p className="text-xs font-bold text-mu uppercase tracking-wider">CHƯA PHÂN PHÒNG</p>
+                  <h3 className={`text-3xl font-extrabold font-tabular mt-1 ${stats.missingData ? "text-dgr" : "text-tx"}`}>{stats.missingData}</h3>
                   <p className="text-xs text-mu mt-1">Chưa phân phòng / dãy</p>
                 </div>
-                <div className="w-13 h-13 rounded-2xl tint-dgr border border-dgr text-dgr flex items-center justify-center p-3">
+                <div className={`w-13 h-13 rounded-2xl border flex items-center justify-center p-3 ${stats.missingData ? "tint-dgr border-dgr text-dgr" : "border-bdr text-mu"}`}>
                   <AlertCircle className="w-6 h-6" />
                 </div>
               </div>
