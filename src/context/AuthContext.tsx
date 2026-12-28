@@ -23,6 +23,7 @@ import {titles, positions, manages, type Position} from '@/lib/ktxV5';
 export type UserRole = Position | 'technician';
 export type { CapabilityKey, UserPermissionsMap, UserCloudPreferences };
 
+const v5Ready = process.env.NEXT_PUBLIC_KTX_RBAC_V5 === 'enabled';
 const PROFILE_CACHE_KEY = 'ktx_profile_cache_v1';
 
 function readCachedProfile(userId: string): AppUser | null {
@@ -228,6 +229,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loadUserProfile = useCallback(async (userId: string, email: string, force = false) => {
+    if (!force && v5Ready && loadingUserIdRef.current === userId) return;
     if (!force && (loadedUserIdRef.current === userId || loadingUserIdRef.current === userId)) {
       setLoading(false);
       return;
@@ -235,11 +237,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // Hydrate immediately from verified-session profile cache while refreshing from server
     const cached = readCachedProfile(userId);
-    if (cached && !loadedUserIdRef.current) {
+    if (!v5Ready && cached && !loadedUserIdRef.current) {
       setCurrentUserState(cached);
     }
 
     loadingUserIdRef.current = userId;
+    const rejectProfile = () => {
+      if (loadingUserIdRef.current !== userId) return;
+      loadedUserIdRef.current = null;
+      clearCachedProfile();
+      invalidateCachedData();
+      setCurrentUserState(null);
+    };
     try {
       const cols = supportsExtendedProfileColsRef.current
         ? 'id, email, full_name, role, assigned_blocks, permissions, preferences'
@@ -264,6 +273,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         error = fallbackRes.error;
       }
 
+      if (v5Ready) {
+        if (loadingUserIdRef.current !== userId) return;
+        // V5 roles must come from the current server profile, never a cached role or implicit staff.
+        if (error || !data || data.id !== userId || !positions.includes(data.role as Position)) {
+          rejectProfile();
+          return;
+        }
+      }
       if (!error && data) {
         const resolvedUser: AppUser = {
           id: String(data.id),
@@ -353,6 +370,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
       }
     } catch {
+      if (v5Ready) { rejectProfile(); return; }
       if (cached) {
         loadedUserIdRef.current = userId;
         setCurrentUserState(cached);
@@ -634,8 +652,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const isSubAdmin = currentUser?.role === 'admin';
-  const isAdmin = isSuperAdmin || isSubAdmin;
-  const isStaff = currentUser?.role === 'staff' || currentUser?.role === 'coordinator';
+  // Existing isAdmin call sites skip all block checks. V5 admins are scoped operators.
+  const isAdmin = isSuperAdmin || (!v5Ready && isSubAdmin);
+  const isStaff = currentUser?.role === 'staff' || currentUser?.role === 'coordinator' || (v5Ready && isSubAdmin);
   const isTechnician = currentUser?.role === 'technician';
   const isManager = currentUser?.role === 'coordinator';
 
@@ -708,12 +727,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const canOperateMaintenance = isAdmin || isTechnician || effectiveCapabilities.maintenance_operate;
-  const canCreateMaintenanceTicket = isAdmin || isTechnician || isStaff || effectiveCapabilities.maintenance_operate;
+  const canCreateMaintenanceTicket = canOperateMaintenance || (!v5Ready && isStaff);
   const canDeleteResolvedTicket = false;
   const canDeleteSingle = isAdmin || effectiveCapabilities.workers_write;
   const canBulkDelete = isSuperAdmin;
   const canDeleteAll = isSuperAdmin;
-  const canManageAccounts = isAdmin || (isManager && effectiveCapabilities.accounts_manage);
+  const canManageAccounts = isAdmin || ((isManager || isSubAdmin) && effectiveCapabilities.accounts_manage);
   const canManageAdmins = isSuperAdmin;
   const canRunMigrations = isSuperAdmin;
   const canConfigKTX = isSuperAdmin;
@@ -744,7 +763,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (targetRole!=='super_admin') {
           return {
             canEdit: true,
-            canDelete: !isSelf,
+            canDelete: false,
             canChangeRole: true,
           };
         }
@@ -762,7 +781,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /**
    * Returns true if the current user can write (add/edit/delete) workers in the given KTX + block combination.
-   * Super Admin & Admin can write to all blocks. Staff / versatile accounts require `workers_write` capability + block scope.
+   * Only the global administrator bypasses block checks in V5. Staff / versatile accounts require `workers_write` capability + block scope.
    */
   const canWriteBlock = useCallback((blockName: string, ktxName?: string): boolean => {
     if (isAdmin) return true;
@@ -773,8 +792,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /**
    * Maintenance scope check:
-   * - Admin/Super Admin: full campus
-   * - Technician (or staff granted maintenance_operate with empty assignedBlocks): full campus; non-empty = restricted to assigned blocks
+   * - Global administrator: full campus
+   * - Legacy technician without assigned blocks: full campus
    * - Staff: restricted to assigned blocks
    */
   const canAccessMaintenanceBlock = useCallback((blockName: string, ktxName?: string): boolean => {

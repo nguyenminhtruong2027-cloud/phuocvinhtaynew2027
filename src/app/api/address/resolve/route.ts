@@ -131,7 +131,7 @@ export async function POST(req: NextRequest) {
         .eq('id', userId)
         .maybeSingle();
       const role = String(profile?.role || '').toLowerCase();
-      isStaff = ['super_admin', 'admin', 'staff', 'technician'].includes(role);
+      isStaff = ['super_admin', 'admin', 'coordinator', 'staff', 'technician'].includes(role);
     }
     if (!isStaff) {
       return NextResponse.json(

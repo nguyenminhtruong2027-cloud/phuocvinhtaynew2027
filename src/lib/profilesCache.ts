@@ -8,10 +8,11 @@ export interface CachedProfileRow {
   id: string;
   full_name: string;
   email: string;
-  role: 'super_admin' | 'admin' | 'staff' | 'technician';
+  role: 'super_admin' | 'admin' | 'coordinator' | 'staff' | 'technician';
   assigned_blocks: string[];
 }
 
+const v5Ready = process.env.NEXT_PUBLIC_KTX_RBAC_V5 === 'enabled';
 const PROFILES_TTL_MS = 10 * 60_000;
 let _profilesCache: CachedProfileRow[] | null = null;
 let _profilesLoadedAt = 0;
@@ -22,6 +23,7 @@ function normalizeRole(raw: unknown): CachedProfileRow['role'] {
   const r = String(raw || '').toLowerCase().trim();
   if (r === 'super_admin') return 'super_admin';
   if (r === 'admin') return 'admin';
+  if (r === 'coordinator') return 'coordinator';
   if (r === 'technician') return 'technician';
   return 'staff';
 }
@@ -29,6 +31,7 @@ function normalizeRole(raw: unknown): CachedProfileRow['role'] {
 function normalizeProfiles(rows: unknown[]): CachedProfileRow[] {
   return rows
     .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+    .filter(r => ['super_admin', 'admin', 'coordinator', 'staff', 'technician'].includes(String(r.role ?? '').toLowerCase().trim()))
     .map((r, idx) => ({
       id: String(r.id || `sp-${idx}`),
       full_name: String(r.full_name ?? r.name ?? '').trim(),
@@ -44,7 +47,7 @@ export function hydrateProfilesCache(rows: unknown[]): CachedProfileRow[] {
   const normalized = normalizeProfiles(rows);
   _profilesCache = normalized;
   _profilesLoadedAt = Date.now();
-  setCachedData(CACHE_KEYS.PROFILES_LIST, normalized, { persist: true });
+  if (!v5Ready) setCachedData(CACHE_KEYS.PROFILES_LIST, normalized, { persist: true });
   return normalized;
 }
 
@@ -94,11 +97,11 @@ export async function fetchProfilesCached(forceRefresh = false): Promise<CachedP
   ensureProfilesRealtime();
   const now = Date.now();
 
-  if (!forceRefresh && _profilesCache && now - _profilesLoadedAt < PROFILES_TTL_MS) {
+  if (!v5Ready && !forceRefresh && _profilesCache && now - _profilesLoadedAt < PROFILES_TTL_MS) {
     return _profilesCache;
   }
 
-  if (!forceRefresh && !_profilesCache) {
+  if (!v5Ready && !forceRefresh && !_profilesCache) {
     const warm = getCachedData<CachedProfileRow[]>(CACHE_KEYS.PROFILES_LIST, PROFILES_TTL_MS, { persist: true });
     if (warm && warm.length > 0) {
       _profilesCache = warm;
@@ -122,9 +125,9 @@ export async function fetchProfilesCached(forceRefresh = false): Promise<CachedP
       if (!error && Array.isArray(data)) {
         return hydrateProfilesCache(data);
       }
-      return _profilesCache || [];
+      return v5Ready ? [] : _profilesCache || [];
     } catch {
-      return _profilesCache || [];
+      return v5Ready ? [] : _profilesCache || [];
     } finally {
       _inflightProfiles = null;
     }

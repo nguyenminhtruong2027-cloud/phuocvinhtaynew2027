@@ -1,4 +1,4 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.118.0';
 
 declare const Deno: {
   serve: (handler: (req: Request) => Promise<Response>) => void;
@@ -17,6 +17,7 @@ Deno?.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') return new Response(null,{status:405,headers:corsHeaders});
   try {
     const authHeader = req?.headers?.get('Authorization');
     if (!authHeader) {
@@ -79,7 +80,7 @@ Deno?.serve(async (req) => {
       .single();
 
     const callerRole = callerProfile?.role;
-    if (callerRole !== 'super_admin' && callerRole !== 'admin') {
+    if (callerRole !== 'super_admin') {
       return new Response(JSON.stringify({ error: 'Bạn không có quyền xóa tài khoản.' }), {
         status: 403,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -107,7 +108,7 @@ Deno?.serve(async (req) => {
       .eq('id', user_id)
       .maybeSingle();
 
-    if (targetProfile?.role === 'super_admin') {
+    if (!targetProfile || targetProfile.role === 'super_admin') {
       return new Response(JSON.stringify({ error: 'Tài khoản Quản trị tối cao (Super Admin) được bảo vệ tuyệt đối, không thể xóa.' }), {
         status: 403,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -121,7 +122,7 @@ Deno?.serve(async (req) => {
       });
     }
 
-    await supabaseAdmin.from('profiles').delete().eq('id', user_id);
+    // profiles_id_fkey cascades only after successful Auth deletion.
     const { error: authDeleteErr } = await supabaseAdmin.auth.admin.deleteUser(user_id);
 
     if (authDeleteErr && !authDeleteErr.message.toLowerCase().includes('not found')) {
@@ -137,7 +138,7 @@ Deno?.serve(async (req) => {
     });
   } catch (err) {
     return new Response(JSON.stringify({
-      error: `Lỗi server: ${err instanceof Error ? err.message : String(err)}`
+      error: 'Lỗi xử lý tài khoản.'
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

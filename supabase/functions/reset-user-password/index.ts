@@ -1,4 +1,4 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.118.0';
 
 declare const Deno: {
   serve: (handler: (req: Request) => Promise<Response>) => void;
@@ -17,6 +17,7 @@ Deno?.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') return new Response(null,{status:405,headers:corsHeaders});
   try {
     const authHeader = req?.headers?.get('Authorization');
     if (!authHeader) {
@@ -79,7 +80,7 @@ Deno?.serve(async (req) => {
       .single();
 
     const callerRole = callerProfile?.role;
-    if (callerRole !== 'super_admin' && callerRole !== 'admin') {
+    if (callerRole !== 'super_admin') {
       return new Response(JSON.stringify({ error: 'Bạn không có quyền đặt lại mật khẩu tài khoản.' }), {
         status: 403,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -138,7 +139,7 @@ Deno?.serve(async (req) => {
     });
   } catch (err) {
     return new Response(JSON.stringify({
-      error: `Lỗi server: ${err instanceof Error ? err.message : String(err)}`,
+      error: 'Lỗi xử lý tài khoản.',
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

@@ -1,5 +1,6 @@
 'use client';
 
+import { ImportUnconfirmed } from '@/lib/excelTransaction';
 import React, { useRef, useState } from 'react';
 
 import {
@@ -29,7 +30,7 @@ interface ParsedCandidate {
 interface GroupExcelIntakeModalProps {
   existingWorkers: Worker[];
   defaultKtx: string;
-  onImportWorkers: (rows: Worker[]) => Promise<void>;
+  onImportWorkers: (rows: Worker[]) => Promise<boolean>;
   onImportedIds: (workerIds: string[], unitHint?: string) => void;
   onClose: () => void;
 }
@@ -104,6 +105,7 @@ export default function GroupExcelIntakeModal({
     setFileName(file.name);
     setParsing(true);
     try {
+      setCandidates([]);
       const [buf, blacklist, departed] = await Promise.all([
         file.arrayBuffer(),
         fetchBlacklist().then(res => res.data).catch(() => [] as BlacklistRecord[]),
@@ -112,6 +114,7 @@ export default function GroupExcelIntakeModal({
 
       const XLSX = await import('xlsx');
       const wb = XLSX.read(buf, { type: 'array' });
+      if (wb.SheetNames.length !== 1) throw new Error('Tệp nhập phải có đúng một trang tính.');
       const firstSheet = wb.Sheets[wb.SheetNames[0]];
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
 
@@ -141,7 +144,7 @@ export default function GroupExcelIntakeModal({
 
       rawRows.forEach((raw, idx) => {
         const hoVaTen = pickCol(raw, ['hovaten', 'hoten', 'tencongnhan', 'fullname', 'name']);
-        if (!hoVaTen) return;
+        if (!hoVaTen) throw new Error('Thiếu họ tên ở dòng dữ liệu ' + (idx+1));
 
         const maNV = pickCol(raw, ['manv', 'manhanvien', 'workercode', 'msnv']);
         const cccd = pickCol(raw, ['cccd', 'cmnd', 'socccd', 'idcard']);
@@ -250,7 +253,13 @@ export default function GroupExcelIntakeModal({
     setImporting(true);
     try {
       const workersToImport = readyRows.map(c => c.worker);
-      await onImportWorkers(workersToImport);
+      if (readyRows.length !== candidates.length) throw new Error('Dừng cả tệp. Hãy xử lý các dòng trùng hoặc thuộc danh sách chặn.');
+      const refreshed = await onImportWorkers(workersToImport);
+      if (!refreshed) {
+        toast.warning('Đã lưu toàn bộ. Tải lại danh sách trước khi xếp phòng, không nhập lại tệp.');
+        onClose();
+        return;
+      }
       const unitCounts = new Map<string, number>();
       workersToImport.forEach(w => {
         if (w.donVi) unitCounts.set(w.donVi, (unitCounts.get(w.donVi) || 0) + 1);
@@ -260,6 +269,7 @@ export default function GroupExcelIntakeModal({
       onImportedIds(workersToImport.map(w => w.id), primaryUnit);
       onClose();
     } catch (err: any) {
+      if (err instanceof ImportUnconfirmed) onClose();
       toast.error(err?.message || 'Không thể nhập đoàn công nhân.');
     } finally {
       setImporting(false);

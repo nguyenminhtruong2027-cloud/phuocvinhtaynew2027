@@ -1,4 +1,4 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.118.0';
 
 declare const Deno: {
   serve: (handler: (req: Request) => Promise<Response>) => void;
@@ -17,6 +17,7 @@ Deno?.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') return new Response(null,{status:405,headers:corsHeaders});
   try {
     const authHeader = req?.headers?.get('Authorization');
     if (!authHeader) {
@@ -79,18 +80,26 @@ Deno?.serve(async (req) => {
       .single();
 
     const callerRole = callerProfile?.role;
-    if (profileCheckError || !callerRole || (callerRole !== 'super_admin' && callerRole !== 'admin')) {
+    if (profileCheckError || !callerRole || (callerRole !== 'super_admin' && callerRole !== 'admin' && callerRole !== 'coordinator')) {
       return new Response(JSON.stringify({ error: 'Chỉ Admin hoặc Super Admin mới có quyền tạo tài khoản.' }), {
         status: 403,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
-    const { email, password, full_name, role, assigned_blocks } = await req?.json();
+    const { email, password, full_name, role, assigned_blocks, permissions = {}, lock_id, locked } = await req?.json();
     const targetRole = (role || 'staff') as string;
+    const client=createClient(supabaseUrl,anonKey!,{global:{headers:{Authorization:'Bearer '+jwt}},auth:{persistSession:false,autoRefreshToken:false}});
+    const {data:allowed,error:denied}=await client.rpc('ktx_v5_check_account',{target:lock_id??null,new_role:lock_id?null:targetRole,blocks:assigned_blocks??[],caps:permissions});
+    if(denied || allowed!==true)return new Response(JSON.stringify({error:'Không đủ quyền hoặc vượt phạm vi quản lý.'}),{status:403,headers:corsHeaders});
+    if(lock_id){
+      if(typeof locked!=='boolean')return new Response(null,{status:400,headers:corsHeaders});
+      const {error}=await supabaseAdmin.auth.admin.updateUserById(lock_id,{ban_duration:locked?'876000h':'none'});
+      return new Response(JSON.stringify(error?{error:'Không đổi được trạng thái tài khoản.'}:{success:true}),{status:error?400:200,headers:corsHeaders});
+    }
 
-    if (!['admin', 'staff', 'technician'].includes(targetRole)) {
-      return new Response(JSON.stringify({ error: 'Vai trò tạo mới chỉ được phép là Admin, Chuyên viên hoặc Kỹ thuật viên.' }), {
+    if (!['admin','coordinator','staff','medical'].includes(targetRole)) {
+      return new Response(JSON.stringify({ error: 'Chức danh không hợp lệ.' }), {
         status: 403,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
@@ -117,12 +126,13 @@ Deno?.serve(async (req) => {
       });
     }
 
-    const effectiveBlocks = targetRole === 'admin' ? [] : (assigned_blocks ?? []);
+    const effectiveBlocks = assigned_blocks ?? [];
 
     const { data: newUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
+      ban_duration: '876000h',
       user_metadata: { full_name, role: targetRole },
     });
 
@@ -155,17 +165,20 @@ Deno?.serve(async (req) => {
         full_name,
         role: targetRole,
         assigned_blocks: effectiveBlocks,
+        permissions,
       }, { onConflict: 'id' });
 
     if (profileError) {
       return new Response(JSON.stringify({
-        error: `Tạo Auth thành công nhưng lỗi lưu profile: ${profileError.message}`
+        error: 'Không lưu được hồ sơ. Tài khoản vẫn bị khóa.'
       }), {
         status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
+    const {error:activationError}=await supabaseAdmin.auth.admin.updateUserById(newUserId,{ban_duration:'none'});
+    if(activationError)return new Response(JSON.stringify({error:'Đã tạo tài khoản nhưng chưa mở khóa.'}),{status:500,headers:corsHeaders});
     return new Response(JSON.stringify({
       success: true,
       user: {
@@ -181,7 +194,7 @@ Deno?.serve(async (req) => {
     });
   } catch (err) {
     return new Response(JSON.stringify({
-      error: `Lỗi server: ${err instanceof Error ? err.message : String(err)}`
+      error: 'Lỗi xử lý tài khoản.'
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

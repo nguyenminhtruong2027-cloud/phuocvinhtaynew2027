@@ -257,8 +257,16 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
       });
     });
 
-    return groups;
-  }, [ktxGroups, functionalDaysByKtx]);
+    if (!v5Ready || isSuperAdmin) return groups;
+    const own = currentUser?.assignedBlocks ?? [];
+    const allowed = (block: string) => scopeContains(own, [block]);
+    return groups.map(group => ({
+      ...group,
+      accommodationBlocks: group.accommodationBlocks.filter(allowed),
+      functionalBlocks: group.functionalBlocks.filter(allowed),
+      blocks: group.blocks.filter(allowed),
+    })).filter(group => group.blocks.length || hasCampusWildcard(own, group.ktx));
+  }, [ktxGroups, functionalDaysByKtx, isSuperAdmin, currentUser?.assignedBlocks]);
 
   const allFunctionalDayLabels = useMemo(() => {
     const set = new Set<string>();
@@ -434,7 +442,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
         const {data,error}=await supabase.rpc('ktx_v5_accounts');
         if(request!==profileRequest.current)return;
         if(error||!Array.isArray(data)){setProfiles([]);throw Error('scope')}
-        setProfiles(data);
+        setProfiles(data.map(p => ({ ...p, assigned_blocks: p.assigned_blocks ?? [], permissions: sanitizePermissionsMap(p.permissions) })));
         return;
       }
       // Fetch independent data together. Never replace newer results with an older response.
@@ -532,10 +540,17 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
 
   useEffect(() => {
     if (authLoading || !isAdmin) return;
+    if (v5Ready) {
+      setProfiles([]);
+      setShowModal(false);
+      setEditTarget(null);
+      setResetTarget(null);
+      setDeleteTarget(null);
+    }
     void loadProfiles();
     const requests = profileRequest;
     return () => { requests.current++; };
-  }, [loadProfiles, authLoading, isAdmin, currentUser?.id]);
+  }, [loadProfiles, authLoading, isAdmin, currentUser?.id, currentUser?.role, currentUser?.assignedBlocks, currentUser?.permissions]);
 
   // Loading state while checking auth
   if (authLoading) {
@@ -608,9 +623,20 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
     return true;
   });
 
+  const blockedGrants = (role: UserRole, caps: UserPermissionsMap) => {
+    if (!v5Ready || isSuperAdmin) return [];
+    const requested = resolveEffectiveCapabilities(role, caps);
+    return CAPABILITY_DEFINITIONS.filter(cap => requested[cap.key] && !effectiveCapabilities[cap.key]);
+  };
+  const limitedGrants = (role: UserRole, caps: UserPermissionsMap = {}) => {
+    const result = { ...caps };
+    for (const {key} of blockedGrants(role, caps)) result[key] = false;
+    return result;
+  };
+
   const openAdd = () => {
     setEditTarget(null);
-    setForm({ ...emptyForm, role: 'staff' });
+    setForm({ ...emptyForm, role: 'staff', permissions: limitedGrants('staff') });
     setFormError('');
     setShowModal(true);
   };
@@ -623,7 +649,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
     }
     const rawAssigned = profile.assigned_blocks ?? [];
     let normalizedAssigned = rawAssigned;
-    if (permissionKtxGroups.length > 0 && rawAssigned.length > 0) {
+    if (!v5Ready && permissionKtxGroups.length > 0 && rawAssigned.length > 0) {
       const canonical = new Set<string>();
       permissionKtxGroups.forEach(group => {
         if (hasCampusWildcard(rawAssigned, group.ktx)) {
@@ -647,6 +673,14 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
       if (canonical.size > 0) {
         normalizedAssigned = Array.from(canonical);
       }
+    }
+    if (v5Ready) {
+      // Preserve entries from hidden campuses and unloaded areas when editing a name.
+      normalizedAssigned = rawAssigned.map(entry => {
+        const {ktx, day} = splitAssignedBlockEntry(entry);
+        if (!ktx || !day) return entry;
+        return isCampusWildcardDay(day) ? makeCampusWildcardEntry(ktx) : [ktx, day].join(' - ');
+      });
     }
     setEditTarget(profile);
     setForm({
@@ -681,7 +715,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
     setForm(f => ({
       ...f,
       role: canManageAdmins || preset.recommendedBaseRole !== 'admin' ? preset.recommendedBaseRole : f.role,
-      permissions: { ...preset.permissions },
+      permissions: limitedGrants(preset.recommendedBaseRole, preset.permissions),
     }));
   };
 
@@ -777,14 +811,34 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
     const effectivePermissions: UserPermissionsMap =
       ['super_admin','medical'].includes(requestedRole) ? {} : sanitizePermissionsMap(form.permissions);
 
+    if (v5Ready && requestedRole === 'medical') {
+      const zones = new Set(effectiveBlocks.map(b => normKtxText(splitAssignedBlockEntry(b).ktx)));
+      if (zones.size !== 1 || zones.has('')) {
+        setFormError('Nhân viên y tế chỉ phụ trách một khu KTX. Chọn một hoặc nhiều dãy cùng khu.');
+        return;
+      }
+    }
     if(v5Ready&&requestedRole!=='super_admin'&&(!effectiveBlocks.length||(!isSuperAdmin&&!scopeContains(currentUser.assignedBlocks,effectiveBlocks)))){setFormError('Chọn khu và dãy nằm trong phạm vi phụ trách.');return}
+    const blocked = blockedGrants(requestedRole, effectivePermissions);
+    if (blocked.length) {
+      setFormError('Cần quản trị cấp trên xử lý các quyền vượt phạm vi của bạn: ' + blocked.map(c => c.shortLabel).join(', '));
+      return;
+    }
     if(!isSuperAdmin&&CAPABILITY_DEFINITIONS.some(({key})=>effectivePermissions[key]===true&&!effectiveCapabilities[key])){setFormError('Không được cấp quyền vượt quá quyền của mình.');return}
     setSubmitting(true);
     setFormError('');
 
     try {
       if (editTarget) {
-        if(v5Ready&&requestedRole!=='super_admin'){
+        if (v5Ready && requestedRole === 'super_admin') {
+          const {data, error} = await supabase.from('profiles')
+            .update({full_name: form.full_name.trim()})
+            .eq('id', editTarget.id).select('id').single();
+          if (error || !data) {
+            setFormError('Không thể cập nhật tên tài khoản.');
+            return;
+          }
+        } else if(v5Ready){
           const {error}=await supabase.rpc('ktx_v5_edit_account',{target:editTarget.id,new_role:requestedRole,blocks:effectiveBlocks,display_name:form.full_name.trim(),caps:effectivePermissions});
           if(error){setFormError('Không thể cập nhật. Kiểm tra cấp quản trị và phạm vi.');return}
         }else{
@@ -840,6 +894,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
           `Cập nhật tài khoản ${form.email} (${form.full_name.trim()}) → vai trò ${requestedRole}${customCount > 0 ? ` (+${customCount} quyền tùy chỉnh)` : ''}`
         );
         setShowModal(false);
+        if (v5Ready) await loadProfiles();
         showToast(`Đã cập nhật tài khoản ${form.full_name} thành công.`, 'success');
       } else {
         let createdUserId: string | null = null;
@@ -981,6 +1036,10 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
         return;
       }
 
+      if (v5Ready && !deletedInEdge) {
+        showToast('Chưa xác nhận được kết quả xóa tài khoản. Hãy làm mới danh sách.', 'error');
+        return;
+      }
       if (!deletedInEdge) {
         const { error: delErr } = await supabase.from('profiles').delete().eq('id', deleteTarget.id);
         if (delErr) {
@@ -1806,7 +1865,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
                     <select
                       className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
                       value={form.role}
-                      onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole, permissions:{} }))}
+                      onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole, permissions: limitedGrants(e.target.value as UserRole) }))}
                     >
                       <option value="staff">Chuyên viên quản lý · Lưu trú và kỹ thuật</option>
                     <option disabled={!v5Ready||currentUser?.role==='coordinator'} value="coordinator">Cán bộ đầu mối · Admin cấp 2{!v5Ready?' · Chờ V5':''}</option>
@@ -1820,7 +1879,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
                   <select
                     className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
                     value={form.role}
-                    onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole, permissions:{} }))}
+                    onChange={e => setForm(f => ({ ...f, role: e.target.value as UserRole, permissions: limitedGrants(e.target.value as UserRole) }))}
                   >
                     <option value="staff">Chuyên viên quản lý · Lưu trú và kỹ thuật</option>
                     <option disabled={!v5Ready||currentUser?.role==='coordinator'} value="coordinator">Cán bộ đầu mối · Admin cấp 2{!v5Ready?' · Chờ V5':''}</option>
@@ -1841,7 +1900,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
                       </span>
                     </label>
                     <span className="text-[11px] text-muted-foreground">
-                      Chỉ trong phạm vi được giao
+                      {form.role === 'medical' ? 'Chọn các dãy trong một khu KTX' : 'Chỉ trong phạm vi được giao'}
                     </span>
                   </div>
 
@@ -1896,6 +1955,7 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
                               </span>
                               <button
                                 type="button"
+                                disabled={v5Ready && !isSuperAdmin && !hasCampusWildcard(currentUser?.assignedBlocks, group.ktx)}
                                 onClick={() => toggleCampusWildcard(group)}
                                 title="Gán quyền quản lý toàn bộ các dãy hiện tại và tương lai của khu KTX này"
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
@@ -2020,18 +2080,22 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
                     </label>
                     <button
                       type="button"
-                      onClick={() => setForm(f => ({ ...f, permissions: {} }))}
+                      onClick={() => setForm(f => ({ ...f, permissions: limitedGrants(f.role) }))}
                       className="text-[11px] font-semibold text-lnk hover:underline cursor-pointer"
                     >
                       Đặt về mặc định vai trò
                     </button>
                   </div>
 
+                  {blockedGrants(form.role, {}).length > 0 && (
+                    <p className="text-xs text-wn">Bạn không thể cấp một số quyền mặc định của chức danh này. Hãy liên hệ quản trị cấp trên nếu cần cấp đủ quyền.</p>
+                  )}
+
                   {/* Quick Role Preset Templates */}
                   <div className="space-y-1.5">
                     <p className="text-[11px] text-muted-foreground">Mẫu quyền theo nghiệp vụ</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {ROLE_PRESET_TEMPLATES.filter(p=>!['coordinator','medical'].includes(p.id)||(v5Ready&&(p.id!=='coordinator'||currentUser?.role!=='coordinator'))).map(preset => (
+                      {ROLE_PRESET_TEMPLATES.filter(p=>!v5Ready || p.id !== 'executive_readonly').filter(p=>!['coordinator','medical'].includes(p.id)||(v5Ready&&(p.id!=='coordinator'||currentUser?.role!=='coordinator'))).map(preset => (
                         <button
                           key={preset.id}
                           type="button"
@@ -2063,7 +2127,11 @@ export default function UserManagementClient({initialTrial = false}: {initialTri
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                                 {caps.map(cap => {
                                   const checked = Boolean(effective[cap.key]);
-                                  const locked = !isSuperAdmin && (!effectiveCapabilities[cap.key] || !!cap.adminOnlyGrant);
+                                  const roleRestricted = v5Ready && (
+                                    (cap.key === 'accounts_manage' && !['admin', 'coordinator'].includes(form.role)) ||
+                                    (cap.key === 'audit_view' && form.role !== 'admin')
+                                  );
+                                  const locked = roleRestricted || (!isSuperAdmin && (!effectiveCapabilities[cap.key] || !!cap.adminOnlyGrant));
                                   const isCustom =
                                     typeof form.permissions?.[cap.key] === 'boolean';
                                   return (

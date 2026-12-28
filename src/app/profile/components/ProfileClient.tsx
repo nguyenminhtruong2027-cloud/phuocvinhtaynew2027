@@ -108,10 +108,11 @@ export default function ProfileClient() {
           badgeCls: 'tint-wn text-wn border-wn/45',
           icon: Crown,
         };
+      case 'coordinator':
       case 'admin':
         return {
-          label: 'Quản trị viên (Admin)',
-          desc: 'Toàn quyền quản lý công nhân, cơ sở vật chất, giường và điều phối bảo trì',
+          label: currentUser.role === 'admin' ? 'Trưởng ban quản lý · Admin cấp 1' : 'Cán bộ đầu mối · Admin cấp 2',
+          desc: 'Điều hành nghiệp vụ và quản lý tài khoản cấp dưới trong phạm vi được giao',
           avatarCls: 'bg-gradient-to-tr from-rose-600 to-red-500',
           badgeCls: 'tint-dgr text-dgr border-dgr/40',
           icon: ShieldCheck,

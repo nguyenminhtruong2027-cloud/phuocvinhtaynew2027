@@ -36,7 +36,7 @@ import {
   scanBedsConsistency,
   type BedConsistencyScanResult,
 } from '@/lib/operationalTruth';
-import { daysSinceVN } from '@/lib/vnDate';
+import { residenceDaysVN } from '@/lib/vnDate';
 import {
   generateZoneCode,
   mergeKtxZonesAtomic,
@@ -186,11 +186,19 @@ export default function SystemIntegrityModal() {
     };
   }, [workers, ktxZones, allFacilities]);
 
+  const scanId = React.useRef(0);
+  const [incomplete, setIncomplete] = useState(true);
   const runFullScan = useCallback(async () => {
+    const id = ++scanId.current;
+    setIncomplete(true);
     setScanning(true);
+    setBedScan(null);
+    setAllFacilities([]);
+    setStaleProfileBlocks([]);
+    setCapacities({});
     try {
       const [facs, bedResult, profilesRes] = await Promise.all([
-        fetchFacilitiesList(false).catch(() => [] as FacilityItem[]),
+        fetchFacilitiesList(false),
         scanBedsConsistency(supabase, workers, selectedKtxScope).catch(err => {
           console.warn('[SystemIntegrityModal] scanBedsConsistency warning:', err);
           return null;
@@ -199,13 +207,14 @@ export default function SystemIntegrityModal() {
           ? (async () => {
               try {
                 const r = await supabase.rpc('get_all_profiles');
-                return r.error ? [] : ((r.data as any[]) || []);
+                return r.error || !Array.isArray(r.data) ? null : r.data;
               } catch {
-                return [] as any[];
+                return null;
               }
             })()
           : Promise.resolve([] as any[]),
       ]);
+      if (scanId.current !== id || !bedResult || !Array.isArray(facs) || !profilesRes) return;
       if (Array.isArray(facs)) {
         setAllFacilities(facs);
         if (facs.length > 0) {
@@ -246,8 +255,11 @@ export default function SystemIntegrityModal() {
         }
       }
       setStaleProfileBlocks(staleList);
+      setIncomplete(false);
+    } catch {
+      if (id === scanId.current) setIncomplete(true);
     } finally {
-      setScanning(false);
+      if (id === scanId.current) setScanning(false);
     }
   }, [supabase, workers, selectedKtxScope, isAdmin, ktxZones]);
 
@@ -255,6 +267,8 @@ export default function SystemIntegrityModal() {
     if (!integrityModalOpen) return;
     setLastFixSummary(null);
     void runFullScan();
+    const pending = scanId;
+    return () => { pending.current++; };
   }, [integrityModalOpen, runFullScan]);
 
   useEffect(() => {
@@ -287,7 +301,8 @@ export default function SystemIntegrityModal() {
     multiKtxAudit.unregisteredKtxList.length +
     multiKtxAudit.driftedLookupWorkers.length +
     staleProfileBlocks.length;
-  const totalIssues =
+  const unknownDates = truth.activeWorkers.filter(w => residenceDaysVN(w.ngayVaoKTX) === null);
+  const totalIssues = unknownDates.length +
     safeAutoFixCount + duplicateConflictCount + roomConflictCount + multiKtxIssueCount;
 
   const handleFixBedsOnly = async () => {
@@ -528,7 +543,7 @@ export default function SystemIntegrityModal() {
             <div className="flex items-center gap-2">
               <ShieldCheck
                 size={18}
-                className={totalIssues === 0 ? 'text-ok shrink-0' : 'text-wn shrink-0'}
+                className={!incomplete && totalIssues === 0 ? 'text-ok shrink-0' : 'text-wn shrink-0'}
               />
               <h2 className="text-sm sm:text-base font-extrabold text-tx truncate">
                 Quét &amp; Tự sửa Lệch dữ liệu 1 chạm
@@ -571,6 +586,8 @@ export default function SystemIntegrityModal() {
                 <Loader2 size={14} className="animate-spin text-lnk" />
                 <span>Đang đối soát 6 chiều giữa Công nhân, Giường, Phòng &amp; Địa chỉ 2025...</span>
               </p>
+            ) : incomplete ? (
+              <p role="alert" className="text-xs text-wn">Chưa kiểm tra đủ dữ liệu. Hãy quét lại trước khi sửa.</p>
             ) : totalIssues === 0 ? (
               <p className="text-xs font-bold text-ok inline-flex items-center gap-1.5">
                 <CheckCircle2 size={15} />
@@ -595,7 +612,7 @@ export default function SystemIntegrityModal() {
 
           <button
             type="button"
-            disabled={scanning || fixingAll || safeAutoFixCount === 0}
+            disabled={incomplete || scanning || fixingAll || safeAutoFixCount === 0}
             onClick={() => void handleOneClickAutoFixAll()}
             className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-pri hover:opacity-95 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 transition-opacity cursor-pointer"
           >
@@ -607,7 +624,7 @@ export default function SystemIntegrityModal() {
             <span>
               {fixingAll
                 ? 'Đang tự sửa...'
-                : safeAutoFixCount > 0
+                : incomplete ? 'Chờ đối soát' : safeAutoFixCount > 0
                 ? `Tự sửa an toàn (${safeAutoFixCount})`
                 : 'Đã sạch lỗi tự sửa'}
             </span>
@@ -616,6 +633,14 @@ export default function SystemIntegrityModal() {
 
         {/* Scrollable 6-Dimension Audit Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-bg/40">
+          <section className="rounded-xl border border-bdr p-3 text-xs space-y-2">
+            <strong>Đối soát lưu trú · {truth.activeWorkers.length} người đang ở</strong>
+            <details>
+              <summary className="cursor-pointer">Ngày vào cần xác minh · {unknownDates.length}</summary>
+              {unknownDates.map(w => <div key={w.id} className="mt-2">{w.hoVaTen} · {w.ktx} · {w.day} · {w.phongSo}</div>)}
+            </details>
+            <button type="button" className="text-lnk" onClick={() => { closeIntegrityCenter(); router.push('/departures?reason=review'); }}>Đối chiếu lịch sử rời KTX →</button>
+          </section>
           {/* 1. Beds <-> Workers Consistency */}
           <section className="rounded-xl border border-bdr bg-surf overflow-hidden">
             <div className="px-4 py-3 border-b border-bdr flex items-center justify-between gap-2">
@@ -1009,7 +1034,7 @@ export default function SystemIntegrityModal() {
                   </div>
                 ))}
                 {truth.overdueTamTruWorkers.slice(0, 4).map(w => {
-                  const days = daysSinceVN(w.ngayVaoKTX || w.createdAt || '');
+                  const days = residenceDaysVN(w.ngayVaoKTX);
                   return (
                     <div
                       key={`tt-${w.id}`}

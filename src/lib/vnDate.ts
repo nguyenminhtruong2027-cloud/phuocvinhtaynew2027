@@ -45,7 +45,7 @@ export function parseVNDateSafe(raw?: string | null): Date | null {
     const m = parseInt(ddmmyyyy[2], 10) - 1;
     const y = parseInt(ddmmyyyy[3], 10);
     const dt = new Date(Date.UTC(y, m, d));
-    return isNaN(dt.getTime()) ? null : dt;
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m && dt.getUTCDate() === d ? dt : null;
   }
 
   const yyyymmdd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
@@ -54,7 +54,7 @@ export function parseVNDateSafe(raw?: string | null): Date | null {
     const m = parseInt(yyyymmdd[2], 10) - 1;
     const d = parseInt(yyyymmdd[3], 10);
     const dt = new Date(Date.UTC(y, m, d));
-    return isNaN(dt.getTime()) ? null : dt;
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m && dt.getUTCDate() === d ? dt : null;
   }
 
   const parsed = new Date(s);
@@ -75,4 +75,11 @@ export function formatDateVNDisplay(isoDate: string): string {
   const parts = isoDate.split('-');
   if (parts.length !== 3) return isoDate;
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+// An account creation timestamp is never evidence of a resident's arrival.
+export function residenceDaysVN(raw?: string | null): number | null {
+  if (!raw || !/^(?:\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})$/.test(raw.trim())) return null;
+  const days = daysSinceVN(raw);
+  return days !== null && days >= 0 ? days : null;
 }

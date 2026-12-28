@@ -445,7 +445,7 @@ export default function PreventiveMaintenanceTab() {
                       </span>
                       <span className="text-[11px] font-mono text-mu">Chu kỳ {task.interval_days}n</span>
                     </div>
-                    {isAdmin && (
+                    {isAdmin && process.env.NEXT_PUBLIC_KTX_RBAC_V5 !== 'enabled' && (
                       <button
                         type="button"
                         onClick={() => void handleDelete(task)}

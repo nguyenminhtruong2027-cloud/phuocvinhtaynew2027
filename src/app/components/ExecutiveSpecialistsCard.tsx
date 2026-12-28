@@ -24,12 +24,14 @@ import {
 import {useHubFilter} from '@/lib/useHubView';
 import { useKtxStructure } from '@/lib/ktxStructure';
 
-type DutyProfileRole = 'super_admin' | 'admin' | 'staff' | 'technician';
+const v5Ready = process.env.NEXT_PUBLIC_KTX_RBAC_V5 === 'enabled';
+type DutyProfileRole = SpecialistWithDuty['role'];
 
 function normalizeDutyRole(raw: unknown): DutyProfileRole {
   const role = String(raw || '').toLowerCase();
   if (role === 'super_admin') return 'super_admin';
   if (role === 'admin') return 'admin';
+  if (role === 'coordinator') return 'coordinator';
   if (role === 'technician') return 'technician';
   return 'staff';
 }
@@ -153,7 +155,7 @@ export default function ExecutiveSpecialistsCard({
   // Local state
   const [internalProfiles, setInternalProfiles] = useState<SpecialistItem[]>(() => {
     try {
-      const raw = typeof window !== 'undefined' ? localStorage.getItem('ktx_local_profiles') : null;
+      const raw = !v5Ready && typeof window !== 'undefined' ? localStorage.getItem('ktx_local_profiles') : null;
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -196,7 +198,7 @@ export default function ExecutiveSpecialistsCard({
   const loadProfiles = useCallback(async () => {
     let localFormatted: SpecialistItem[] = [];
     try {
-      const raw = typeof window !== 'undefined' ? localStorage.getItem('ktx_local_profiles') : null;
+      const raw = !v5Ready && typeof window !== 'undefined' ? localStorage.getItem('ktx_local_profiles') : null;
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -226,7 +228,7 @@ export default function ExecutiveSpecialistsCard({
       const { data, error } = await Promise.race([fetchPromise, timeoutPromise]);
 
       if (!error && data && Array.isArray(data) && data.length > 0) {
-        const dbList: SpecialistItem[] = data.map((p, idx) => ({
+        const dbList: SpecialistItem[] = data.filter(p => p.role !== 'medical').map((p, idx) => ({
           id: p.id,
           name: p.full_name || p.email?.split('@')[0] || `Nhân sự ${idx + 1}`,
           email: p.email || undefined,
@@ -234,6 +236,7 @@ export default function ExecutiveSpecialistsCard({
           assignedBlocks: Array.isArray(p.assigned_blocks) ? p.assigned_blocks : [],
         }));
         setInternalProfiles(dbList);
+        if (v5Ready) return;
         try {
           localStorage.setItem('ktx_local_profiles', JSON.stringify(data));
         } catch {}
@@ -339,7 +342,7 @@ export default function ExecutiveSpecialistsCard({
         email: sp.email,
         phone: sp.phone,
         role: sp.role,
-        assignedBlocks: (sp.role === 'super_admin' || sp.role === 'admin') ? [] : (sp.assignedBlocks ?? []),
+        assignedBlocks: (sp.role === 'super_admin' || (!v5Ready && sp.role === 'admin')) ? [] : (sp.assignedBlocks ?? []),
         dutyKtx: effectiveDutyKtx,
         status: isAssignedOnDuty ? 'on_duty' : 'off_duty',
       };
@@ -493,7 +496,8 @@ export default function ExecutiveSpecialistsCard({
           sp.role === 'super_admin'
             ? 'quản trị tối cao chủ ht'
             : sp.role === 'admin'
-              ? 'quản trị viên admin'
+              ? 'trưởng ban quản lý admin cấp 1'
+              : sp.role === 'coordinator' ? 'cán bộ đầu mối admin cấp 2'
               : sp.role === 'technician'
                 ? 'kỹ thuật viên technician bảo trì'
                 : 'chuyên viên staff';
@@ -597,7 +601,8 @@ export default function ExecutiveSpecialistsCard({
                 {isSuperAdminUser
                   ? 'Quản trị tối cao'
                   : isAdminUser
-                    ? 'Quản trị viên'
+                    ? 'Trưởng ban quản lý · Admin cấp 1'
+                    : sp.role === 'coordinator' ? 'Cán bộ đầu mối · Admin cấp 2'
                     : isTechnicianUser
                       ? 'Kỹ thuật viên'
                       : 'Chuyên viên'}
@@ -900,7 +905,8 @@ export default function ExecutiveSpecialistsCard({
                 const roleLabel = isSuperAdminUser
                   ? 'Chủ HT'
                   : isAdminUser
-                    ? 'Admin'
+                    ? 'Admin cấp 1'
+                    : sp.role === 'coordinator' ? 'Admin cấp 2'
                     : isTechnicianUser
                       ? 'Kỹ thuật viên'
                       : 'Chuyên viên';

@@ -43,7 +43,7 @@ import { normalizeRoomLabel } from '@/lib/facilityCapacity';
 import { printWorkerProfileA4 } from '@/lib/workerProfilePrint';
 import { exportToExcel } from '@/lib/exportExcel';
 import { normalizeBedLabel } from '@/lib/bedSync';
-import { getVNDateString } from '@/lib/vnDate';
+import { getVNDateString, residenceDaysVN } from '@/lib/vnDate';
 import {
   DISCIPLINE_SEVERITY_META,
   type DisciplineRecord,
@@ -394,7 +394,7 @@ export default function WorkerDetailModal({
       const timelineList: TimelineEvent[] = [];
       const auditList: ChangeAuditItem[] = [];
 
-      const workerNgayVao = w.ngayVaoKTX || w.createdAt || '';
+      const workerNgayVao = residenceDaysVN(w.ngayVaoKTX) === null ? '' : w.ngayVaoKTX;
       const workerNgayRa = w.ngayRaKTX || '';
       const locSummary = [
         w.ktx || 'KTX',
@@ -600,10 +600,10 @@ export default function WorkerDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [w.id, w.hoVaTen, w.maNV, w.ktx, w.day, w.phongSo, w.giuong, w.ngayVaoKTX, w.ngayRaKTX, w.createdAt, w.tamTruStatus, w.tamTruNgayDK, w.tamTruHetHan, w.tamTruMaHoSo]);
+  }, [w.id, w.hoVaTen, w.maNV, w.ktx, w.day, w.phongSo, w.giuong, w.ngayVaoKTX, w.ngayRaKTX, w.tamTruStatus, w.tamTruNgayDK, w.tamTruHetHan, w.tamTruMaHoSo]);
 
   const profileCheck = useMemo(() => getProfileStatus(w), [w]);
-  const stayDays = useMemo(() => calcSoNgay(w.ngayVaoKTX || w.createdAt, w.ngayRaKTX), [w.ngayVaoKTX, w.createdAt, w.ngayRaKTX]);
+  const stayDays = residenceDaysVN(w.ngayVaoKTX) === null ? null : calcSoNgay(w.ngayVaoKTX, w.ngayRaKTX);
   const cccdExpiryInfo = getDateExpiryStatus(w.cccdNgayHetHan, 30);
   const tamTruExpiryInfo =
     localTamTru === 'registered'
@@ -1198,12 +1198,12 @@ export default function WorkerDetailModal({
                   }
                   mono
                 />
-                <CompactField label="Ngày vào KTX" value={formatShortDate(w.ngayVaoKTX || w.createdAt)} mono />
+                <CompactField label="Ngày vào KTX" value={stayDays === null ? 'Cần xác minh' : formatShortDate(w.ngayVaoKTX)} mono />
                 <CompactField
                   label="Ngày ra KTX"
                   value={w.ngayRaKTX ? formatShortDate(w.ngayRaKTX) : 'Đang ở'}
                 />
-                <CompactField label="Số ngày lưu trú" value={`${stayDays} ngày`} mono />
+                <CompactField label="Số ngày lưu trú" value={stayDays === null ? 'Chưa xác định' : stayDays + ' ngày'} mono />
               </div>
               {roomActiveTickets.length > 0 && (
                 <button
