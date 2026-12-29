@@ -1,5 +1,6 @@
 'use client';
 
+import { readPages } from '@/lib/verifiedPages';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { confirmDialog } from '@/components/ui/ConfirmDialog';
@@ -390,20 +391,25 @@ export default function CheckoutApprovalPanel({
 
   const processingIdRef = useRef<string | null>(null);
 
+  const checkoutRevision = useRef(0);
+  const [checkoutError, setCheckoutError] = useState(false);
   const fetchCheckouts = useCallback(async (silent = false) => {
+    const revision = ++checkoutRevision.current;
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
-      const [{ data, error }, tombstones] = await Promise.all([
-        supabase
+      const [data, tombstones] = await Promise.all([
+        readPages<CheckoutRequest>((from,to) => supabase
           .from('worker_registrations')
-          .select('id, worker_id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ktx, day, phong_so, giuong, status, reviewed_by, reviewed_at, ghi_chu, created_at')
+          .select('id, worker_id, ho_va_ten, ma_nv, so_cccd, so_dien_thoai, ktx, day, phong_so, giuong, status, reviewed_by, reviewed_at, ghi_chu, created_at', {count:'exact'})
           .like('ghi_chu', '[CHECKOUT]%')
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false }).order('id').range(from,to)
+          .overrideTypes<CheckoutRequest[],{merge:false}>(),100000,row => row.id),
         fetchAuthoritativeDeletedRegistrationTombstones(supabase, 48),
       ]);
 
-      if (!error && data) {
+      if (revision === checkoutRevision.current) {
+        setCheckoutError(false);
         const filtered = (data as CheckoutRequest[]).filter(
           r => r?.id && !isRegistrationTombstoned(r.id, r.created_at, tombstones)
         );
@@ -411,15 +417,18 @@ export default function CheckoutApprovalPanel({
         setCheckouts(deduped);
       }
     } catch (e: any) {
+      if (revision === checkoutRevision.current) setCheckoutError(true);
       console.error('Fetch checkouts error:', e.message);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (revision === checkoutRevision.current) { setLoading(false); setRefreshing(false); }
     }
   }, [supabase]);
 
   useEffect(() => {
-    fetchCheckouts();
+    const revisions = [checkoutRevision];
+    let active = true;
+    queueMicrotask(() => { if (active) void fetchCheckouts(); });
+    return () => { active = false; revisions.forEach(ref => { ref.current++; }); };
   }, [fetchCheckouts]);
 
   useEffect(() => {
@@ -482,12 +491,12 @@ export default function CheckoutApprovalPanel({
   }, [hierarchy, selectedKtx, selectedDay]);
 
   useEffect(() => {
-    if (!onCountChangeRef.current) return;
+    if (loading || checkoutError || !onCountChangeRef.current) return;
     const timer = setTimeout(() => {
       onCountChangeRef.current?.(pendingCount);
     }, 0);
     return () => clearTimeout(timer);
-  }, [pendingCount]);
+  }, [pendingCount, loading, checkoutError]);
 
   /**
    * Duyệt Check-out:
@@ -1528,7 +1537,7 @@ export default function CheckoutApprovalPanel({
 
       {/* BẢNG DANH SÁCH */}
       <div className="bg-surf border border-bdr rounded-xl overflow-hidden">
-        {loading ? (
+        {checkoutError ? <p role="alert" className="p-4 text-dgr">Chưa xác minh được danh sách trả phòng. Hãy làm mới.</p> : loading ? (
           <div className="py-16 text-center text-ic flex items-center justify-center gap-2 text-xs">
             <RefreshCw size={16} className="animate-spin text-wn" />
             <span>Đang tải danh sách chờ check-out...</span>
