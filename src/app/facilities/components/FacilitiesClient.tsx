@@ -76,10 +76,6 @@ import {
   type DayOrderMap,
 } from '@/lib/dayOrder';
 import {
-  downloadFacilityTemplateExcel,
-  exportFacilitiesToExcel,
-  finalizeParsedFacilityRows,
-  parseFacilityWorkbook,
   type FacilityExcelRecord,
   type LegacyBedInterpretation,
   type ParsedFacilityDraftRow,
@@ -1590,7 +1586,9 @@ export default function FacilitiesClient() {
     setImporting(true);
     setImportResult(null);
     try {
-      const [arrayBuffer, XLSX] = await Promise.all([file.arrayBuffer(), import('xlsx')]);
+      const [arrayBuffer, XLSX, { parseFacilityWorkbook, finalizeParsedFacilityRows }] = await Promise.all([
+        file.arrayBuffer(), import('xlsx'), import('@/lib/facilityExcel'),
+      ]);
       const workbook = XLSX.read(arrayBuffer, { type: 'array' });
       const parsed = parseFacilityWorkbook(workbook, activeKtx || 'KTX Phước Vĩnh Tây');
 
@@ -1629,8 +1627,20 @@ export default function FacilitiesClient() {
     }
   };
 
+  const loadExcelTools = async () => {
+    try {
+      return await import('@/lib/facilityExcel');
+    } catch {
+      toast.error('Không tải được công cụ Excel. Kiểm tra kết nối và thử lại.');
+      return null;
+    }
+  };
+
   const handleConfirmLegacyImport = async (mode: LegacyBedInterpretation) => {
     if (!pendingLegacyImport) return;
+    const excel = await loadExcelTools();
+    if (!excel) return;
+    const { finalizeParsedFacilityRows } = excel;
     const { draftRows } = pendingLegacyImport;
     setPendingLegacyImport(null);
     const { records, customCapacityCount } = finalizeParsedFacilityRows(draftRows, mode);
@@ -1638,7 +1648,10 @@ export default function FacilitiesClient() {
   };
 
   // ─── Download Standard Excel Template ─────────────────────────────────────
-  const handleDownloadTemplate = () => {
+  const handleDownloadTemplate = async () => {
+    const excel = await loadExcelTools();
+    if (!excel) return;
+    const { downloadFacilityTemplateExcel } = excel;
     const ok = downloadFacilityTemplateExcel(activeKtx || 'KTX Phước Vĩnh Tây');
     if (ok) {
       toast.success('Đã tải file mẫu Excel chuẩn 17 cột (có sẵn công thức Giường tầng × 2)');
@@ -1646,11 +1659,13 @@ export default function FacilitiesClient() {
   };
 
   // ─── Export Excel ─────────────────────────────────────────────────────────
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if(loadError||loading)return toast.error('Chưa tải đủ dữ liệu để xuất');
     const filterLabel = activeKtx ? `_${activeKtx.replace(/\s+/g, '')}` : '';
     const fileName = `CSVC_KTX_PhuocVinhTay${filterLabel}_${getVNDateString()}.xlsx`;
-    exportFacilitiesToExcel(sortedRows, fileName, totals);
+    const excel = await loadExcelTools();
+    if (!excel) return;
+    excel.exportFacilitiesToExcel(sortedRows, fileName, totals);
   };
 
   // ─── Add row ──────────────────────────────────────────────────────────────

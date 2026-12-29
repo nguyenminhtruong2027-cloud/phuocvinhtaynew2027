@@ -227,8 +227,8 @@ export default function BedManagementClient() {
     markWorkersDeleted: markContextWorkersDeleted,
     refreshWorkers,
   } = useWorkers();
-  const cachedBedsOnMount = getCachedData<BedRow[]>(CACHE_KEYS.BEDS_LIST);
-  const [beds, setBeds] = useState<BedRow[]>(() => cachedBedsOnMount ?? []);
+  const cachedBedsOnMount = () => getCachedData<BedRow[]>(CACHE_KEYS.BEDS_LIST);
+  const [beds, setBeds] = useState<BedRow[]>(() => cachedBedsOnMount() ?? []);
   const workers = useMemo<WorkerLite[]>(
     () =>
       (contextWorkers || []).map(w => ({
@@ -252,7 +252,7 @@ export default function BedManagementClient() {
   const facilitiesList = opsFacilitiesList.length > 0 ? opsFacilitiesList : localFacilitiesList;
   const capacities = opsFacilitiesList.length > 0 ? opsRoomCapacities : localCapacities;
   const [roomOrderMap, setRoomOrderMap] = useState<RoomOrderMap>(() => loadLocalRoomOrderMap());
-  const [loading, setLoading] = useState<boolean>(() => !cachedBedsOnMount);
+  const [loading, setLoading] = useState<boolean>(() => !cachedBedsOnMount());
   const [refreshing, setRefreshing] = useState(false);
   const [actionError, setActionError] = useState('');
 
@@ -451,14 +451,14 @@ export default function BedManagementClient() {
       const rows = await fetchAllRows<Record<string, unknown>>(
         supabase,
         'beds',
-        'id, ktx, day, phong_so, giuong, status, ma_nv, ho_va_ten, worker_id'
+        'id,k:ktx,d:day,p:phong_so,g:giuong,s:status,m:ma_nv,h:ho_va_ten,w:worker_id'
       );
       const mapped: BedRow[] = (rows || [])
         .filter(r => {
-          const ktx = String(r?.ktx ?? '').trim().toLowerCase();
-          const day = String(r?.day ?? '').trim();
-          const room = String(r?.phong_so ?? '').trim();
-          const bedNo = String(r?.giuong ?? '').trim();
+          const ktx = String(r?.k ?? '').trim().toLowerCase();
+          const day = String(r?.d ?? '').trim();
+          const room = String(r?.p ?? '').trim();
+          const bedNo = String(r?.g ?? '').trim();
           if (!ktx || !day || !room || !bedNo) return false;
           if (
             ktx.includes('tổng') ||
@@ -475,18 +475,18 @@ export default function BedManagementClient() {
           return true;
         })
         .map((r, i) => {
-          const rawRoom = String(r?.phong_so ?? '').trim();
-          const rawBed = String(r?.giuong ?? '').trim();
+          const rawRoom = String(r?.p ?? '').trim();
+          const rawBed = String(r?.g ?? '').trim();
           return {
             id: String(r?.id ?? `bed-${i}`),
-            ktx: String(r?.ktx ?? '').trim(),
-            day: String(r?.day ?? '').trim(),
+            ktx: String(r?.k ?? '').trim(),
+            day: String(r?.d ?? '').trim(),
             phong_so: extractRoomNumber(rawRoom) || rawRoom,
             giuong: normalizeBedLabel(rawBed) || rawBed,
-            status: (r?.status === 'occupied' ? 'occupied' : r?.status === 'maintenance' ? 'maintenance' : 'empty') as BedStatus,
-            ma_nv: r?.ma_nv ? String(r.ma_nv) : null,
-            ho_va_ten: r?.ho_va_ten ? String(r.ho_va_ten) : null,
-            worker_id: r?.worker_id ? String(r.worker_id) : null,
+            status: (r?.s === 'occupied' ? 'occupied' : r?.s === 'maintenance' ? 'maintenance' : 'empty') as BedStatus,
+            ma_nv: r?.m ? String(r.m) : null,
+            ho_va_ten: r?.h ? String(r.h) : null,
+            worker_id: r?.w ? String(r.w) : null,
           };
         });
       const { kept: deduped } = deduplicateBedRows(mapped);
@@ -533,9 +533,14 @@ export default function BedManagementClient() {
   }, [supabase]);
 
   useEffect(() => {
-    const hasWarmBeds = Boolean(getCachedData<BedRow[]>(CACHE_KEYS.BEDS_LIST));
-    loadBeds(hasWarmBeds);
-    loadReservations();
+    // Skip a discarded mount before starting the full paginated read.
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      void loadBeds(Boolean(getCachedData<BedRow[]>(CACHE_KEYS.BEDS_LIST)));
+      void loadReservations();
+    });
+    return () => { active = false; };
   }, [loadBeds, loadReservations]);
 
   useEffect(() => {
@@ -930,25 +935,26 @@ export default function BedManagementClient() {
   const dispatchStats=useMemo(()=>{
     const issues:{title:string;query:string}[]=[]
     const overdueHolds = new Set<string>();
-    let ready=0,locked=0
+    let ready=0,locked=0;
+    let occupiedCount=0, reservedCount=0, emptyCount=0, maintenanceCount=0;
     for(const b of bedsFiltered){
       const state=stateOf(b)
       if(state==='ready')ready++
       if(state==='locked')locked++
       if(state==='conflict')issues.push({title:[b.ktx,b.day,b.phong_so,b.giuong].join(' · ')+' — Kiểm tra người ở và giữ chỗ',query:b.phong_so})
       const hold=getReservationForBed(b)
+      if (b.status === 'occupied') occupiedCount++;
+      else if (b.status === 'maintenance') maintenanceCount++;
+      else if (b.status === 'empty') {
+        if (hold) reservedCount++;
+        else emptyCount++;
+      }
       if(hold&&isReservationOverdue(hold))overdueHolds.add(hold.id)
     }
     const waiting=contextWorkers.filter(w=>!w.ngayRaKTX&&(!w.giuong||!w.phongSo)&&hubVisible(w.ktx)&&(!filterKtx||w.ktx===filterKtx)&&(!filterDay||w.day===filterDay)).length
-    return {ready,locked,issues,waiting,overdue:overdueHolds.size}
+    return {ready,locked,issues,waiting,overdue:overdueHolds.size,occupiedCount,reservedCount,emptyCount,maintenanceCount}
   },[bedsFiltered,stateOf,contextWorkers,filterKtx,filterDay,hubVisible,getReservationForBed])
-  const occupiedCount = useMemo(() => bedsFiltered.filter(b => b?.status === 'occupied').length, [bedsFiltered]);
-  const reservedCount = useMemo(() => bedsFiltered.filter(b => b.status === 'empty' && Boolean(getReservationForBed(b))).length, [bedsFiltered, getReservationForBed]);
-  const emptyCount = useMemo(
-    () => bedsFiltered.filter(b => b?.status === 'empty' && !getReservationForBed(b)).length,
-    [bedsFiltered, getReservationForBed]
-  );
-  const maintenanceCount = useMemo(() => bedsFiltered.filter(b => b?.status === 'maintenance').length, [bedsFiltered]);
+  const { occupiedCount, reservedCount, emptyCount, maintenanceCount } = dispatchStats;
   const totalCapInView = useMemo(
     () => (bedsFiltered.length > 0 ? Math.max(bedsFiltered.length, 1) : 0),
     [bedsFiltered]

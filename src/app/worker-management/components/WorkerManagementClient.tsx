@@ -60,7 +60,7 @@ import {
   saveSavedWorkerViews,
   saveWorkerTablePrefs,
 } from '@/lib/workerTablePrefs';
-import { analyzeWorkerHygiene } from './DataHygieneModal';
+import { analyzeWorkerHygiene } from './workerHygiene';
 import { getTamTruLoaiLabel, getDateExpiryStatus, normalizeToDDMMYYYY } from '@/lib/cccdHelpers';
 import type { TamTruBatchUpdatePayload } from './TamTruBatchUpdateModal';
 import type { DepartureConfirmPayload } from './DeleteConfirmModal';

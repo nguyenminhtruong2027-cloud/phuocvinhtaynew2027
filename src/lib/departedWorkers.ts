@@ -558,7 +558,7 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = [], mode
     }, 100000, keyOf);
   }
   const missingColumn = (err: {code?: string}) => ['42703','PGRST204'].includes(err.code || '');
-  const [stored, stayRows, delRows] = await Promise.all([
+  const [stored, {stayRows, reviews}, delRows] = await Promise.all([
     compact ? readPages<Row>((from,to) => supabase.from('departed_workers')
       .select('id,worker_id,ho_va_ten,ma_nv,cccd,ktx,day,departed_date,departed_at,restored_at', {count:'exact'})
       .is('restored_at',null).order('departed_at',{ascending:false}).order('id').range(from,to),
@@ -568,6 +568,17 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = [], mode
     history('worker_stay_history', STAY_COLS, 'archived_at').catch(err => {
       if (!missingColumn(err)) throw err;
       return history('worker_stay_history', STAY_COLS_FALLBACK, 'archived_at');
+    }).then(async stayRows => {
+      const reviews = new Map<string, DepartureReason>();
+      if (syncV3) {
+        const ids = stayRows.map(r=>String(r.id));
+        for(let start=0;start<ids.length;start+=80) {
+          const {data,error} = await supabase.from('ktx_departure_review').select('stay_id,reason').in('stay_id',ids.slice(start,start+80));
+          if(error) throw error;
+          for(const row of data || []) reviews.set(row.stay_id,row.reason);
+        }
+      }
+      return {stayRows, reviews};
     }),
     compact ? [] : history('worker_deletion_log', 'id,ho_va_ten,ma_nv,ktx,day,deleted_at,hidden_from_reentry', 'deleted_at', true)
       .catch(err => {
@@ -575,15 +586,6 @@ export async function fetchAllDepartedWorkers(activeWorkers: Worker[] = [], mode
         return history('worker_deletion_log','id,ho_va_ten,ma_nv,ktx,day,deleted_at','deleted_at');
       }),
   ]);
-  const reviews = new Map<string, DepartureReason>();
-  if (syncV3) {
-    const ids = stayRows.map(r=>String(r.id));
-    for(let start=0;start<ids.length;start+=80) {
-      const {data,error} = await supabase.from('ktx_departure_review').select('stay_id,reason').in('stay_id',ids.slice(start,start+80));
-      if(error) throw error;
-      for(const row of data || []) reviews.set(row.stay_id,row.reason);
-    }
-  }
   const byKey = new Map<string, DepartedWorkerRecord>();
   const nameCodeToKey = new Map<string, string>();
 

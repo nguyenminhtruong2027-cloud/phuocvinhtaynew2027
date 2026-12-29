@@ -776,22 +776,29 @@ export default function OccupancyDashboardPage() {
   const lastSupportLoadAtRef = useRef<number>(0);
 
   // Load ONLY dashboard-specific slices (maintenance beds + blacklist) — OperationsContext already holds active tickets, QR & disciplines
-  const reloadOperationalSupportData = useCallback(async (force = false) => {
+  const supportRequest = useRef({ value: 0 });
+  const reloadOperationalSupportData = useCallback(async (
+    force = false,
+    initialBeds?: Promise<MaintenanceBedItem[] | null>,
+  ) => {
     const now = Date.now();
     if (!force && now - lastSupportLoadAtRef.current < 10_000) return;
     lastSupportLoadAtRef.current = now;
+    const request = ++supportRequest.current.value;
     try {
       const supabase = createClient();
       const [bedsRes, blRes] = await Promise.all([
-        supabase
-          .from('beds')
-          .select('id, ktx, day, phong_so, giuong')
-          .eq('status', 'maintenance'),
+        (async () => {
+          const beds = await initialBeds;
+          if (beds) return { data: beds, error: null };
+          return supabase.from('beds').select('id, ktx, day, phong_so, giuong').eq('status', 'maintenance');
+        })(),
         fetchBlacklist().catch(() => ({
           data: [] as BlacklistRecord[],
           tableMissing: true,
         })),
       ]);
+      if (request !== supportRequest.current.value) return;
       const prevCache = getCachedData<DashboardSupportCache>(CACHE_KEYS.DASHBOARD_SUPPORT);
       const nextMaintenanceBeds =
         !bedsRes.error && bedsRes.data
@@ -836,7 +843,6 @@ export default function OccupancyDashboardPage() {
   }, [dashboardTab, historicalTickets]);
 
   useEffect(() => {
-    void reloadOperationalSupportData(false);
     let timer: ReturnType<typeof setTimeout> | null = null;
     let dirtyWhileHidden = false;
     const schedule = () => {
@@ -1199,9 +1205,16 @@ export default function OccupancyDashboardPage() {
 
   useEffect(() => {
     let active = true;
+    const sequence = supportRequest.current;
     const bootstrapDashboard = async () => {
       try {
-        const res = await fetchDashboardBootstrap();
+        const bootstrap = fetchDashboardBootstrap();
+        void reloadOperationalSupportData(true, bootstrap.then(({ snapshot, rpcMissing }) => {
+          const beds = snapshot?.maintenance_beds;
+          return !rpcMissing && Array.isArray(beds) && beds.every(b => b?.id && typeof b.ktx === 'string' &&
+            typeof b.day === 'string' && typeof b.phong_so === 'string' && typeof b.giuong === 'string') ? beds : null;
+        }, () => null));
+        const res = await bootstrap;
         if (!active) return;
         if (res.rpcMissing || !res.snapshot) {
           const profs = await fetchProfilesCached(false);
@@ -1212,9 +1225,6 @@ export default function OccupancyDashboardPage() {
         if (snap.settings) hydrateSystemSettingsMap(snap.settings);
         const hydratedProfiles = hydrateProfilesCache(snap.profiles || []);
         applyProfilesToState(hydratedProfiles);
-        if (Array.isArray(snap.maintenance_beds)) {
-          setMaintenanceBeds(snap.maintenance_beds as MaintenanceBedItem[]);
-        }
       } catch {
         if (!active) return;
         const profs = await fetchProfilesCached(false);
@@ -1239,10 +1249,11 @@ export default function OccupancyDashboardPage() {
     const unsubscribeProfiles = subscribeTableChangesDebounced('profiles', reloadProfilesOnly, 800);
     return () => {
       active = false;
+      sequence.value++;
       window.removeEventListener('ktx_profiles_updated', forceReloadProfiles);
       unsubscribeProfiles();
     };
-  }, [applyProfilesToState]);
+  }, [applyProfilesToState, reloadOperationalSupportData, currentUser?.id]);
 
   // ── Derive room → don_vi mapping directly from loaded workers (zero extra queries) ──
   const roomUnitMap = useMemo<Record<string, string>>(() => {

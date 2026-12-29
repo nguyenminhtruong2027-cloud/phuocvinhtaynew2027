@@ -1,3 +1,4 @@
+import { sameTurnReads } from './sameTurnReads';
 import { createClient as createSupabaseClient, SupabaseClient } from '@supabase/supabase-js';
 
 // Real production Supabase configuration for KTX Phước Vĩnh Tây
@@ -186,7 +187,7 @@ export function createClient(): SupabaseClient {
       storage: adaptiveAuthStorage,
     },
     global: {
-      fetch: safeSupabaseFetch,
+      fetch: typeof window === 'undefined' ? safeSupabaseFetch : sameTurnReads(safeSupabaseFetch),
     },
     realtime: {
       params: {

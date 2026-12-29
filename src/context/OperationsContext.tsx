@@ -149,7 +149,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     updatePreferences,
   } = useAuth();
 
-  const { workers } = useWorkers();
+  const { workers, loading: workersLoading } = useWorkers();
   const deferredWorkers = useDeferredValue(workers);
   const pathname = usePathname();
   const router = useRouter();
@@ -271,16 +271,21 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     };
   }, [shouldRun]);
 
-  const loadTicketsAndQr = useCallback(async () => {
+  const primarySequence = useRef({ tickets: 0, qr: 0, loading: 0 });
+  const loadTicketsAndQr = useCallback(async (scope: 'both' | 'tickets' | 'qr' = 'both') => {
     if (!shouldRun) return;
+    const sequence = primarySequence.current;
+    const ticketId = scope !== 'qr' ? ++sequence.tickets : 0;
+    const qrId = scope !== 'tickets' ? ++sequence.qr : 0;
+    sequence.loading++;
     setLoading(true);
     try {
-      const ticketPromise = fetchMaintenanceTickets({ activeOnly: true }).catch(() => ({
+      const ticketPromise = !ticketId ? null : fetchMaintenanceTickets({ activeOnly: true }).catch(() => ({
         tickets: [] as MaintenanceTicket[],
         tableMissing: true,
       }));
 
-      const qrPromise: Promise<{ data: PendingQrRow[] | null; error: { message?: string } | null }> = isTechnician
+      const qrPromise: Promise<{ data: PendingQrRow[] | null; error: { message?: string } | null }> = isTechnician || !qrId
         ? Promise.resolve({
             data: null,
             error: null,
@@ -294,42 +299,47 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
             .catch(() => ({ data: null, error: {message:"Lỗi tải phiếu QR"} }));
 
       const [ticketRes, qrRes] = await Promise.all([ticketPromise, qrPromise]);
-      reportSync('bảo trì', !!ticketRes.tableMissing);
-      reportSync('phiếu QR', !!qrRes.error);
-      if (!ticketRes.tableMissing && !qrRes.error) setVerifiedAt(new Date().toLocaleTimeString('vi-VN'));
-      // Enforce block scope for non-admin staff & technicians
-      const accessibleTickets = ticketRes.tickets.filter(t => {
-        if (isAdmin) return true;
-        if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
-        return canWriteBlock(t.day, t.ktx);
-      });
-      if(!ticketRes.tableMissing) setRawActiveTickets(accessibleTickets);
-
-      // Fire urgent maintenance chime & toast ONCE globally
-      const urgentOpen = accessibleTickets.filter(t => t.priority === 'urgent' && t.status === 'open');
-      if (initialTicketsLoadedRef.current) {
-        const newlyArrived = urgentOpen.filter(t => !alertedUrgentIdsRef.current.has(t.id));
-        if (newlyArrived.length > 0) {
-          newlyArrived.forEach(t => alertedUrgentIdsRef.current.add(t.id));
-          const latest = newlyArrived[0];
-          if (soundEnabledRef.current) playUrgentAlertChime();
-          toast.error(
-            `Phiếu KHẨN CẤP mới: ${latest.day} · ${formatRoomDisplay(latest.phong_so)} (${getTicketCategoryShortLabel(latest.category)})`,
-            {
-              description: latest.description,
-              duration: 7000,
-              action: {
-                label: 'Xem ngay',
-                onClick: () => router.push('/facilities?tab=maintenance&ticket=' + encodeURIComponent(latest.ticket_code)),
-              },
-            }
-          );
+      const currentQr = qrId !== 0 && sequence.qr === qrId;
+      if (currentQr) reportSync('phiếu QR', !!qrRes.error);
+      if (ticketRes && ticketId === sequence.tickets) {
+        reportSync('bảo trì', !!ticketRes.tableMissing);
+        if (currentQr && !ticketRes.tableMissing && !qrRes.error) {
+          setVerifiedAt(new Date().toLocaleTimeString('vi-VN'));
         }
-      } else {
-        urgentOpen.forEach(t => alertedUrgentIdsRef.current.add(t.id));
-      }
-      initialTicketsLoadedRef.current = true;
+        // Enforce block scope for non-admin staff & technicians
+        const accessibleTickets = ticketRes.tickets.filter(t => {
+          if (isAdmin) return true;
+          if (isTechnician) return canAccessMaintenanceBlock(t.day, t.ktx);
+          return canWriteBlock(t.day, t.ktx);
+        });
+        if(!ticketRes.tableMissing) setRawActiveTickets(accessibleTickets);
 
+        // Fire urgent maintenance chime & toast ONCE globally
+        const urgentOpen = accessibleTickets.filter(t => t.priority === 'urgent' && t.status === 'open');
+        if (initialTicketsLoadedRef.current) {
+          const newlyArrived = urgentOpen.filter(t => !alertedUrgentIdsRef.current.has(t.id));
+          if (newlyArrived.length > 0) {
+            newlyArrived.forEach(t => alertedUrgentIdsRef.current.add(t.id));
+            const latest = newlyArrived[0];
+            if (soundEnabledRef.current) playUrgentAlertChime();
+            toast.error(
+              `Phiếu KHẨN CẤP mới: ${latest.day} · ${formatRoomDisplay(latest.phong_so)} (${getTicketCategoryShortLabel(latest.category)})`,
+              {
+                description: latest.description,
+                duration: 7000,
+                action: {
+                  label: 'Xem ngay',
+                  onClick: () => router.push('/facilities?tab=maintenance&ticket=' + encodeURIComponent(latest.ticket_code)),
+                },
+              }
+            );
+          }
+        } else {
+          urgentOpen.forEach(t => alertedUrgentIdsRef.current.add(t.id));
+        }
+        initialTicketsLoadedRef.current = true;
+      }
+      if (!currentQr) return;
       if (!isTechnician && !qrRes.error && qrRes.data) {
         const accessibleQrs = (qrRes.data as PendingQrRow[]).filter(r => {
           if (isAdmin) return true;
@@ -340,7 +350,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
         setRawPendingQrs([]);
       }
     } finally {
-      setLoading(false);
+      if (--sequence.loading === 0) setLoading(false);
     }
   }, [shouldRun, isAdmin, isTechnician, canWriteBlock, canAccessMaintenanceBlock, supabase, router, reportSync]);
 
@@ -383,6 +393,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
   const departureRequest = useRef(0);
   const loadDeparted = useCallback(async () => {
     const request = ++departureRequest.current;
+    if (workersLoading) return;
     if (!shouldRun || isTechnician) {
       setRawActiveDeparted([]);
       return;
@@ -396,7 +407,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     } catch {
       if (request === departureRequest.current) reportSync('điều chuyển', true);
     }
-  }, [shouldRun, isTechnician, workers, reportSync]);
+  }, [shouldRun, isTechnician, workers, workersLoading, reportSync]);
 
   const loadDisciplines = useCallback(async () => {
     if (!shouldRun || isTechnician) {
@@ -448,7 +459,7 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     try {
       await task;
     } finally {
-      refreshInflightRef.current = null;
+      if (refreshInflightRef.current === task) refreshInflightRef.current = null;
     }
   }, [loadTicketsAndQr, loadHandovers, loadDeparted, loadDisciplines, loadFacilities]);
 
@@ -470,13 +481,14 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     loadFacilities,
   };
 
-  const lastWorkers = useRef(workers);
+  const lastWorkers = useRef(workersLoading ? null : workers);
   useEffect(() => {
+    if (workersLoading) { lastWorkers.current = null; return; }
     if (lastWorkers.current === workers) return;
     lastWorkers.current = workers;
     const timer = setTimeout(() => void loadersRef.current.loadDeparted(), 400);
     return () => clearTimeout(timer);
-  }, [workers]);
+  }, [workers, workersLoading]);
 
   // Reset on logout/public + visibility-aware realtime subscriptions
   useEffect(() => {
@@ -498,6 +510,9 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       return;
     }
 
+    const sequence = primarySequence.current;
+    refreshInflightRef.current = null;
+    lastRefreshAtRef.current = 0;
     void loadersRef.current.refreshOperations();
 
     let ticketQrTimer: ReturnType<typeof setTimeout> | null = null;
@@ -515,13 +530,26 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
 
     const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
-    const scheduleTicketsQr = () => {
+    const changed = new Set<string>();
+    const flushPrimary = () => {
+      ticketQrTimer = null;
+      if (!changed.size) return;
+      if (isHidden()) {
+        dirtyWhileHidden.ticketsQr = true;
+        return;
+      }
+      const scope = changed.size > 1 ? 'both' : changed.has('maintenance_tickets') ? 'tickets' : 'qr';
+      changed.clear();
+      void loadersRef.current.loadTicketsAndQr(scope);
+    };
+    const scheduleTicketsQr = (table: string) => {
+      changed.add(table);
       if (isHidden()) {
         dirtyWhileHidden.ticketsQr = true;
         return;
       }
       if (ticketQrTimer) clearTimeout(ticketQrTimer);
-      ticketQrTimer = setTimeout(() => void loadersRef.current.loadTicketsAndQr(), 800);
+      ticketQrTimer = setTimeout(flushPrimary, 800);
     };
     const scheduleHandovers = () => {
       if (isHidden()) {
@@ -566,7 +594,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
       hiddenAt = 0;
       if (dirtyWhileHidden.ticketsQr) {
         dirtyWhileHidden.ticketsQr = false;
-        void loadersRef.current.loadTicketsAndQr();
+        if (ticketQrTimer) clearTimeout(ticketQrTimer);
+        flushPrimary();
       }
       if (dirtyWhileHidden.handovers) {
         dirtyWhileHidden.handovers = false;
@@ -614,6 +643,8 @@ export function OperationsProvider({ children }: { children: React.ReactNode }) 
     window.addEventListener(OPERATIONS_REFRESH_EVENT, onGlobalOpsRefresh);
 
     return () => {
+      sequence.tickets++;
+      sequence.qr++;
       if (ticketQrTimer) clearTimeout(ticketQrTimer);
       if (handoverTimer) clearTimeout(handoverTimer);
       if (departedTimer) clearTimeout(departedTimer);

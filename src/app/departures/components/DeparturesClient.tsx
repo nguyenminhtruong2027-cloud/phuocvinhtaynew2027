@@ -51,7 +51,7 @@ function displayReason(r: DepartedWorkerRecord) {
 }
 
 export default function DeparturesClient() {
-  const { workers: activeWorkers, addWorker, refreshWorkers } = useWorkers();
+  const { workers: activeWorkers, loading: workersLoading, addWorker, refreshWorkers } = useWorkers();
   const { currentUser, isAdmin } = useAuth();
   const { addLog } = useAudit();
   const { inDepartureScope, refreshDepartures } = useOperations();
@@ -83,11 +83,11 @@ export default function DeparturesClient() {
     matches: Array<{ record: DepartedWorkerRecord; reason: string }>;
   } | null>(null);
 
-  const requestId = useRef(0);
+  const requestId = useRef({ value: 0 });
   const [loadFailed, setLoadFailed] = useState(false);
   const loadData = useCallback(
     async (silent = false) => {
-      const request = ++requestId.current;
+      const request = ++requestId.current.value;
       if (silent) setRefreshing(true);
       else setLoading(true);
       try {
@@ -95,24 +95,26 @@ export default function DeparturesClient() {
           fetchAllDepartedWorkers(activeWorkers, silent ? 'refresh' : 'full'),
           fetchBlacklist().catch(() => ({ data: [] as BlacklistRecord[] })),
         ]);
-        if (request !== requestId.current) return;
+        if (request !== requestId.current.value) return;
         setLoadFailed(false);
         setRecords(depList);
         setBlacklist(blRes.data || []);
       } catch (err) {
-        if (request !== requestId.current) return;
+        if (request !== requestId.current.value) return;
         setLoadFailed(true);
         toast.error(`Không thể tải danh sách chuyển ra: ${err instanceof Error ? err.message : 'Lỗi kết nối'}`);
       } finally {
-        if (request === requestId.current) { setLoading(false); setRefreshing(false); }
+        if (request === requestId.current.value) { setLoading(false); setRefreshing(false); }
       }
     },
     [activeWorkers]
   );
 
   useEffect(() => {
-    void loadData(false);
-  }, [loadData]);
+    const request = requestId.current;
+    if (!workersLoading) void loadData(false);
+    return () => { request.value++; };
+  }, [loadData, workersLoading]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
