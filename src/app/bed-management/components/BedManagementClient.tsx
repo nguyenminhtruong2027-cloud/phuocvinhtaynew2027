@@ -223,6 +223,7 @@ export default function BedManagementClient() {
   const { openWorker360, openRoom360 } = useWorkspace();
   const {
     workers: contextWorkers,
+    loading: workersLoading,
     setWorkers: setContextWorkers,
     markWorkersDeleted: markContextWorkersDeleted,
     refreshWorkers,
@@ -381,6 +382,11 @@ export default function BedManagementClient() {
   const [holdsVerified,setHoldsVerified]=useState(false)
   const [roomsLoaded,setRoomsLoaded]=useState(false)
   const [verifiedBeds,setVerifiedBeds]=useState(false)
+  const [capacityState, setCapacityState] = useState<'pending' | 'ready' | 'error'>('pending');
+  const [holdError, setHoldError] = useState(false);
+  const [lockError, setLockError] = useState(false);
+  const [bedError, setBedError] = useState(false);
+  const [slowRead, setSlowRead] = useState(false);
   const [reservationsMissingTable, setReservationsMissingTable] = useState(false);
   const [reserveModalState, setReserveModalState] = useState<{
     open: boolean;
@@ -420,9 +426,9 @@ export default function BedManagementClient() {
       .catch(() => {});
     fetchRoomLocks(false,true)
       .then(locks => {
-        if (active){setRoomLocks(locks);setRoomsLoaded(true)}
+        if (active){setRoomLocks(locks);setRoomsLoaded(true);setLockError(false)}
       })
-      .catch(() => {if(active)setRoomsLoaded(false)});
+      .catch(() => {if(active){setRoomsLoaded(false);setLockError(true)}});
     return () => { active = false; };
   }, []);
 
@@ -444,7 +450,14 @@ export default function BedManagementClient() {
   const supabase = supabaseRef.current;
 
   // ─── Data loading ──────────────────────────────────────────────────────────
+  const bedRevision = useRef(0);
+  // Replay changes received while a paged snapshot was in flight.
+  const duringRead = useRef<Map<string, BedRow | null> | null>(null);
   const loadBeds = useCallback(async (silent = false) => {
+    const revision = ++bedRevision.current;
+    const changes = new Map<string, BedRow | null>();
+    duringRead.current = changes;
+    setBedError(false);
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
@@ -453,6 +466,7 @@ export default function BedManagementClient() {
         'beds',
         'id,k:ktx,d:day,p:phong_so,g:giuong,s:status,m:ma_nv,h:ho_va_ten,w:worker_id'
       );
+      if (revision !== bedRevision.current) return;
       const mapped: BedRow[] = (rows || [])
         .filter(r => {
           const ktx = String(r?.k ?? '').trim().toLowerCase();
@@ -489,18 +503,22 @@ export default function BedManagementClient() {
             worker_id: r?.w ? String(r.w) : null,
           };
         });
-      const { kept: deduped } = deduplicateBedRows(mapped);
+      const merged = changes.size ? new Map(mapped.map(row => [row.id, row])) : null;
+      if (merged) changes.forEach((row, id) => {
+        if (row) merged.set(id, row);
+        else merged.delete(id);
+      });
+      const { kept: deduped } = deduplicateBedRows(merged ? Array.from(merged.values()) : mapped);
       setVerifiedBeds(true)
       setCachedData(CACHE_KEYS.BEDS_LIST, deduped);
       setBeds(deduped);
-      setActionError('');
     } catch (err) {
+      if (revision !== bedRevision.current) return;
       setVerifiedBeds(false)
       console.warn('[bed-management] load beds failed:', err);
-      setActionError('Không tải được danh sách giường — kiểm tra kết nối Supabase.');
+      setBedError(true);
     } finally {
-      if (silent) setRefreshing(false);
-      else setLoading(false);
+      if (revision === bedRevision.current) { duringRead.current = null; setRefreshing(false); setLoading(false); }
     }
   }, [supabase]);
 
@@ -508,24 +526,33 @@ export default function BedManagementClient() {
     await refreshWorkers();
   }, [refreshWorkers]);
 
+  const capacityRevision = useRef(0);
+  const holdRevision = useRef(0);
   const loadCapacities = useCallback(async () => {
+    const request = ++capacityRevision.current;
     try {
       // Single cached fetch (fetchFacilitiesList is TTL-cached + in-flight deduplicated)
-      const facList = await fetchFacilitiesList(false);
+      const facList = await fetchFacilitiesList(false, true);
+      if (request !== capacityRevision.current) return;
       const capMap = buildRoomCapacityMapFromFacilities(facList);
       setCachedData(CACHE_KEYS.BEDS_CAPACITIES, capMap);
       setCachedData(CACHE_KEYS.BEDS_FACILITIES, facList);
       setLocalCapacities(capMap);
       setLocalFacilitiesList(facList);
+      setCapacityState('ready');
     } catch (err) {
+      if (request === capacityRevision.current) setCapacityState('error');
       console.warn('[bed-management] load capacities failed:', err);
     }
   }, []);
 
   const loadReservations = useCallback(async () => {
+    const request = ++holdRevision.current;
     const res = await fetchActiveReservations(supabase);
+    if (request !== holdRevision.current) return;
     setHoldsVerified(!res.error&&!res.missingTable)
-    if(res.error){setActionError('Không tải được giữ chỗ. Hãy thử tải lại.');return}
+    setHoldError(Boolean(res.error || res.missingTable));
+    if (res.error) return;
     const activeList=res.data
     setCachedData(CACHE_KEYS.BEDS_RESERVATIONS, activeList);
     setReservations(activeList);
@@ -533,6 +560,7 @@ export default function BedManagementClient() {
   }, [supabase]);
 
   useEffect(() => {
+    const revisions = [bedRevision, holdRevision];
     // Skip a discarded mount before starting the full paginated read.
     let active = true;
     queueMicrotask(() => {
@@ -540,7 +568,7 @@ export default function BedManagementClient() {
       void loadBeds(Boolean(getCachedData<BedRow[]>(CACHE_KEYS.BEDS_LIST)));
       void loadReservations();
     });
-    return () => { active = false; };
+    return () => { active = false; revisions.forEach(ref => { ref.current++; }); };
   }, [loadBeds, loadReservations]);
 
   useEffect(() => {
@@ -629,12 +657,14 @@ export default function BedManagementClient() {
       if ((payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') && payload.new) {
         const mappedRow = mapRealtimeBedRow(payload.new as Record<string, unknown>);
         if (!mappedRow) return;
+        duringRead.current?.set(mappedRow.id, mappedRow);
         pendingDeletes.delete(mappedRow.id);
         pendingPatches.set(mappedRow.id, mappedRow);
         scheduleFlush();
       } else if (payload.eventType === 'DELETE' && payload.old) {
         const rid = String((payload.old as Record<string, unknown>)?.id ?? '');
         if (!rid) return;
+        duringRead.current?.set(rid, null);
         pendingPatches.delete(rid);
         pendingDeletes.add(rid);
         scheduleFlush();
@@ -757,14 +787,15 @@ export default function BedManagementClient() {
     return set;
   }, [facilitiesList]);
 
-  const {visible:hubVisible}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
+  const {visible:hubVisible, loading:hubLoading, catalogLoaded}=useHubFilter(currentUser?.id,currentUser?.role==='super_admin');
   useEffect(() => {
+    if (!catalogLoaded && hubLoading) return;
     if (liveHubOrAll(filterKtx, hubVisible) !== filterKtx) {
       setFilterKtx(selectedKtxScope !== 'all' && hubVisible(selectedKtxScope) ? selectedKtxScope : '');
       setFilterDay('');
       setFilterRoom('');
     }
-  }, [filterKtx, hubVisible, selectedKtxScope]);
+  }, [filterKtx, hubVisible, selectedKtxScope, catalogLoaded, hubLoading]);
 
   const stateOf=useCallback((b:BedRow)=>{
     const state=bedState(b,!!getReservationForBed(b),!!getRoomLockEntry(roomLocks,b.ktx,b.day,b.phong_so))
@@ -1961,6 +1992,21 @@ export default function BedManagementClient() {
     </div>
   );
 
+  const needsFacilities = !opsFacilitiesList.length;
+  const failedRead = bedError ? 'danh sách giường' : holdError ? 'giữ chỗ' :
+    lockError ? 'trạng thái khóa phòng' : needsFacilities && capacityState === 'error' ? 'danh mục phòng' : '';
+  const readyForCounts = verifiedBeds && holdsVerified && roomsLoaded && !workersLoading &&
+    catalogLoaded && (!needsFacilities || capacityState === 'ready') &&
+    liveHubOrAll(filterKtx, hubVisible) === filterKtx;
+  useEffect(() => {
+    if (readyForCounts || failedRead) {
+      setSlowRead(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowRead(true), 4500);
+    return () => clearTimeout(timer);
+  }, [readyForCounts, failedRead]);
+
   return (
     <div className="px-3 sm:px-6 lg:px-8 xl:px-10 py-4 sm:py-5 max-w-screen-2xl mx-auto space-y-5 bg-transparent min-h-screen">
       {/* Unified Header — 3 Clear Workspace Tabs + Single Tools Menu */}
@@ -1999,7 +2045,7 @@ export default function BedManagementClient() {
             >
               <Wand2 size={14} />
               <span>Xếp Hàng Loạt</span>
-              {unassignedWorkersList.length > 0 && (
+              {readyForCounts && unassignedWorkersList.length > 0 && (
                 <span
                   className={`px-1.5 py-0.2 rounded-md text-[10.5px] font-mono font-tabular font-bold ${
                     workspaceTab === 'batch'
@@ -2020,7 +2066,7 @@ export default function BedManagementClient() {
             >
               <ArrowLeftRight size={14} />
               <span>Điều Phối &amp; Giữ Chỗ</span>
-              {reservations.length > 0 && (
+              {readyForCounts && reservations.length > 0 && (
                 <span
                   className={`px-1.5 py-0.2 rounded-md text-[10.5px] font-mono font-tabular font-bold ${
                     workspaceTab === 'dispatch'
@@ -2044,7 +2090,7 @@ export default function BedManagementClient() {
             </button>
           </div>
 
-          {workspaceTab==='map'&&<StayPanel defaultOpen={dispatchReview} {...dispatchStats} available={holdsVerified&&verifiedBeds&&roomsLoaded&&!loading}
+          {readyForCounts && workspaceTab==='map'&&<StayPanel defaultOpen={dispatchReview} {...dispatchStats} available={holdsVerified&&verifiedBeds&&roomsLoaded&&!loading}
             onReady={()=>{setFilterStatus('ready');setView('table')}}
             onSearch={query=>{setFilterStatus('all');setSearchQuery(query);setView('table')}}
             onHolds={()=>setReserveModalState({open:true,mode:'manage',preselected:[]})}
@@ -2057,7 +2103,7 @@ export default function BedManagementClient() {
               if(error)toast.error(error.message);else toast.success('Đã xử lý '+data.count+' lượt.')
               await loadReservations()
             }}/>}
-          <div ref={toolsMenuRef} className="relative">
+          {readyForCounts && <div ref={toolsMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setShowToolsMenu(prev => !prev)}
@@ -2134,7 +2180,7 @@ export default function BedManagementClient() {
                   <span>Làm mới dữ liệu</span>
                 </button>
             </AdaptiveActionMenu>
-          </div>
+          </div>}
         </div>
       </div>
 
@@ -2148,7 +2194,21 @@ export default function BedManagementClient() {
         </div>
       )}
 
-      {workspaceTab==='map'&&<Turnover beds={bedsFiltered} reload={()=>void loadBeds(true)}/>}
+      {!readyForCounts && (workspaceTab === 'map' || workspaceTab === 'dispatch') && (
+        <section className="rounded-2xl border border-bdr bg-surf p-5 space-y-4" role={failedRead ? 'alert' : 'status'}>
+          <div className="flex flex-wrap items-center gap-3 text-sm text-tx">
+            {failedRead ? <AlertCircle size={18} className="text-dgr" /> : <RefreshCw size={16} className="animate-spin text-pri2" />}
+            <span>{failedRead ? 'Không tải được ' + failedRead + '. Chưa thể xác nhận số liệu.' :
+              slowRead ? 'Kết nối chậm. Đang xác minh số liệu phòng và giường…' : 'Đang tải phòng và giường…'}</span>
+            {(failedRead || slowRead) && <button type="button" onClick={() => window.location.reload()}
+              className="ml-auto rounded-lg border border-bdr2 px-3 py-2 font-semibold hover:bg-act">Tải lại trang</button>}
+          </div>
+          {!failedRead && <div aria-hidden="true" className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
+            {Array.from({length:6}, (_,i) => <div key={i} className="h-20 rounded-xl skeleton-pulse" />)}
+          </div>}
+        </section>
+      )}
+      {readyForCounts && workspaceTab==='map'&&<Turnover beds={bedsFiltered} reload={()=>void loadBeds(true)}/>}
       {actionError && (
         <div className="flex items-center gap-2 px-4 py-3 rounded-xl tint-dgr border border-dgr text-dgr text-sm">
           <AlertCircle size={16} className="shrink-0" />
@@ -2176,7 +2236,7 @@ export default function BedManagementClient() {
       )}
 
       {/* ─── TAB 3: Điều Phối & Giữ Chỗ (Reservations, Group Intake, Swap, Consolidate) ─── */}
-      {workspaceTab === 'dispatch' && (
+      {readyForCounts && workspaceTab === 'dispatch' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* Card 1: Giữ chỗ & Đón đoàn */}
@@ -2338,7 +2398,7 @@ export default function BedManagementClient() {
       )}
 
       {/* ─── TAB 1: Mặt Bằng Phòng (Room Cards Default + Sub-Views + Unassigned Dock) ─── */}
-      {workspaceTab === 'map' && (
+      {readyForCounts && workspaceTab === 'map' && (
         <>
           {/* Top Bar Controls (Mobile Collapsible Filters + Clean Stats + Sub-View Switcher) */}
           <div className="surface-elevated rounded-2xl p-3.5 sm:p-5 space-y-3.5">
@@ -3236,8 +3296,9 @@ export default function BedManagementClient() {
         </>
       )}
 
+      {readyForCounts && <>
       {/* Print QR labels modal */}
-      <BedQrPrintModal
+      {showQrPrint && (<BedQrPrintModal
         open={showQrPrint}
         onClose={() => setShowQrPrint(false)}
         lockedBed={null}
@@ -3245,7 +3306,7 @@ export default function BedManagementClient() {
         initialKtx={filterKtx}
         initialDay={filterDay}
         initialRoom={filterRoom}
-      />
+      />)}
 
       {/* ─── Assign Modal (Bottom Sheet on Mobile) ─── */}
       {assignTarget && (
@@ -3650,7 +3711,7 @@ export default function BedManagementClient() {
       )}
 
       {/* ─── Transfer modal (cascade KTX → Dãy → Phòng → Giường trống) ─── */}
-      <BedTransferModal
+      {showTransferModal && (<BedTransferModal
         open={showTransferModal}
         onClose={() => setShowTransferModal(false)}
         workerId={drawerBed?.worker_id || getWorkerForBed(drawerBed)?.id || null}
@@ -3664,7 +3725,7 @@ export default function BedManagementClient() {
             }
           : null}
         onTransferred={() => { setDrawerBed(null); loadBeds(true); refreshWorkers(); }}
-      />
+      />)}
 
       {/* ─── Smart Room Defragmentation / Consolidation Engine Modal ─── */}
       {showConsolidationModal && (
@@ -3832,6 +3893,7 @@ export default function BedManagementClient() {
           onClose={() => setShowHallwayInspector(false)}
         />
       )}
+      </>}
     </div>
   );
 }

@@ -1,5 +1,8 @@
 'use client';
 
+import { fetchAuthoritativeDeletedRegistrationTombstones, isRegistrationTombstoned } from '@/lib/workerDeletionIntegrity';
+import { readPages } from '@/lib/verifiedPages';
+import { useHubFilter } from '@/lib/useHubView';
 import dynamic from 'next/dynamic';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 const QRPortalClient = dynamic(()=>import('./QRPortalClient'),{loading:()=> <p role="status">Đang tải nội dung…</p>});
@@ -37,7 +40,9 @@ const ALL_TABS: readonly PortalTab[] = [
 const TECHNICIAN_TABS: readonly PortalTab[] = ['self_service', 'attendance_inspect'];
 
 export default function QRPortalTabsWrapper() {
-  const { isAdmin, isTechnician, canWriteBlock } = useAuth();
+  const { currentUser, isAdmin, isTechnician, canWriteBlock } = useAuth();
+  const { visible } = useHubFilter(currentUser?.id, currentUser?.role === 'super_admin');
+  const badgeRevision = useRef(0);
   const { setViewScope } = useOperations();
   const [isMounted, setIsMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<PortalTab>('registration');
@@ -95,7 +100,7 @@ export default function QRPortalTabsWrapper() {
         hasExplicitTabParamRef.current = true;
         setActiveTab(mapped);
         setVisitedTabs(prev => {
-          const next = new Set(prev);
+          const next = prev.size === 1 && prev.has("registration") ? new Set<PortalTab>() : new Set(prev);
           next.add(mapped!);
           return next;
         });
@@ -139,51 +144,60 @@ export default function QRPortalTabsWrapper() {
     }
   }, []);
 
-  const fetchPendingCounts = useCallback(async () => {
-    if (isTechnician) return;
-    try {
-      const { data, error } = await supabase
-        .from('worker_registrations')
-        .select('id, type, status, day, ktx')
-        .eq('status', 'pending');
-      if (error || !Array.isArray(data)) return;
-
-      let regCount = 0;
-      let chkCount = 0;
-      for (const row of data) {
-        if (!isAdmin && !canWriteBlock(row.day, row.ktx)) continue;
-        if (row.type === 'checkout') chkCount++;
-        else regCount++;
-      }
-      setPendingRegistrationCount(regCount);
-      setPendingCheckoutCount(chkCount);
-
-      if (!hasExplicitTabParamRef.current && !userSwitchedTabRef.current && !autoFocusedPendingRef.current) {
-        autoFocusedPendingRef.current = true;
-        if (regCount > 0) {
-          setActiveTab('registration');
-          setVisitedTabs(prev => new Set(prev).add('registration'));
-        } else if (chkCount > 0) {
-          setActiveTab('checkout_approval');
-          setVisitedTabs(prev => new Set(prev).add('checkout_approval'));
-        }
-      }
-    } catch {
-      // non-blocking
-    }
-  }, [supabase, isAdmin, isTechnician, canWriteBlock]);
+  // Mounted panels own their badges. Only read pending keys for unopened panels.
+  const hasRegistration = visitedTabs.has('registration');
+  const hasCheckout = visitedTabs.has('checkout_approval');
+  const [registrationReady, setRegistrationReady] = useState(false);
+  const [checkoutReady, setCheckoutReady] = useState(false);
+  const updateRegistration = useCallback((count: number) => {
+    setPendingRegistrationCount(count);
+    setRegistrationReady(true);
+  }, []);
+  const updateCheckout = useCallback((count: number) => {
+    setPendingCheckoutCount(count);
+    setCheckoutReady(true);
+  }, []);
+  useEffect(() => {
+    const revisions = [badgeRevision];
+    if (!isMounted || isTechnician || (hasRegistration && hasCheckout)) return;
+    const refresh = async () => {
+      const revision = ++badgeRevision.current;
+      try {
+        const pending = (checkout: boolean) =>
+          readPages<{ id: string; day: string; ktx: string; created_at: string }>((from, to) => {
+            const query = supabase.from('worker_registrations')
+              .select('id,day,ktx,created_at', { count: 'exact' }).eq('status', 'pending');
+            const scoped = checkout ? query.like('ghi_chu', '[CHECKOUT]%')
+              : query.or('ghi_chu.is.null,ghi_chu.not.like.[CHECKOUT]%');
+            return scoped.order('id').range(from, to);
+          }, 100000, row => row.id);
+        const [registrations, checkouts, deleted] = await Promise.all([
+          hasRegistration ? null : pending(false),
+          hasCheckout ? null : pending(true),
+          fetchAuthoritativeDeletedRegistrationTombstones(supabase, 48),
+        ]);
+        if (revision !== badgeRevision.current) return;
+        const allowed = (row: { id: string; day: string; ktx: string; created_at: string }) =>
+          !isRegistrationTombstoned(row.id, row.created_at, deleted) &&
+          (isAdmin || canWriteBlock(row.day, row.ktx));
+        if (registrations) updateRegistration(registrations.filter(row => visible(row.ktx) && allowed(row)).length);
+        if (checkouts) updateCheckout(checkouts.filter(allowed).length);
+      } catch { /* Preserve the last confirmed badge until the next refresh. */ }
+    };
+    void refresh();
+    const unsubscribe = subscribeTableChangesDebounced('worker_registrations', refresh, 450);
+    return () => { revisions.forEach(ref => { ref.current++; }); unsubscribe(); };
+  }, [isMounted,isTechnician,hasRegistration,hasCheckout,supabase,visible,isAdmin,canWriteBlock,updateCheckout,updateRegistration]);
 
   useEffect(() => {
-    void fetchPendingCounts();
-    if (isTechnician) return;
-    return subscribeTableChangesDebounced(
-      'worker_registrations',
-      () => {
-        void fetchPendingCounts();
-      },
-      450
-    );
-  }, [fetchPendingCounts, isTechnician]);
+    if (!registrationReady || !checkoutReady || isTechnician || hasExplicitTabParamRef.current ||
+        userSwitchedTabRef.current || autoFocusedPendingRef.current) return;
+    autoFocusedPendingRef.current = true;
+    if (!pendingRegistrationCount && pendingCheckoutCount) {
+      setActiveTab('checkout_approval');
+      setVisitedTabs(prev => new Set(prev).add('checkout_approval'));
+    }
+  }, [registrationReady,checkoutReady,isTechnician,pendingRegistrationCount,pendingCheckoutCount]);
 
   const tabItems = useMemo(() => {
     const full = [
@@ -251,7 +265,7 @@ export default function QRPortalTabsWrapper() {
       <main className="max-w-7xl mx-auto">
         {!isTechnician && visitedTabs.has('registration') && (
           <div className={activeTab === 'registration' ? 'block' : 'hidden'}>
-            <QRPortalClient onPendingCountChange={setPendingRegistrationCount} />
+            <QRPortalClient onPendingCountChange={updateRegistration} />
           </div>
         )}
 
@@ -291,7 +305,7 @@ export default function QRPortalTabsWrapper() {
                 )}
               </div>
             </div>
-            <CheckoutApprovalPanel onCountChange={setPendingCheckoutCount} />
+            <CheckoutApprovalPanel onCountChange={updateCheckout} />
           </div>
         )}
 
